@@ -91,20 +91,66 @@ class Ledger:
             return {}
         xs, zs = [c[0] for c in chunks], [c[1] for c in chunks]
         lo, hi = (at + 1, base) if at < base else (base + 1, at)
-        rows = self.changes(dim, min(xs) * 16, min(zs) * 16, max(xs) * 16 + 15, max(zs) * 16 + 15, lo, hi)
+        # (a block wider: a bed's or a door's other half just over a chunk's edge)
+        rows = self.changes(dim, min(xs) * 16 - 1, min(zs) * 16 - 1, max(xs) * 16 + 16, max(zs) * 16 + 16, lo, hi)
         found: dict[tuple[int, int, int], str] = {}
         if at < base:                                   # undo: the first change after *at* says what was there
-            for _t, x, y, z, _new, old in rows:
-                found.setdefault((x, y, z), old)
+            firsts: dict[tuple[int, int, int], tuple] = {}
+            for t, x, y, z, new, old in rows:
+                firsts.setdefault((x, y, z), (t, new, old))
+            for pos, (t, new, old) in firsts.items():
+                found[pos] = old
+                # a two-part block's half that only came with a later placement (Ledger logs the half placed; the
+                # other half's first entry is its removal, "was" that half): there was nothing there before
+                pt = _partner(pos, old)
+                if pt:
+                    f = firsts.get(pt[0])
+                    if f and f[0] <= t and _block(f[1]) == _block(old) and _block(f[2]) != _block(old):
+                        found[pos] = "minecraft:air"
         else:                                           # replay: the last change up to *at* wins
-            for _t, x, y, z, new, _old in rows:
+            last: dict[tuple[int, int, int], tuple] = {}
+            for t, x, y, z, new, _old in rows:
                 found[(x, y, z)] = new
+                last[(x, y, z)] = (t, new)
+            for pos, (t, new) in list(last.items()):    # a two-part block placed: its other half too (not logged)
+                pt = _partner(pos, new)
+                if pt and (pt[0] not in last or last[pt[0]][0] < t):
+                    found[pt[0]] = pt[1]
         out: dict[tuple[int, int], dict] = {}
         for (x, y, z), s in found.items():
             c = (x >> 4, z >> 4)
             if c in chunks:
                 out.setdefault(c, {})[(x & 15, y, z & 15)] = s
         return out
+
+
+def _block(state: str) -> str:
+    return (state or "").split("[")[0]
+
+
+_SIDES = {"north": (0, -1), "south": (0, 1), "west": (-1, 0), "east": (1, 0)}
+
+
+def _partner(pos: tuple[int, int, int], state: str) -> tuple[tuple[int, int, int], str] | None:
+    """The other half of a two-part block (a bed's head / foot, a door's or a tall plant's upper / lower half):
+    ``(its position, its state)``, or None."""
+    if "[" not in (state or ""):
+        return None
+    name, rest = state.split("[", 1)
+    props = dict(kv.split("=", 1) for kv in rest.rstrip("]").split(",") if "=" in kv)
+    x, y, z = pos
+    if name.endswith("_bed") and props.get("part") in ("head", "foot") and props.get("facing") in _SIDES:
+        dx, dz = _SIDES[props["facing"]]
+        head = props["part"] == "head"
+        other = {**props, "part": "foot" if head else "head"}
+        q = (x - dx, y, z - dz) if head else (x + dx, y, z + dz)
+    elif props.get("half") in ("upper", "lower") and ("door" in name or "facing" not in props):
+        up = props["half"] == "upper"
+        other = {**props, "half": "lower" if up else "upper"}
+        q = (x, y - 1, z) if up else (x, y + 1, z)
+    else:
+        return None
+    return q, name + "[" + ",".join(f"{k}={v}" for k, v in other.items()) + "]"
 
 
 _OPEN: dict[str, Ledger | None] = {}

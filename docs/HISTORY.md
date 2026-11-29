@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Beds** look like the game's (pillow, blanket, little legs), in backups of any version; and looking at a moment
+before people put beds down (on their travels), those beds don't appear early.
+
 **Any world's own settings.** Each backup's settings are read from the world itself, so other worlds show what
 theirs does: a hardcore world has the game's hardcore hearts and its "Game Over!" death screen (Spectate World in
 place of Respawn); a world border set smaller than the default shows as the game's blue forcefield wall when you

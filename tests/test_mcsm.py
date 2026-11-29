@@ -3977,6 +3977,41 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_beds_any_version(self):
+        """A jar's own bed model (26.2+) is used before our stand-in; before 26.2 (no model, entity/bed/<colour>.png)
+        the stand-in has the model's shape with every face cut from the old picture; with neither, wool boxes."""
+        from mcsm import blockmesh as bm
+        tmp = tempfile.mkdtemp()
+        try:
+            def jar(name, files):
+                path = os.path.join(tmp, name)
+                with zipfile.ZipFile(path, "w") as zf:
+                    for n, d in files.items():
+                        zf.writestr(n, d if isinstance(d, bytes) else json.dumps(d))
+                return path
+            png = bytes([0x89]) + b"PNG"                      # (only its name matters here)
+            bs = {"variants": {"facing=north,part=head": {"model": "minecraft:block/red_bed_head"}}}
+            new = jar("new.jar", {"assets/minecraft/blockstates/red_bed.json": bs,
+                                  "assets/minecraft/models/block/red_bed_head.json": {"textures": {"up": "block/red_bed_head_up"},
+                                      "elements": [{"from": [0, 3, 0], "to": [16, 9, 16], "faces": {"up": {"texture": "#up"}}}]},
+                                  "assets/minecraft/textures/block/red_bed_head_up.png": png})
+            old = jar("old.jar", {"assets/minecraft/blockstates/red_bed.json": {"variants": {"": {"model": "minecraft:block/red_bed"}}},
+                                  "assets/minecraft/models/block/red_bed.json": {"textures": {"particle": "block/oak_planks"}},
+                                  "assets/minecraft/textures/entity/bed/red.png": png})
+            state = "minecraft:red_bed[facing=north,occupied=false,part=head]"
+            lk = bm.Look(new)
+            info = lk.infos[lk.info(state)]
+            self.assertEqual([lk.textures[q[0]] for q in info["quads"] if q], ["block/red_bed_head_up"])
+            lk = bm.Look(old)
+            info = lk.infos[lk.info(state)]
+            quads = [q for q in info["quads"] if q]
+            self.assertEqual(len(quads), 15)                  # the bed and two legs, as 26.2's model
+            self.assertEqual({lk.textures[q[0]] for q in quads}, {"entity/bed/red"})
+            up = [q for q in quads if all(abs(q[4 + 3 * k] - 9 / 16) < 1e-6 for k in range(4))][0]
+            self.assertEqual(sorted({round(q, 4) for q in up[15:23]}), [0.0938, 0.3438])   # the head's top: 6-22 of 64
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_world_settings(self):
         """Hardcore, difficulty and the world border read from any backup: 26.x (level.dat's difficulty_settings, a
         world_border.dat a dimension), older level.dat (hardcore, Difficulty, Border*; the Nether's at an eighth), or
@@ -6286,6 +6321,30 @@ class TestLedger(unittest.TestCase):
             del ledger_hits
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_moment_two_part_blocks(self):
+        """A bed placed (Ledger logs the half placed) and broken later: undone back before it, neither half is there
+        (the other half's first entry, its removal, isn't taken as what was there); replayed forward, the placement
+        brings both halves. Doors' and tall plants' halves are paired too."""
+        from mcsm import ledger
+        foot = "minecraft:blue_bed[facing=north,occupied=false,part=foot]"
+        head = "minecraft:blue_bed[facing=north,occupied=false,part=head]"
+        self.assertEqual(ledger._partner((0, 64, 1), foot), ((0, 64, 0), head))
+        self.assertEqual(ledger._partner((0, 64, 0), head), ((0, 64, 1), foot))
+        self.assertEqual(ledger._partner((3, 70, 3), "minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]")[0],
+                         (3, 71, 3))
+        self.assertEqual(ledger._partner((3, 71, 3), "minecraft:peony[half=upper]"), ((3, 70, 3), "minecraft:peony[half=lower]"))
+        self.assertIsNone(ledger._partner((3, 70, 3), "minecraft:oak_stairs[facing=east,half=bottom]"))
+        lg = ledger.Ledger.__new__(ledger.Ledger)
+        rows = [(100, 0, 64, 1, foot, "minecraft:air"),                      # placed (logged at the foot)
+                (200, 0, 64, 0, "minecraft:air", head),                      # broken: the head "by gravity"
+                (200, 0, 64, 1, "minecraft:air", foot)]
+        lg.changes = lambda *a: rows
+        before = lg.patches("minecraft:overworld", {(0, 0)}, 50, 1000)       # undone from a later backup
+        self.assertEqual(before[(0, 0)], {(0, 64, 1): "minecraft:air", (0, 64, 0): "minecraft:air"})
+        lg.changes = lambda *a: rows[:1]
+        after = lg.patches("minecraft:overworld", {(0, 0)}, 150, 0)          # replayed from an earlier backup
+        self.assertEqual(after[(0, 0)], {(0, 64, 1): foot, (0, 64, 0): head})
 
     def test_moment(self):
         from datetime import datetime, timezone

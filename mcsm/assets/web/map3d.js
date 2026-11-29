@@ -188,6 +188,7 @@ async function buildAtlas(textures, tints, texUrl = URLS.tex, sizes = {}, animUr
 function sharedAtlas(N = 32, C = 64) {
   const atlas = newAtlas(N, C);
   Object.assign(atlas, { shared: true, names: [], index: new Map(), chain: Promise.resolve() });
+  atlas.tex.userData.names = atlas.names;                // (which texture each cell holds: for checking)
   ATLASES.push(atlas);
   return atlas;
 }

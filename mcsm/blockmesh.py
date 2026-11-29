@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 14                    # bump when the output changes (cached tiles are built again); 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 15                    # bump when the output changes (cached tiles are built again); 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -373,6 +373,23 @@ def ambient_code(name: str, props: dict) -> str | None:
     return None
 
 
+# Beds before 26.2 (drawn by the game's BedRenderer from entity/bed/<colour>.png): 26.2's bed block model's shape,
+# each face from the region of the old picture it was cut from (found by matching every face's pixels): [from,
+# to, {face: (uv on the 64 x 64 picture, rotation, mirrored, cullface)}]
+BED_OLD = {
+    "head": [
+        ([0, 3, 0], [16, 9, 16], {"down": ([28, 6, 44, 22], 180, False, None), "up": ([6, 6, 22, 22], 0, False, None), "north": ([6, 0, 22, 6], 180, False, "north"), "west": ([0, 6, 6, 22], 270, False, "west"), "east": ([22, 6, 28, 22], 90, False, "east")}),
+        ([0, 0, 0], [3, 3, 3], {"down": ([56, 0, 59, 3], 90, True, "down"), "north": ([50, 3, 53, 6], 0, False, "north"), "south": ([56, 3, 59, 6], 0, False, None), "west": ([53, 3, 56, 6], 0, False, "west"), "east": ([59, 3, 62, 6], 0, False, None)}),
+        ([13, 0, 0], [16, 3, 3], {"down": ([56, 0, 59, 3], 0, True, "down"), "north": ([53, 3, 56, 6], 0, False, "north"), "south": ([59, 3, 62, 6], 0, False, None), "west": ([56, 3, 59, 6], 0, False, None), "east": ([50, 3, 53, 6], 0, False, "east")}),
+    ],
+    "foot": [
+        ([0, 3, 0], [16, 9, 16], {"down": ([28, 6, 44, 22], 180, False, None), "up": ([6, 28, 22, 44], 0, False, None), "south": ([22, 22, 38, 28], 180, True, "south"), "west": ([0, 28, 6, 44], 270, False, "west"), "east": ([22, 28, 28, 44], 90, False, "east")}),
+        ([0, 0, 13], [3, 3, 16], {"down": ([56, 0, 59, 3], 0, False, "down"), "north": ([59, 3, 62, 6], 0, False, None), "south": ([53, 3, 56, 6], 0, False, "south"), "west": ([50, 3, 53, 6], 0, False, "west"), "east": ([56, 3, 59, 6], 0, False, None)}),
+        ([13, 0, 13], [16, 3, 16], {"down": ([56, 0, 59, 3], 90, False, "down"), "north": ([56, 3, 59, 6], 0, False, None), "south": ([50, 3, 53, 6], 0, False, "south"), "west": ([59, 3, 62, 6], 0, False, None), "east": ([53, 3, 56, 6], 0, False, "east")}),
+    ],
+}
+
+
 # beacon base blocks (the pyramid) and the glass colours a beam takes (DyeColor's texture colours)
 BEACON_BASE = {"iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block"}
 GLASS_DYE = {"white": 0xF9FFFE, "orange": 0xF9801D, "magenta": 0xC74EBD, "light_blue": 0x3AB3DA, "yellow": 0xFED83D,
@@ -605,6 +622,15 @@ class Look:
             body["faces"]["up"] = {"texture": "#b", "uv": [0, 0, 16, 16]}
             body["faces"]["down"] = {"texture": "#b", "uv": [0, 0, 16, 16]}
             return [[body], {"s": side, "b": "entity/decorated_pot/decorated_pot_base"}, (16, 16), 0, facing_y]
+        if name.endswith("_bed") and self.has_texture(f"entity/bed/{name[:-4]}"):
+            els = []
+            for f, t, faces in BED_OLD["head" if props.get("part") == "head" else "foot"]:
+                fd = {}
+                for face, (uv, rot, mir, cull) in faces.items():
+                    fd[face] = {"texture": "#t", "uv": [uv[2], uv[1], uv[0], uv[3]] if mir else uv, "rotation": rot,
+                                **({"cullface": cull} if cull else {})}
+                els.append({"from": f, "to": t, "faces": fd})
+            return [els, {"t": f"entity/bed/{name[:-4]}"}, (64, 64), 0, facing_y]
         if name.endswith("_bed"):
             colour = name[:-4]
             top = "block/white_wool" if props.get("part") == "head" else f"block/{colour}_wool"
@@ -684,37 +710,39 @@ class Look:
             quads = self._element_quads(el, {})
             kind = "lava" if name == "lava" else "water"
         else:
-            special = self._special(name, props)
-            if special:
-                els, texs, size, xr, yr = special
-                quads = self._element_quads(els, texs, xr, yr, tex_size=size)
-            else:
-                bs = self._json(f"assets/minecraft/blockstates/{name}.json") or {}
-                applies = []
-                if bs.get("variants"):
-                    for key, v in bs["variants"].items():
-                        want = dict(kv.split("=", 1) for kv in key.split(",") if "=" in kv)
-                        if all(props.get(k) == val for k, val in want.items()):
-                            applies.append(v[0] if isinstance(v, list) else v)
-                            break
-                    if not applies:
-                        v = next(iter(bs["variants"].values()))
+            # the jar's own model first (26.3 has real ones for beds and signs); our stand-in only where the game's
+            # model has no shape (it draws the block in code: chests, banners, heads, older versions' beds...)
+            bs = self._json(f"assets/minecraft/blockstates/{name}.json") or {}
+            applies = []
+            if bs.get("variants"):
+                for key, v in bs["variants"].items():
+                    want = dict(kv.split("=", 1) for kv in key.split(",") if "=" in kv)
+                    if all(props.get(k) == val for k, val in want.items()):
                         applies.append(v[0] if isinstance(v, list) else v)
-                elif bs.get("multipart"):
-                    for part in bs["multipart"]:
-                        if _matches(part.get("when"), props):
-                            a = part.get("apply")
-                            applies.append(a[0] if isinstance(a, list) else a or {})
-                for a in applies:
-                    m = self._model(a.get("model") or "")
-                    if m["elements"]:
-                        quads += self._element_quads(m["elements"], m["textures"], int(a.get("x") or 0),
-                                                     int(a.get("y") or 0), uvlock=bool(a.get("uvlock")))
-                if not applies and not bs:                    # no blockstate file (an unknown block): a plain cube
-                    tex = f"block/{name}" if self.has_texture(f"block/{name}") else None
-                    if tex:
-                        quads = self._element_quads([{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
-                            k: {"texture": tex, "cullface": k} for k in FACE_NAMES}}], {})
+                        break
+                if not applies:
+                    v = next(iter(bs["variants"].values()))
+                    applies.append(v[0] if isinstance(v, list) else v)
+            elif bs.get("multipart"):
+                for part in bs["multipart"]:
+                    if _matches(part.get("when"), props):
+                        a = part.get("apply")
+                        applies.append(a[0] if isinstance(a, list) else a or {})
+            for a in applies:
+                m = self._model(a.get("model") or "")
+                if m["elements"]:
+                    quads += self._element_quads(m["elements"], m["textures"], int(a.get("x") or 0),
+                                                 int(a.get("y") or 0), uvlock=bool(a.get("uvlock")))
+            if not quads:
+                special = self._special(name, props)
+                if special:
+                    els, texs, size, xr, yr = special
+                    quads = self._element_quads(els, texs, xr, yr, tex_size=size)
+            if not quads and not applies and not bs:      # no blockstate file (an unknown block): a plain cube
+                tex = f"block/{name}" if self.has_texture(f"block/{name}") else None
+                if tex:
+                    quads = self._element_quads([{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
+                        k: {"texture": tex, "cullface": k} for k in FACE_NAMES}}], {})
         if not quads:
             self.index[state] = None
             return None
