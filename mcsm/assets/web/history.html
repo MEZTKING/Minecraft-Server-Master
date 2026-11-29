@@ -1422,7 +1422,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -2028,6 +2028,39 @@ function fangsStep() {
     if (P.lower_jaw) { P.lower_jaw.g.rotation.z = -(Math.PI + j * 0.35 * Math.PI); P.lower_jaw.g.position.y = -y * MPX; }
     if (P.base) P.base.g.position.y = -y * MPX;
   }
+}
+// ---------- the world border (WorldBorderRenderer), from the backup's own settings (/api/world: a dimension's centre
+// and size): the forcefield picture on its walls, blue (still), added on, sliding; shown only within the view
+// distance, fading in as (1 - distance / range)^4 ----------
+const BORDER = { walls: null, tex: null };
+function borderStep() {
+  const ws = worldSet(), b = ws && ws.borders && ws.borders[$("#dim").value];
+  const cam = camera.position, range = 192;              // (the game: the render distance, here 12 chunks)
+  if (!b || !(b.size > 0)) { if (BORDER.walls) BORDER.walls.visible = false; return; }
+  const half = Math.min(b.size / 2, 29999984), x0 = b.x - half, x1 = b.x + half, z0 = b.z - half, z1 = b.z + half;
+  const dist = Math.min(Math.abs(cam.x - x0), Math.abs(cam.x - x1), Math.abs(cam.z - z0), Math.abs(cam.z - z1));
+  if (dist > range) { if (BORDER.walls) BORDER.walls.visible = false; return; }
+  if (!BORDER.walls) {
+    BORDER.walls = new THREE.Group(); scene.add(BORDER.walls);
+    BORDER.tex = new THREE.TextureLoader().load("blocktex/0/misc/forcefield.png");
+    BORDER.tex.wrapS = BORDER.tex.wrapT = THREE.RepeatWrapping; BORDER.tex.magFilter = THREE.NearestFilter;
+    for (let i = 0; i < 4; i++) {
+      const t = BORDER.tex.clone(); t.repeat.set(range, range);   // 2 range blocks at 0.5 a block: a texture each 2 blocks
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(2 * range, 2 * range), new THREE.MeshBasicMaterial({ map: t, color: 0x20A0FF,
+        transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+      m.renderOrder = 3; BORDER.walls.add(m);
+    }
+  }
+  BORDER.walls.visible = true;
+  const a = Math.pow(Math.max(0, Math.min(1, 1 - dist / range)), 4), slide = (performance.now() % 3000) / 3000;
+  const sides = [[x0, null, Math.PI / 2], [x1, null, Math.PI / 2], [null, z0, 0], [null, z1, 0]];
+  BORDER.walls.children.forEach((m, i) => {
+    const [wx, wz, ry] = sides[i], along = wx !== null ? -cam.z : cam.x;   // (turned walls run along -z)
+    m.position.set(wx !== null ? wx : cam.x, cam.y, wz !== null ? wz : cam.z); m.rotation.y = ry;
+    m.material.opacity = a; m.material.color.setHex(0x20A0FF).multiplyScalar(a);
+    m.material.map.offset.set(((along - range) * 0.5) % 1, ((cam.y - range) * 0.5 + slide) % 1);
+    m.visible = (wx !== null ? Math.abs(cam.x - wx) : Math.abs(cam.z - wz)) <= range;
+  });
 }
 // ---------- guardians' beams (GuardianRenderer): from its eye to whom it attacks ("gt"), its colour going from
 // purple to yellow-white over the attack (80 ticks, elder ones 60), the beam picture sliding along it ----------
@@ -6078,6 +6111,14 @@ function mcFindKey(c, re, depth = 0) {                   // the first translate 
 const mcWho = c => c && typeof c === "object" && !Array.isArray(c) && c.with && c.with[0] != null
   ? (typeof c.with[0] === "object" ? (c.with[0].insertion || mcPlain(c.with[0])) : String(c.with[0])) : null;
 function setMc(el, comp, key) { if (el.dataset.k !== key) { el.dataset.k = key; el.replaceChildren(...mcText(comp)); } }
+// the world shown's settings (/api/world/<layer>: hardcore, difficulty), asked once a backup
+const WORLDSET = new Map();
+function worldSet() {
+  const layer = shownLayer[$("#dim").value] ?? 0;
+  if (!WORLDSET.has(layer)) { WORLDSET.set(layer, { hardcore: false, difficulty: null });
+    fetch(`api/world/${layer}`).then(r => r.json()).then(r => { WORLDSET.set(layer, r || {}); HUD.key = ""; SCR.dk = ""; }).catch(() => {}); }
+  return WORLDSET.get(layer);
+}
 function deathAt(who) {                                   // [when they died, its message] while they lie dead, else null
   const ev = EXACT.on && EXACT.ev[who]; if (!ev || !ev.d) return null;
   const i = lower(ev.d, T, r => r[0]) - 1; if (i < 0) return null;
@@ -6101,11 +6142,12 @@ function screensStep(who) {
   $("#mcDeath").hidden = !dead;
   if (dead) {
     const D = $("#mcDeath"), on = (T - dead[0]) / 50 >= 20, xp = stateAt(who, "xp", dead[0], null);
-    setMc(D.querySelector(".t"), { translate: "deathScreen.title" }, `t|${!!MCTEXT.lang}`);
+    const hc = !!worldSet().hardcore;                    // hardcore: "Game Over!", and Spectate World for Respawn
+    setMc(D.querySelector(".t"), { translate: hc ? "deathScreen.title.hardcore" : "deathScreen.title" }, `t|${hc}|${!!MCTEXT.lang}`);
     setMc(D.querySelector(".m"), dead[1], `${dead[0]}|${!!MCTEXT.lang}`);
     setMc(D.querySelector(".s"), xp ? { translate: "deathScreen.score.value", with: [{ text: String(xp[2]), color: "yellow" }] } : "",
       `${xp ? xp[2] : "-"}|${!!MCTEXT.lang}`);          // (no score where the recording didn't keep their experience)
-    setMc(D.querySelector(".b1"), { translate: "deathScreen.respawn" }, `r|${!!MCTEXT.lang}`);
+    setMc(D.querySelector(".b1"), { translate: hc ? "deathScreen.spectate" : "deathScreen.respawn" }, `r|${hc}|${!!MCTEXT.lang}`);
     setMc(D.querySelector(".b2"), { translate: "deathScreen.titleScreen" }, `q|${!!MCTEXT.lang}`);
     D.querySelector(".b1").classList.toggle("off", !on); D.querySelector(".b2").classList.toggle("off", !on);
   }
@@ -6235,8 +6277,9 @@ function hudStep(now) {
   const heartKind = has("poison") ? "poisoned_" : has("wither") ? "withered_" : fz >= 140 ? "frozen_" : "";
   const blink = hudBlink(who), xp = stateAt(who, "xp", T, null);
   const tick = Math.floor(T / 50), low = hp && Math.ceil(hp[0]) <= 4, regen = has("regeneration");
+  const hardcore = !!worldSet().hardcore, hcP = hardcore ? "hardcore_" : "", hcS = hardcore ? "_hardcore" : "";   // Gui: hardcore hearts
   const absorb = Math.ceil(stateAt(who, "abs", T, 0) || 0), rows = Math.ceil((20 + absorb) / 2 / 10), rowH = Math.max(10 - (rows - 2), 3);
-  const key = JSON.stringify([slots, sel, hp, armor, b && b.xp_level, heartKind, blink, air, xp, low || regen ? tick : 0, absorb]);
+  const key = JSON.stringify([slots, sel, hp, armor, b && b.xp_level, heartKind, blink, air, xp, low || regen ? tick : 0, absorb, hardcore]);
   if (key !== HUD.key) {
     HUD.key = key;
     const els = [], img = (src, x, y, w, h) => { const im = document.createElement("img"); im.src = src;
@@ -6280,17 +6323,17 @@ function hudStep(now) {
         let y = RY;
         if (low) y += Math.floor(rnd() * 2) * 2;
         if (regen && i === tick % 15) y -= 4;
-        img(hudSprite(on ? "heart/container_blinking" : "heart/container"), i * 16, y, 18, 18);
+        img(hudSprite(on ? `heart/container${hcS}_blinking` : `heart/container${hcS}`), i * 16, y, 18, 18);
         if (on && lost >= 2 * i + 1 && h < 2 * i + 2)          // the part just lost: white, blinking
-          img(hudSprite(lost >= 2 * i + 2 ? "heart/full_blinking" : "heart/half_blinking"), i * 16, y, 18, 18);
-        if (h >= 2 * i + 1) img(hudSprite(`heart/${heartKind}${h >= 2 * i + 2 ? "full" : "half"}`), i * 16, y, 18, 18);
+          img(hudSprite(`heart/${hcP}${lost >= 2 * i + 2 ? "full" : "half"}_blinking`), i * 16, y, 18, 18);
+        if (h >= 2 * i + 1) img(hudSprite(`heart/${heartKind}${hcP}${h >= 2 * i + 2 ? "full" : "half"}`), i * 16, y, 18, 18);
         img(hudSprite(f >= 2 * i + 2 ? "food_full" : f === 2 * i + 1 ? "food_half" : "food_empty"), 346 - i * 16, RY, 18, 18);
       }
       // absorption: golden hearts after the 10, rows of 10 going up, each row nearer as they stack (Gui.renderHearts)
       if (absorb > 0) for (let j = 0; j < Math.ceil(absorb / 2); j++) {
         const n = 10 + j, row = Math.floor(n / 10), x = (n % 10) * 16, y = RY - row * rowH * 2;
-        img(hudSprite("heart/container"), x, y, 18, 18);
-        img(hudSprite(absorb >= 2 * j + 2 ? "heart/absorbing_full" : "heart/absorbing_half"), x, y, 18, 18);
+        img(hudSprite(`heart/container${hcS}`), x, y, 18, 18);
+        img(hudSprite(`heart/absorbing_${hcP}${absorb >= 2 * j + 2 ? "full" : "half"}`), x, y, 18, 18);
       }
     }
     // Gui.renderAirBubbles: above the food while under water or short of air (of 300): full, one bursting, empty
@@ -8139,6 +8182,7 @@ function frame(now) {
   prof("guardianBeamsStep", () => guardianBeamsStep());// guardians' beams
   prof("shoulderStep", () => shoulderStep());           // parrots on shoulders
   prof("fangsStep", () => fangsStep());                 // evoker fangs
+  prof("borderStep", () => borderStep());               // the world border, when near it
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());
   prof("render", () => renderer.render(scene, camera));

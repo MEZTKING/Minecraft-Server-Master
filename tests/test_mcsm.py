@@ -3977,6 +3977,40 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_world_settings(self):
+        """Hardcore, difficulty and the world border read from any backup: 26.x (level.dat's difficulty_settings, a
+        world_border.dat a dimension), older level.dat (hardcore, Difficulty, Border*; the Nether's at an eighth), or
+        only server.properties."""
+        from mcsm import history, nbt
+        tmp = tempfile.mkdtemp()
+        try:
+            def level(world, data):
+                os.makedirs(world, exist_ok=True)
+                with open(os.path.join(world, "level.dat"), "wb") as fh:
+                    fh.write(nbt.dumps({"Data": data}))
+            new = os.path.join(tmp, "new", "world")
+            level(new, {"difficulty_settings": {"hardcore": 1, "locked": 0, "difficulty": "normal"}})
+            bd = os.path.join(new, "dimensions", "minecraft", "overworld", "data", "minecraft")
+            os.makedirs(bd)
+            with open(os.path.join(bd, "world_border.dat"), "wb") as fh:
+                fh.write(nbt.dumps({"data": {"center_x": 100.0, "center_z": -50.0, "size": 2000.0}}))
+            ws = history.world_settings(os.path.dirname(new), new)
+            self.assertEqual((ws["hardcore"], ws["difficulty"]), (True, "normal"))
+            self.assertEqual(ws["borders"], {"minecraft:overworld": {"x": 100.0, "z": -50.0, "size": 2000.0}})
+            old = os.path.join(tmp, "old", "world")
+            level(old, {"hardcore": 0, "Difficulty": 3, "BorderCenterX": 80.0, "BorderCenterZ": 0.0, "BorderSize": 500.0})
+            ws = history.world_settings(os.path.dirname(old), old)
+            self.assertEqual((ws["hardcore"], ws["difficulty"]), (False, "hard"))
+            self.assertEqual(ws["borders"]["minecraft:the_nether"], {"x": 10.0, "z": 0.0, "size": 500.0})
+            props = os.path.join(tmp, "props")
+            os.makedirs(os.path.join(props, "world"))
+            with open(os.path.join(props, "server.properties"), "w", encoding="utf-8") as fh:
+                fh.write("difficulty=easy\nhardcore=true\n")
+            ws = history.world_settings(props, os.path.join(props, "world"))
+            self.assertEqual((ws["hardcore"], ws["difficulty"], ws["borders"]), (True, "easy", {}))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_item_wear(self):
         """An item's wear (damage, and max_damage when it was changed) kept with it, for the hotbar's durability bar."""
         from mcsm import paths

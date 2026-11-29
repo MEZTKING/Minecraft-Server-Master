@@ -189,6 +189,64 @@ def _inventory_of(d: dict) -> dict:
             "xp_level": d.get("XpLevel")}
 
 
+def world_settings(root: str | None, world: str | None) -> dict:
+    """A backup's world settings the game's screens follow: ``{"hardcore": bool, "difficulty": str | None, "borders":
+    {dimension: {x, z, size}}}``, from
+    its level.dat (26.x: ``Data.difficulty_settings``; before: ``Data.hardcore`` and ``Data.Difficulty``), else the
+    server's ``server.properties`` (``hardcore=``, ``difficulty=``)."""
+    out: dict = {"hardcore": False, "difficulty": None}
+    found = False
+    try:
+        from . import nbt
+        d = nbt.load(os.path.join(world, "level.dat")) if world else {}
+        data = d.get("Data", d) if isinstance(d, dict) else {}
+        ds = data.get("difficulty_settings") if isinstance(data.get("difficulty_settings"), dict) else None
+        if ds is not None:
+            out["hardcore"], found = bool(ds.get("hardcore")), True
+            if ds.get("difficulty") is not None:
+                out["difficulty"] = str(ds["difficulty"])
+        elif "hardcore" in data:
+            out["hardcore"], found = bool(data.get("hardcore")), True
+            names = ["peaceful", "easy", "normal", "hard"]
+            if isinstance(data.get("Difficulty"), int) and 0 <= data["Difficulty"] < 4:
+                out["difficulty"] = names[data["Difficulty"]]
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
+        pass
+    # the world border, a dimension each: 26.x keeps it in dimensions/<ns>/<dim>/data/minecraft/world_border.dat; before,
+    # level.dat's Border* (the Nether's at an eighth, as the game scales it)
+    borders: dict = {}
+    try:
+        from . import nbt
+        for dim in ("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"):
+            p = os.path.join(world or "", "dimensions", *dim.split(":"), "data", "minecraft", "world_border.dat")
+            if world and os.path.isfile(p):
+                bd = (nbt.load(p) or {}).get("data") or {}
+                if isinstance(bd.get("size"), (int, float)):
+                    borders[dim] = {"x": float(bd.get("center_x", 0)), "z": float(bd.get("center_z", 0)), "size": float(bd["size"])}
+        if not borders and world:
+            d = nbt.load(os.path.join(world, "level.dat"))
+            data = d.get("Data", d) if isinstance(d, dict) else {}
+            if isinstance(data.get("BorderSize"), (int, float)):
+                b0 = {"x": float(data.get("BorderCenterX", 0)), "z": float(data.get("BorderCenterZ", 0)), "size": float(data["BorderSize"])}
+                borders = {"minecraft:overworld": b0, "minecraft:the_end": dict(b0),
+                           "minecraft:the_nether": {"x": b0["x"] / 8, "z": b0["z"] / 8, "size": b0["size"]}}
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
+        pass
+    out["borders"] = borders
+    if not found and root:
+        try:
+            with open(os.path.join(root, "server.properties"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    k, _, v = line.strip().partition("=")
+                    if k == "hardcore":
+                        out["hardcore"] = v.strip().lower() == "true"
+                    elif k == "difficulty" and v.strip():
+                        out["difficulty"] = v.strip().lower()
+        except OSError:
+            pass
+    return out
+
+
 def read_advancements(jar) -> dict:
     """The game's advancements as its jar defines them (``data/minecraft/advancement/**.json``): ``{title key:
     [icon item, frame]}`` (frame "task", "goal" or "challenge"), for the toasts an advancement made shows; {} when
@@ -503,6 +561,12 @@ class HistoryMap(TerrainServer):
                     cache = {}
                 self.__dict__["_effects"] = cache
             return {"effects": cache}
+        if path.startswith("/api/world/"):           # a backup's world settings (hardcore...): /api/world/<layer>
+            try:
+                bw = self.layer_world(int(path[len("/api/world/"):]))
+            except ValueError:
+                bw = None
+            return world_settings(bw.root, bw.world) if bw else {"hardcore": False, "difficulty": None}
         if path == "/api/mobanims":                  # the game's keyframed mob animations (mcsm.mobanims)
             cache = self.__dict__.get("_mobanims")
             if cache is None:
