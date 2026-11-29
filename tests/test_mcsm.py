@@ -3977,6 +3977,34 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_chests_from_chest_model(self):
+        """Chests come from the game's chest model: a double chest's half has its own picture and 18 faces (bottom, lid,
+        half a latch), turned to face its way; the lid's top is the picture's 28-42 x 0-14 (single chest)."""
+        from mcsm import blockmesh as bm
+        faces = bm.box_faces(0, 0, 1, 0, 0, 14, 5, 14, off=(0, 9, 1))
+        self.assertEqual(len(faces), 6)
+        top = faces[3]                                    # (the pictures are upside down since 1.15)
+        self.assertTrue(all(abs(p[1] - 14) < 1e-9 for p, _ in top))          # the lid's top at 14 pixels up
+        self.assertEqual(sorted({uv for _, uv in top}), [(28, 0), (28, 14), (42, 0), (42, 14)])
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "c.jar")
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("assets/minecraft/blockstates/chest.json", json.dumps({"variants": {"": {"model": "minecraft:block/chest"}}}))
+                zf.writestr("assets/minecraft/models/block/chest.json", json.dumps({"textures": {"particle": "block/oak_planks"}}))
+                for n in ("normal", "normal_left", "normal_right"):
+                    zf.writestr(f"assets/minecraft/textures/entity/chest/{n}.png", bytes([0x89]) + b"PNG")
+            lk = bm.Look(path)
+            for half, tex in (("left", "entity/chest/normal_left"), ("single", "entity/chest/normal")):
+                info = lk.infos[lk.info(f"minecraft:chest[facing=north,type={half},waterlogged=false]")]
+                quads = [q for q in info["quads"] if q]
+                self.assertEqual(len(quads), 18)
+                self.assertEqual({lk.textures[q[0]] for q in quads}, {tex})
+                xs = [q[3 + 3 * k] for q in quads for k in range(4)]
+                self.assertGreaterEqual(min(xs), -1e-6); self.assertLessEqual(max(xs), 1 + 1e-6)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_beds_any_version(self):
         """A jar's own bed model (26.2+) is used before our stand-in; before 26.2 (no model, entity/bed/<colour>.png)
         the stand-in has the model's shape with every face cut from the old picture; with neither, wool boxes."""

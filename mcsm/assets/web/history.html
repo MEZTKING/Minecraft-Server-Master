@@ -144,6 +144,10 @@ body.relive #hotbar { display: none; }                 /* in a memory: the game'
 #mcToasts .toast img { position: absolute; left: 16px; top: 16px; width: 32px; height: 32px; image-rendering: pixelated; }
 #mcToasts .toast .h { position: absolute; left: 60px; top: 14px; font: 16px/16px "mcsm game", monospace; }
 #mcToasts .toast .n { position: absolute; left: 60px; top: 36px; font: 16px/16px "mcsm game", monospace; }
+/* F3: the game's debug screen's coordinates, top left, in its lettering on a grey back */
+#mcF3 { position: fixed; left: 4px; top: 4px; z-index: 24; pointer-events: none; font: 16px/18px "mcsm game", monospace; color: #e0e0e0; }
+body:not(.relive):not(.clean) #mcF3 { left: calc(min(310px, 40vw) + 12px); }   /* (beside the panel) */
+#mcF3 div { display: table; background: rgba(80, 80, 80, .56); padding: 0 2px; margin-bottom: 0; white-space: pre; }
 /* their effects' icons, top right (Gui.renderEffects, GUI scale 2), and the held item's name over the hotbar */
 #mcEff { position: fixed; top: 2px; right: 0; z-index: 21; pointer-events: none; }
 #mcEff img { position: absolute; image-rendering: pixelated; }
@@ -346,7 +350,7 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
 </div>
 <div id="jobs" class="card" hidden><div class="h">Working on</div><div id="jobList"></div></div>
 <div id="cleanHint" hidden>UI hidden · F1 or Esc to show it · F2 for a picture</div><div id="shotFlash"></div>
-<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcChat" hidden></div>
+<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div>
 <div id="relive" hidden><div class="vig"></div><div class="bar top"></div><div class="bar bot"></div>
   <div class="sub" id="rlSub"></div><div class="white" id="rlWhite"></div>
   <div class="cap" id="rlCap"><div class="big" id="rlWhen"></div><div id="rlWhere"></div><div id="rlWho"></div>
@@ -372,6 +376,12 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
       <option value="minecraft:the_end">The End</option>
     </select></label>
     <button id="fit" type="button">Show everyone</button>
+  </div>
+  <div class="row">
+    <label title="Go to a place: x y z, or x z (onto the ground there). Enter goes.">Go to
+      <input id="gotoXYZ" type="text" placeholder="x y z  or  x z" size="13" spellcheck="false"></label>
+    <button id="gotoXYZBtn" type="button">Go</button>
+    <span id="camPos" class="meta" title="Where you're looking (free camera: where you are); F3 shows the game's coordinates screen"></span>
     <label title="Watch through a player's eyes (their recorded look) or from just behind them. Esc leaves.">Spectate
       <select id="spec"><option value="">nobody</option></select></label>
     <select id="specMode" title="First person: through their eyes · Behind: a few blocks behind them"><option value="first">First person</option><option value="third">Behind</option></select>
@@ -1256,7 +1266,7 @@ async function realStep(now) {
   });
   const shownAt = [...REAL.tiles.values()].find(t => t.moment)?.mt;     // say which moment the blocks are from
   $("#momentAt").textContent = shownAt ? ` (${new Date(shownAt).toLocaleTimeString()})` : "";
-  if (!next) { realClip(); return; }
+  if (!next) { realClip(); realWarm(want, layer, dim, mt); return; }
   const [tx, tz] = next, id = `${tx},${tz}`, mtx = wantMt.get(id) ?? null;
   REAL.flying.add(id);
   try {
@@ -1282,6 +1292,27 @@ async function realStep(now) {
     REAL.tiles.set(id, T); realClip();
   } catch (e) { if (mtx === null) REAL.failed.add(`${key}|${id}`); else REAL.mfail.set(`${id}|${mtx}`, now + 20_000); }
   finally { REAL.flying.delete(id); }
+}
+// Warm-up: once the pieces in view are there, the ring round them is asked for too (two at a time, only the server's
+// side: built and kept on disk, not drawn), so moving on finds them ready. At a moment, at that moment.
+const WARM = { done: new Set(), flying: 0 };
+function realWarm(want, layer, dim, mt) {
+  if (WARM.flying >= 2 || !want.length || document.hidden) return;
+  const inView = new Set(want.map(([x, z]) => `${x},${z}`)), ring = [];
+  for (const [x, z, w] of want) for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    const k = `${x + i},${z + j}`;
+    if (!inView.has(k) && !REAL.tiles.has(k)) ring.push([x + i, z + j, (w || 0) + 1]);
+  }
+  ring.sort((a, b) => a[2] - b[2]);
+  const d = dim.replace("minecraft:", "");
+  for (const [x, z] of ring) {
+    const url = mt !== null ? `api/momenttile/${layer}/${d}/${x}/${z}/${mt}` : `api/blocktile/${layer}/${d}/${x}/${z}`;
+    if (WARM.done.has(url)) continue;
+    WARM.done.add(url); WARM.flying++;
+    fetch(url).then(r => r.json()).then(r => { if (r && r.pending) setTimeout(() => WARM.done.delete(url), 1500); })   // (asked again)
+      .catch(() => {}).finally(() => { WARM.flying--; });
+    if (WARM.flying >= 2) break;
+  }
 }
 // a piece's atlas: the backup's shared one, the piece's texture numbers mapped to its cells (built for that); when a
 // backup needs more textures than it holds, the piece's own atlas as before
@@ -1438,7 +1469,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -2078,6 +2109,53 @@ function borderStep() {
     m.visible = (wx !== null ? Math.abs(cam.x - wx) : Math.abs(cam.z - wz)) <= range;
   });
 }
+// ---------- where you are: the panel's position, "Go to", and F3 (the game's coordinates screen) ----------
+const COORDS = { last: 0, f3: false };
+function viewPoint() {                                    // [x, y, z, yaw, pitch] the view stands for
+  if (RELIVE.on && markers[RELIVE.name] && markers[RELIVE.name].cur) {   // reliving: the player's own
+    const c = markers[RELIVE.name].cur; return [c.pos[0], c.pos[1], c.pos[2], c.head ?? c.yaw ?? 0, c.pitch || 0];
+  }
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  const yaw = Math.atan2(-dir.x, dir.z) * 180 / Math.PI, pitch = -Math.asin(Math.max(-1, Math.min(1, dir.y))) * 180 / Math.PI;
+  const p = FREE.on || SPEC.name ? camera.position : controls.target;
+  return [p.x, p.y, p.z, yaw, pitch];
+}
+const FACING = yaw => { const y = ((yaw % 360) + 360) % 360;
+  return y < 45 || y >= 315 ? ["south", "Towards positive Z"] : y < 135 ? ["west", "Towards negative X"]
+    : y < 225 ? ["north", "Towards negative Z"] : ["east", "Towards positive X"]; };
+function coordsStep(now) {
+  if (now - COORDS.last < 150) return; COORDS.last = now;
+  const [x, y, z, yaw, pitch] = viewPoint(), bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+  $("#camPos").textContent = `${bx} ${by} ${bz} · chunk ${bx >> 4}, ${bz >> 4} · ${FACING(yaw)[0]}`;
+  $("#mcF3").hidden = !COORDS.f3;
+  if (COORDS.f3) {                                       // DebugScreenOverlay's lines for where you are
+    const f = FACING(yaw), lines = [`Minecraft history viewer (mcsm)`, ``,
+      `XYZ: ${x.toFixed(3)} / ${y.toFixed(5)} / ${z.toFixed(3)}`, `Block: ${bx} ${by} ${bz} [${bx & 15} ${by & 15} ${bz & 15}]`,
+      `Chunk: ${bx & 15} ${by & 15} ${bz & 15} in ${bx >> 4} ${by >> 4} ${bz >> 4}`,
+      `Facing: ${f[0]} (${f[1]}) (${(((yaw + 180) % 360 + 360) % 360 - 180).toFixed(1)} / ${pitch.toFixed(1)})`,
+      `Dimension: ${$("#dim").value}`];
+    const key = lines.join("|");
+    if ($("#mcF3").dataset.k !== key) { $("#mcF3").dataset.k = key;
+      $("#mcF3").replaceChildren(...lines.map(t => { const d = document.createElement("div"); d.textContent = t || " "; return d; })); }
+  }
+}
+async function gotoXYZ() {
+  const n = ($("#gotoXYZ").value.match(/-?\d+(\.\d+)?/g) || []).map(Number);
+  if (n.length < 2) { toastStatus("Go to: type x y z, or x z."); return; }
+  let [x, y, z] = n.length >= 3 ? n : [n[0], null, n[1]];
+  if (y === null) {                                      // onto the ground: the column's top in the backup shown
+    try { const layer = shownLayer[$("#dim").value] ?? 0;
+      const r = await (await fetch(`api/blockat/${layer}/${$("#dim").value.replace("minecraft:", "")}/${Math.floor(x)}/64/${Math.floor(z)}`)).json();
+      y = (typeof r.top === "number" ? r.top : 64) + 1; } catch (e) { y = 80; }
+  }
+  if (RELIVE.on) reliveExit();
+  if (SPEC.name) setSpec("");
+  if (FREE.on) camera.position.set(x + 0.5, y + 1.62, z + 0.5);
+  else focusOn(new THREE.Vector3(x + 0.5, y, z + 0.5), 24);
+  toastStatus(`At ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`);
+}
+$("#gotoXYZBtn").onclick = () => gotoXYZ();
+$("#gotoXYZ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); gotoXYZ(); e.target.blur(); } });
 // ---------- guardians' beams (GuardianRenderer): from its eye to whom it attacks ("gt"), its colour going from
 // purple to yellow-white over the attack (80 ticks, elder ones 60), the beam picture sliding along it ----------
 const GBEAM = { g: new THREE.Group(), list: new Map(), tex: null };
@@ -8068,6 +8146,7 @@ addEventListener("keydown", e => {
   if (e.target.closest("select, input, button")) return;
   if (e.code === "Backquote") { setDev(!DEV.on); return; }
   if (e.code === "F1") { e.preventDefault(); setClean(); return; }
+  if (e.code === "F3") { e.preventDefault(); COORDS.f3 = !COORDS.f3; COORDS.last = 0; return; }   // the coordinates screen
   if (e.code === "F2") { e.preventDefault(); takePicture(); return; }
   if (e.code === "Escape" && document.body.classList.contains("clean")) { setClean(false); return; }
   if (e.code === "Escape" && RELIVE.on) { reliveExit(); return; }
@@ -8198,6 +8277,7 @@ function frame(now) {
   prof("guardianBeamsStep", () => guardianBeamsStep());// guardians' beams
   prof("shoulderStep", () => shoulderStep());           // parrots on shoulders
   prof("fangsStep", () => fangsStep());                 // evoker fangs
+  prof("coordsStep", () => coordsStep(now));            // where you are (panel, F3)
   prof("borderStep", () => borderStep());               // the world border, when near it
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());

@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 15                    # bump when the output changes (cached tiles are built again); 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 16                    # bump when the output changes (cached tiles are built again); 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -390,6 +390,51 @@ BED_OLD = {
 }
 
 
+# Chests as the game's ChestModel draws them (the same boxes the viewer opens): each part's offset and box (texture
+# u, v; x, y, z; width, height, depth in pixels), single and the two halves of a double chest (64 x 64 pictures)
+CHEST_PARTS = {
+    "single": [((0, 0, 0), (0, 19, 1, 0, 1, 14, 10, 14)), ((0, 9, 1), (0, 0, 1, 0, 0, 14, 5, 14)),
+               ((0, 9, 1), (0, 0, 7, -2, 14, 2, 4, 1))],
+    "left": [((0, 0, 0), (0, 19, 0, 0, 1, 15, 10, 14)), ((0, 9, 1), (0, 0, 0, 0, 0, 15, 5, 14)),
+             ((0, 9, 1), (0, 0, 0, -2, 14, 1, 4, 1))],
+    "right": [((0, 0, 0), (0, 19, 1, 0, 1, 15, 10, 14)), ((0, 9, 1), (0, 0, 1, 0, 0, 15, 5, 14)),
+              ((0, 9, 1), (0, 0, 15, -2, 14, 1, 4, 1))],
+}
+CHEST_TURN = {"south": 0, "west": 90, "north": 180, "east": 270}
+
+
+def box_faces(u, v, x, y, z, w, h, d, off=(0, 0, 0)):
+    """A model box's six faces as the game unwraps a box's texture (and as the viewer's model boxes do): each face's
+    four corners in model pixels (in order round the face, clockwise seen from outside) with their texture pixels."""
+    rects = [(u + d + w, v + d, d, h), (u, v + d, d, h), (u + d, v, w, d), (u + d + w, v, w, d), (u + d, v + d, w, h),
+             (u + 2 * d + w, v + d, w, h)]               # +x, -x, +y, -y, +z (the front), -z
+    cx, cy, cz = x + w / 2 + off[0], y + h / 2 + off[1], z + d / 2 + off[2]
+    hw, hh, hd = w / 2, h / 2, d / 2
+
+    def local(face, ix, iy):                            # a corner, the viewer's box (y and z the other way)
+        if face == 0:
+            return hw, -(iy * h - hh), -(ix * d - hd)
+        if face == 1:
+            return -hw, -(iy * h - hh), ix * d - hd
+        if face == 2:
+            return ix * w - hw, hh, iy * d - hd
+        if face == 3:
+            return ix * w - hw, -hh, -(iy * d - hd)
+        if face == 4:
+            return ix * w - hw, -(iy * h - hh), hd
+        return -(ix * w - hw), -(iy * h - hh), -hd
+    out = []
+    for f in range(6):
+        x0, y0, ww, hh2 = rects[f]
+        corners = []
+        for k in (0, 1, 3, 2):                          # (0, 1, 2, 3 is the box's corner order: round it this way)
+            ix, iy = k % 2, k // 2
+            lx, ly, lz = local(f, ix, iy)
+            corners.append(((cx + lx, cy - ly, cz - lz), (x0 + ww * ix, y0 + hh2 * iy)))
+        out.append(corners)
+    return out
+
+
 # beacon base blocks (the pyramid) and the glass colours a beam takes (DyeColor's texture colours)
 BEACON_BASE = {"iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block"}
 GLASS_DYE = {"white": 0xF9FFFE, "orange": 0xF9801D, "magenta": 0xC74EBD, "light_blue": 0x3AB3DA, "yellow": 0xFED83D,
@@ -537,6 +582,41 @@ class Look:
                 for c in uvs:
                     q += [round(c[0], 5), round(c[1], 5)]
                 q.append(2 if face in pairs else (1 if fd.get("tintindex") is not None else 0))
+                quads.append(q)
+        return quads
+
+    def _chest_quads(self, name: str, props: dict) -> list | None:
+        """A chest's quads from the game's chest model (single, or a double chest's half), turned to face its way."""
+        base = name.replace("waxed_", "")
+        copper = base.endswith("copper_chest")
+        if base not in ("chest", "trapped_chest", "ender_chest") and not copper:
+            return None
+        if copper:
+            stage = base.replace("copper_chest", "").rstrip("_")
+            tex = "entity/chest/copper" + (f"_{stage}" if stage else "")
+            if not self.has_texture(tex):
+                tex = "entity/chest/copper"
+        else:
+            tex = {"chest": "entity/chest/normal", "trapped_chest": "entity/chest/trapped", "ender_chest": "entity/chest/ender"}[base]
+        half = props.get("type", "single")
+        if half in ("left", "right") and base != "ender_chest" and self.has_texture(f"{tex}_{half}"):
+            tex, kind = f"{tex}_{half}", half
+        else:
+            kind = "single"
+        if not self.has_texture(tex):
+            return None
+        a = math.radians(-CHEST_TURN.get(props.get("facing", "north"), 180))
+        ca, sa = math.cos(a), math.sin(a)
+        tid, quads = self._tid(tex), []
+        for off, box in CHEST_PARTS[kind]:
+            for face in box_faces(*box, off=off):
+                q = [tid, -1, 1]
+                for (mx, my, mz), _uv in face:          # about the block's middle, turned as the viewer turns it
+                    px, pz = mx - 8, mz - 8
+                    q += [round((px * ca + pz * sa + 8) / 16, 5), round(my / 16, 5), round((-px * sa + pz * ca + 8) / 16, 5)]
+                for _p, (tu, tv) in face:
+                    q += [round(tu / 64, 5), round(tv / 64, 5)]
+                q.append(0)
                 quads.append(q)
         return quads
 
@@ -733,6 +813,8 @@ class Look:
                 if m["elements"]:
                     quads += self._element_quads(m["elements"], m["textures"], int(a.get("x") or 0),
                                                  int(a.get("y") or 0), uvlock=bool(a.get("uvlock")))
+            if not quads:
+                quads = self._chest_quads(name, props) or []
             if not quads:
                 special = self._special(name, props)
                 if special:
