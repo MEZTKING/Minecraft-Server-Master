@@ -121,11 +121,9 @@ function loadImage(url) {
 }
 // every atlas built, for animating its moving textures (water, lava, fire, portals...: see animateAtlases)
 const ATLASES = [];
-async function buildAtlas(textures, tints, texUrl = URLS.tex, sizes = {}, animUrl = null) {
-  // one picture holding every texture; entity textures (chests) need more pixels than block ones
-  // cells per row: a power of two, so the atlas (N x C pixels) halves cleanly at every mipmap level and a cell's
-  // smaller copies stay inside the cell
-  const N = 2 ** Math.ceil(Math.log2(Math.max(1, Math.ceil(Math.sqrt(textures.length))))), C = textures.some(t => t.startsWith("entity/")) ? 64 : 16;
+// An atlas: N x N cells of C pixels (N a power of two, so the picture halves cleanly at every mipmap level and a
+// cell's smaller copies stay inside the cell); entity textures (chests) need more pixels than block ones
+function newAtlas(N, C) {
   const cv = document.createElement("canvas");
   cv.width = cv.height = N * C;
   const g = cv.getContext("2d"); g.imageSmoothingEnabled = false;
@@ -140,34 +138,6 @@ async function buildAtlas(textures, tints, texUrl = URLS.tex, sizes = {}, animUr
     }
     return tmp;
   };
-  const anims = [];                                          // the moving ones: their frames and timing (.png.mcmeta)
-  for (let i = 0; i < textures.length; i++) {
-    const x = (i % N) * C, y = Math.floor(i / N) * C, parts = textures[i].split("+");
-    const base = await loadImage(texUrl(parts[0]));
-    if (base) g.drawImage(draw(base, tints[parts[0]], parts[0].startsWith("entity/")), x, y);
-    else { g.fillStyle = "#888"; g.fillRect(x, y, C, C); }
-    if (base && animUrl && !parts[1] && !parts[0].startsWith("entity/") && base.height >= base.width * 2) {
-      // an animation strip: its frames in order (a number, or {index, time}), each frametime ticks (default 1)
-      const n = Math.floor(base.height / base.width);
-      const meta = await fetch(animUrl(parts[0])).then(r => r.ok ? r.json() : null).catch(() => null);
-      const a = (meta && meta.animation) || {}, ft = a.frametime || 1;
-      const frames = (a.frames || [...Array(n).keys()]).map(f => typeof f === "number" ? { i: f, t: ft } : { i: f.index, t: f.time || ft })
-        .filter(f => f.i >= 0 && f.i < n);
-      if (frames.length > 1) anims.push({ x, y, im: base, tint: tints[parts[0]], frames, interp: !!a.interpolate,
-        total: frames.reduce((s, f) => s + f.t, 0), shown: "" });
-    }
-    if (parts[1]) {                                          // grass block side: + the overlay the biome colours
-      const ov = await loadImage(texUrl(`${parts[0]}_${parts[1]}`));
-      if (ov) {
-        // the overlay's pixels are marked (alpha 250) so the shader tints only them, not the dirt underneath
-        const o = draw(ov, null), od = o.getContext("2d").getImageData(0, 0, C, C), cd = g.getImageData(x, y, C, C);
-        for (let k = 0; k < od.data.length; k += 4) if (od.data[k + 3] > 128) {
-          cd.data[k] = od.data[k]; cd.data[k + 1] = od.data[k + 1]; cd.data[k + 2] = od.data[k + 2]; cd.data[k + 3] = 250;
-        }
-        g.putImageData(cd, x, y);
-      }
-    }
-  }
   const tex = new THREE.CanvasTexture(cv);
   // close up: crisp pixels; far away and at shallow angles: mipmaps (like the game's Mipmap Levels) and anisotropic
   // filtering, so distant grass and leaves don't shimmer into stripes. Each face reads only its own cell (see
@@ -175,9 +145,66 @@ async function buildAtlas(textures, tints, texUrl = URLS.tex, sizes = {}, animUr
   tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestMipmapLinearFilter; tex.generateMipmaps = true;
   tex.anisotropy = 8;
   tex.colorSpace = THREE.SRGBColorSpace;
-  const atlas = { tex, N, C, anims, g, draw };
-  if (anims.length) ATLASES.push(atlas);
+  return { tex, N, C, anims: [], g, draw };
+}
+async function drawCell(atlas, i, name, tints, texUrl, animUrl) {   // texture *name* into cell *i*
+  const { g, N, C } = atlas, x = (i % N) * C, y = Math.floor(i / N) * C, parts = name.split("+");
+  const base = await loadImage(texUrl(parts[0]));
+  if (base) g.drawImage(atlas.draw(base, tints[parts[0]], parts[0].startsWith("entity/")), x, y);
+  else { g.fillStyle = "#888"; g.fillRect(x, y, C, C); }
+  if (base && animUrl && !parts[1] && !parts[0].startsWith("entity/") && base.height >= base.width * 2) {
+    // an animation strip: its frames in order (a number, or {index, time}), each frametime ticks (default 1)
+    const n = Math.floor(base.height / base.width);
+    const meta = await fetch(animUrl(parts[0])).then(r => r.ok ? r.json() : null).catch(() => null);
+    const a = (meta && meta.animation) || {}, ft = a.frametime || 1;
+    const frames = (a.frames || [...Array(n).keys()]).map(f => typeof f === "number" ? { i: f, t: ft } : { i: f.index, t: f.time || ft })
+      .filter(f => f.i >= 0 && f.i < n);
+    if (frames.length > 1) atlas.anims.push({ x, y, im: base, tint: tints[parts[0]], frames, interp: !!a.interpolate,
+      total: frames.reduce((s, f) => s + f.t, 0), shown: "" });
+  }
+  if (parts[1]) {                                          // grass block side: + the overlay the biome colours
+    const ov = await loadImage(texUrl(`${parts[0]}_${parts[1]}`));
+    if (ov) {
+      // the overlay's pixels are marked (alpha 250) so the shader tints only them, not the dirt underneath
+      const o = atlas.draw(ov, null), od = o.getContext("2d").getImageData(0, 0, C, C), cd = g.getImageData(x, y, C, C);
+      for (let k = 0; k < od.data.length; k += 4) if (od.data[k + 3] > 128) {
+        cd.data[k] = od.data[k]; cd.data[k + 1] = od.data[k + 1]; cd.data[k + 2] = od.data[k + 2]; cd.data[k + 3] = 250;
+      }
+      g.putImageData(cd, x, y);
+    }
+  }
+}
+async function buildAtlas(textures, tints, texUrl = URLS.tex, sizes = {}, animUrl = null) {
+  // one picture holding every texture of a piece
+  const N = 2 ** Math.ceil(Math.log2(Math.max(1, Math.ceil(Math.sqrt(textures.length))))), C = textures.some(t => t.startsWith("entity/")) ? 64 : 16;
+  const atlas = newAtlas(N, C);
+  for (let i = 0; i < textures.length; i++) await drawCell(atlas, i, textures[i], tints, texUrl, animUrl);
+  if (atlas.anims.length) ATLASES.push(atlas);
   return atlas;
+}
+// One atlas shared by every piece of a backup (N x N cells of C, 32 x 32 of 64: 1024 textures): each piece's textures
+// are added as it comes (once each) and its texture numbers mapped to their cells, so there's no atlas to build a
+// piece (that held up the page 30-110 ms each) and one picture on the graphics card instead of dozens.
+function sharedAtlas(N = 32, C = 64) {
+  const atlas = newAtlas(N, C);
+  Object.assign(atlas, { shared: true, names: [], index: new Map(), chain: Promise.resolve() });
+  ATLASES.push(atlas);
+  return atlas;
+}
+// add a piece's textures; its numbers mapped to the atlas's cells (an array), or null when they won't all fit
+function addToAtlas(atlas, textures, tints, texUrl, animUrl) {
+  const job = atlas.chain.then(async () => {             // one piece at a time (pieces load side by side)
+    const missing = [...new Set(textures)].filter(n => !atlas.index.has(n));
+    if (atlas.names.length + missing.length > atlas.N * atlas.N) return null;
+    for (const n of missing) {
+      const i = atlas.names.length; atlas.names.push(n); atlas.index.set(n, i);
+      await drawCell(atlas, i, n, tints, texUrl, animUrl);
+    }
+    if (missing.length) atlas.tex.needsUpdate = true;
+    return textures.map(n => atlas.index.get(n));
+  });
+  atlas.chain = job.catch(() => null);
+  return job;
 }
 // The game's TextureAtlasSprite animation: each tick a strip's frame by its timing; "interpolate" ones (magma,
 // prismarine, sea lanterns' kin) blend into the next frame across each frame's time. Drawn into the atlas only
@@ -509,5 +536,5 @@ function renderFree(players, marks = []) {           // the world through the fr
   controls.update();
   renderer.render(scene, camMap);
 }
-export { blockMeshesAsync, init, loadTerrain, loadBlocks, resize, render, clearWorld, lookFrom, view, renderFree, buildAtlas, animateAtlases, blockMeshes, setLight, LIGHT, revealIn,
+export { blockMeshesAsync, sharedAtlas, addToAtlas, init, loadTerrain, loadBlocks, resize, render, clearWorld, lookFrom, view, renderFree, buildAtlas, animateAtlases, blockMeshes, setLight, LIGHT, revealIn,
          GFX, GLOW_MAT, setGraphics, applyGraphics };

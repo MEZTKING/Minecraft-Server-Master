@@ -648,7 +648,7 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
-import { buildAtlas, animateAtlases, blockMeshesAsync, setLight, LIGHT, GFX, GLOW_MAT, setGraphics, applyGraphics, revealIn } from "./map3d.js";
+import { buildAtlas, animateAtlases, blockMeshesAsync, sharedAtlas, addToAtlas, setLight, LIGHT, GFX, GLOW_MAT, setGraphics, applyGraphics, revealIn } from "./map3d.js";
 
 const $ = s => document.querySelector(s);
 // Fine-tuning: Ctrl + mouse wheel over a slider or number box moves it one step (Ctrl+Shift: ten steps);
@@ -1269,9 +1269,9 @@ async function realStep(now) {
     const T = { x0: tx * REAL_TILE, z0: tz * REAL_TILE, meshes: [], mt: mtx, moment: !!info.moment, edits: info.edits || 0 };
     if (info.faces) {
       const akey = layer + "|" + info.jar + "|" + info.textures.join("|");        // each backup's own game textures
-      if (!REAL.atlases.has(akey)) REAL.atlases.set(akey, buildAtlas(info.textures, info.tints, n => `blocktex/${layer}/${n}.png`, info.sizes || {}, n => `api/texanim/${layer}/${n}`));
+      /* (the backup's shared atlas: pieceAtlas) */
       REAL.note = info.exact_jar === false && info.mc ? `real blocks: the backup is Minecraft ${info.mc}, whose game files aren't on this PC; textures from ${info.jar}` : "";
-      const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), REAL.atlases.get(akey)]);
+      const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), pieceAtlas(layer, info, akey)]);
       if (REAL.key !== key) return;
       T.meshes = await blockMeshes(info, buf, atlas);          // in the current graphics mode
       if (REAL.key !== key) { for (const m of T.meshes) m.geometry.dispose(); return; }
@@ -1282,6 +1282,22 @@ async function realStep(now) {
     REAL.tiles.set(id, T); realClip();
   } catch (e) { if (mtx === null) REAL.failed.add(`${key}|${id}`); else REAL.mfail.set(`${id}|${mtx}`, now + 20_000); }
   finally { REAL.flying.delete(id); }
+}
+// a piece's atlas: the backup's shared one, the piece's texture numbers mapped to its cells (built for that); when a
+// backup needs more textures than it holds, the piece's own atlas as before
+const SHARED_ATLAS = new Map();
+async function pieceAtlas(layer, info, akey) {
+  const key = `${layer}|${info.jar}`;
+  if (window.__mcsmOwnAtlas) { if (!REAL.atlases.has(akey)) REAL.atlases.set(akey, buildAtlas(info.textures, info.tints, n => `blocktex/${layer}/${n}.png`, info.sizes || {}, n => `api/texanim/${layer}/${n}`)); return REAL.atlases.get(akey); }   // (dev: a piece its own atlas, to compare)
+  if (!SHARED_ATLAS.has(key)) SHARED_ATLAS.set(key, sharedAtlas(32, 64));
+  const A = SHARED_ATLAS.get(key);
+  const remap = await addToAtlas(A, info.textures, info.tints || {}, n => `blocktex/${layer}/${n}.png`, n => `api/texanim/${layer}/${n}`);
+  if (remap) {
+    for (const b of info.infos || []) if (b && b.quads) for (const q of b.quads) if (q && typeof q[0] === "number") q[0] = remap[q[0]];
+    return A;
+  }
+  if (!REAL.atlases.has(akey)) REAL.atlases.set(akey, buildAtlas(info.textures, info.tints, n => `blocktex/${layer}/${n}.png`, info.sizes || {}, n => `api/texanim/${layer}/${n}`));
+  return REAL.atlases.get(akey);
 }
 // ---------- live block changes (exact playback, blocks as at the moment) ----------
 // The moment pieces are rebuilt every 30 s; in between, each chunk where the recordings saw blocks placed or broken
@@ -1347,8 +1363,8 @@ async function liveStep(now) {
         let meshes = [];
         if (info.faces) {
           const akey = layer + "|" + info.jar + "|" + info.textures.join("|");
-          if (!REAL.atlases.has(akey)) REAL.atlases.set(akey, buildAtlas(info.textures, info.tints, n => `blocktex/${layer}/${n}.png`, info.sizes || {}, n => `api/texanim/${layer}/${n}`));
-          const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), REAL.atlases.get(akey)]);
+          /* (the backup's shared atlas: pieceAtlas) */
+          const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), pieceAtlas(layer, info, akey)]);
           meshes = await blockMeshes(info, buf, atlas);
           for (const m of meshes) { if (!m.isPoints) m.material.map = atlas.tex; }
         }
@@ -1394,8 +1410,8 @@ async function caveStep(now) {
     const T0 = { key, meshes: [] };
     if (info.faces) {
       const akey = layer + "|" + info.jar + "|" + info.textures.join("|");
-      if (!REAL.atlases.has(akey)) REAL.atlases.set(akey, buildAtlas(info.textures, info.tints, n => `blocktex/${layer}/${n}.png`, info.sizes || {}, n => `api/texanim/${layer}/${n}`));
-      const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), REAL.atlases.get(akey)]);
+      /* (the backup's shared atlas: pieceAtlas) */
+      const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), pieceAtlas(layer, info, akey)]);
       T0.meshes = await blockMeshes(info, buf, atlas);
       for (const m of T0.meshes) { if (!m.isPoints) m.material.map = atlas.tex; m.visible = false; scene.add(m); }
       if (!old && $("#buildIn").checked) revealIn(T0.meshes);

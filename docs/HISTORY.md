@@ -390,7 +390,9 @@ same places, turning with the sky through the night and fading at dawn and in ra
 speckled sky. Guardians attacking someone show their beam from the eye to their target, purple at first and
 turning yellow-white as the attack builds. An iron golem offering a poppy holds the flower out in its hand.
 
-**Speed.** Real blocks are turned into the 3D picture in the background (about three and a half times faster than
+**Speed.** All the pieces of a backup share one picture of the game's textures (each piece adds only the textures
+it needs that aren't there yet), so loading new pieces doesn't stall the view and uses far less graphics memory.
+Real blocks are turned into the 3D picture in the background (about three and a half times faster than
 before, and off the page's own work, so frames don't stall while pieces load). The server builds several pieces at
 once, one per processor core, and the page asks for three at a time. Moving textures (water, lava, fire, portals)
 send only the squares that changed to the graphics card each tick, not the whole texture sheet. (For checking where time goes, the browser console's
