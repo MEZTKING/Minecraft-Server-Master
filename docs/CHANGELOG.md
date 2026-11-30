@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Swimming as the game's (body centred, swim stroke, eyes 0.4 up), the first-person hand when
+  spectating, arrows flown from their last synced position.
+
 - **2026-11-30:** Relive plays on past the end while the player is still recorded. Owner: unconfirmed checks count
   as not done.
 

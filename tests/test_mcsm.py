@@ -1317,6 +1317,16 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_swimming_spectate_hand_arrows(self):
+        """Swimming as the game's (body a block back along itself, the swim stroke, eyes 0.4 up); Spectate's first
+        person draws the hand as Relive; arrows flown from their last synced position, the velocity replaced at each
+        update."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("HumanoidModel's swim stroke", "m.F.fig.position.addScaledVector(along, -1)", "swimEye ? 0.4 :",
+                    "const SPECFP = {", "RELIVE.on ? RELIVE : SPECFP.on && SPEC.name ? SPECFP : RELIVE",
+                    "while (vi + 1 < VE.length && VE[vi + 1][0] <= tt)"):
+            self.assertIn(bit, page)
+
     def test_relive_plays_on(self):
         """A memory plays on past its end while the player is recorded (their detail or their path), waits for the
         next stretch to load (10 s at most), and ends when they're gone."""

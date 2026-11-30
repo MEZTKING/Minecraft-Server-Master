@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-11-30 (Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-11-30 (swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -865,12 +865,16 @@ the year in review);
 
 ### 0zi. Owner's reports, 2026-11-30 (open, next)
 
-- "when swimming the first person and third person is not accurate": first person under water (a grey block at the
-  bottom left was the shield, water drawn over it: fixed with the hand pass); still to check: the swimming pose
-  (body level, arms stroking), the eye height while swimming (0.4) and the camera following it.
-- "bow holding is wrong in first person, arrows dont move correctly after being launched": first person shows the bow
-  as a big flat shape (its pulling pictures / the bow's first-person display); arrows in flight: check their path
-  (gravity 0.05, drag 0.99) against the recorded positions and their turn along the flight.
+- "when swimming the first person and third person is not accurate": built (not yet confirmed by the owner): the
+  water over the shield (the hand pass); swimmers' eyes 0.4 up in first person (Relive and Spectate); third person:
+  the body moved a block back along itself (PlayerRenderer's translate(0, -1, 0.3)), HumanoidModel's swim stroke
+  (arms round in 26 steps of the walk cycle, legs fluttering 0.3 cos(walk / 3), the head -45 degrees), easing in
+  0.09 a tick.
+- "bow holding is wrong in first person, arrows dont move correctly after being launched": built (not yet confirmed):
+  spectating in first person showed no hand (the player's own body was hidden or, without their detail, seen from
+  inside); now Spectate's first person draws their first-person hand as Relive does (`SPECFP`). Arrows were flown
+  from their launch with the newest velocity; now from the last position the server sent, the velocity replaced at
+  each update, as the game's client.
 - "is relive a reconstruction of the chosen player, is it possible to extend relive moments": answered (yes, rebuilt
   from the recording and the backups). Owner chose "play on past the end": built (`reliveGoesOn`: at the end, another
   30 s while the player is recorded, their detail or their recorded path; waits up to 10 s for the next stretch to
@@ -1602,6 +1606,10 @@ format fully researched; see `docs/FLASHBACK.md`). Both await a real-Flashback t
 Things built and checked here that need a look in the real game or by eye (newest first). **Owner, 2026-11-30: "if
 theres anything you told me to check and i havent answered consider it not done"**: nothing on this list counts as
 done until the owner confirms it; say so when reporting, and keep each item here until then.
+- **Swimming, spectating, arrows:** someone swimming seen from outside (lying centred on where they are, arms
+  stroking, legs fluttering, head looking ahead); reliving or spectating a swimmer in first person (eyes 0.4 up);
+  spectating someone in first person drawing a bow (their first-person hand and bow, not their body from inside);
+  arrows flying along their real path.
 - **Relive plays on:** a memory goes on past its end while the player is still recorded (another half minute at a
   time; the bar and time grow), and ends as before when they log off or leave what was recorded.
 - **Heads, render distance, caves, light:** players looking down with their head turned (no sideways tilt);
