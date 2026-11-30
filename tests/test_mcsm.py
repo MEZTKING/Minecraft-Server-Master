@@ -1373,7 +1373,7 @@ class TestPosesAndMobs(unittest.TestCase):
         self.assertIn("horse", paths.MOUNTS)
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
         for bit in ('hudSprite("heart/vehicle_container")', 'hudSprite("jump_bar_background")', "function gatewayBeamsStep()",
-                    "ne[2] * 50 - (T - t0) <= 3000"):
+                    'nau = !!ne && ne.left > 3000'):
             self.assertIn(bit, page)
 
     def test_world_border_from_recording(self):
