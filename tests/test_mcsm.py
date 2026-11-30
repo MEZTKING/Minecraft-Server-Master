@@ -1317,6 +1317,43 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_scoreboard_and_teams(self):
+        """The scoreboard and team packets read from a recording (ids from the game's reports): an objective, the
+        sidebar slot, a score, a team with its colour, prefix and member; the page's sidebar and team names."""
+        import struct
+        from mcsm import paths, protocol
+        pk = protocol.table(777)["packets"]
+        def s_(t):
+            return _vi(len(t.encode())) + t.encode()
+        def txt(t):                                     # a network-NBT string tag (8) as a text component
+            return bytes([8]) + struct.pack(">H", len(t.encode())) + t.encode()
+        recs = [("create_local_player", struct.pack(">QQ", 1, 2) + struct.pack(">ddd", 0.0, 64.0, 0.0) + b"\0" * 40)]
+        for t in range(6):
+            recs.append(("move_entities", _fb_move([(7, t / 20, 64.0, 0.0)])))
+            if t == 1:
+                recs.append(("game_packet", _vi(pk["set_objective"]) + s_("kills") + bytes([0]) + txt("Kills") + _vi(0) + b"\0"))
+                recs.append(("game_packet", _vi(pk["set_display_objective"]) + _vi(1) + s_("kills")))
+                recs.append(("game_packet", _vi(pk["set_score"]) + s_("Steve") + s_("kills") + _vi(12) + b"\0" + b"\0"))
+                recs.append(("game_packet", _vi(pk["set_player_team"]) + s_("red") + bytes([0]) + txt("Red") + bytes([3]) + _vi(0) + _vi(0)
+                             + _vi(12) + txt("[R] ") + txt("") + _vi(1) + s_("Steve")))
+            recs.append(("next_tick", b""))
+        tmp = tempfile.mkdtemp()
+        try:
+            z = os.path.join(tmp, "r.zip")
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("metadata.json", json.dumps({"protocol_version": 777, "version_string": "26.3"}))
+                zf.writestr("c0.flashback", _fb_chunk(recs))
+            ev = [e for e in paths.exact_rows(z, os.path.join(tmp, "cache"))["events"] if e[2] in ("sbo", "sbs", "sbd", "team")]
+            self.assertIn([1, None, "sbo", ["kills", 0, "Kills", 0]], ev)
+            self.assertIn([1, None, "sbd", [1, "kills"]], ev)
+            self.assertIn([1, None, "sbs", ["Steve", "kills", 12, None, None]], ev)
+            self.assertIn([1, None, "team", ["red", 0, {"name": "Red", "colour": "red", "prefix": "[R] ", "suffix": "", "flags": 3, "vis": 0}, ["Steve"]]], ev)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function scoreboardAt(who)", "function scoreSidebar(who)", '<div id="mcSide" hidden>'):
+            self.assertIn(bit, page)
+
     def test_displays_in_blocks(self):
         """Campfires' food, shelves' items and pots' sherds from a chunk's block entities (sherds by side or as a list)."""
         from mcsm import heads

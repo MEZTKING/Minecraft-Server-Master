@@ -747,6 +747,82 @@ def _nbt_skip(b, k: int) -> int:
     return k + 1 if t == 0 else terrain._skip(b, t, k + 1)
 
 
+CHAT_COLOURS = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray",
+                "blue", "green", "aqua", "red", "light_purple", "yellow", "white", "obfuscated", "bold", "strikethrough",
+                "underline", "italic", "reset"]                  # ChatFormatting, by id
+
+
+def _number_format(b, k: int) -> tuple[object, int]:
+    """An optional NumberFormat (a score's): None, "blank", ["fixed", text] or "styled" (its style skipped)."""
+    if not b[k]:
+        return None, k + 1
+    t, k = _varint(b, k + 1)
+    if t == 0:
+        return "blank", k
+    txt, k = _text_of(b, k)                     # (styled: a style compound; fixed: a text component)
+    return (["fixed", txt] if t == 2 else "styled"), k
+
+
+def scoreboard_packet(name: str, b, k: int) -> list | None:
+    """The scoreboard and team packets (1.21.5+ layouts) as ``[kind, value]`` for the recorded player's events:
+    "sbo" [objective, mode 0 add / 1 remove / 2 change, title, 0 numbers / 1 hearts], "sbs" [owner, objective, score,
+    display name or None, number format], "sbr" [owner, objective or None], "sbd" [slot, objective] (1 the sidebar,
+    2 below names), "team" [team, method 0 add / 1 remove / 2 change / 3 join / 4 leave, {name, colour, prefix, suffix,
+    flags, names shown (0 always...)} or None, [members]]."""
+    if name == "set_objective":
+        obj, k = _string(b, k)
+        mode = b[k]; k += 1
+        if mode in (0, 2):
+            title, k = _text_of(b, k)
+            render, k = _varint(b, k)
+            return ["sbo", [obj, mode, title, render]]
+        return ["sbo", [obj, mode, None, 0]]
+    if name == "set_score":
+        owner, k = _string(b, k)
+        obj, k = _string(b, k)
+        score, k = _varint(b, k)
+        score = score - (1 << 32) if score >= 1 << 31 else score
+        shown = None
+        if b[k]:
+            shown, k = _text_of(b, k + 1)
+        else:
+            k += 1
+        fmt, k = _number_format(b, k)
+        return ["sbs", [owner, obj, score, shown, fmt]]
+    if name == "reset_score":
+        owner, k = _string(b, k)
+        obj = None
+        if b[k]:
+            obj, k = _string(b, k + 1)
+        return ["sbr", [owner, obj]]
+    if name == "set_display_objective":
+        slot, k = _varint(b, k)
+        obj, k = _string(b, k)
+        return ["sbd", [slot, obj]]
+    if name == "set_player_team":
+        team, k = _string(b, k)
+        method = b[k]; k += 1
+        params = None
+        if method in (0, 2):
+            shown, k = _text_of(b, k)
+            flags = b[k]; k += 1
+            vis, k = _varint(b, k)
+            _col, k = _varint(b, k)             # (collision)
+            colour, k = _varint(b, k)
+            prefix, k = _text_of(b, k)
+            suffix, k = _text_of(b, k)
+            params = {"name": shown, "colour": CHAT_COLOURS[colour] if 0 <= colour < len(CHAT_COLOURS) else "reset",
+                      "prefix": prefix, "suffix": suffix, "flags": flags, "vis": vis}
+        members = []
+        if method in (0, 3, 4):
+            n, k = _varint(b, k)
+            for _ in range(min(n, 4096)):
+                m, k = _string(b, k)
+                members.append(m)
+        return ["team", [team, method, params, members]]
+    return None
+
+
 def _string(b, k: int) -> tuple[str, int]:
     n, k = _varint(b, k)
     return b[k:k + n].decode("utf-8", "replace"), k + n
@@ -991,6 +1067,9 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
         border_ids = {pk[n]: n for n in ("initialize_border", "set_border_center", "set_border_size", "set_border_lerp_size")
                       if ex_on and pk.get(n) is not None}
         border = [0.0, 0.0, 59999968.0, 59999968.0, 0]           # x, z, size from, size to, over (ticks: 1.21.9 on)
+        # the scoreboard and teams the recorded player's game was told about (their sidebar, names' colours)
+        score_ids = {pk[n]: n for n in ("set_objective", "set_score", "reset_score", "set_display_objective", "set_player_team")
+                     if ex_on and pk.get(n) is not None}
         pass_id = pk.get("set_passengers") if ex_on else None
         equip_id = pk.get("set_equipment") if ex_on and (tbl or {}).get("items") else None
         # the recorded player's own hotbar: every slot when the recording starts and when it changes, and which slot
@@ -1031,7 +1110,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
         watch = {x for x in (add_id, remove_id, data_id, anim_id, event_id, stime_id, game_id, pass_id, equip_id,
                              pinv_id, held_id, bev_id, hp_id, swing_id, link_id, bed_id, crack_id, lev_id, take_id,
                              attr_id, info_id, part_id, ab_id, sys_id, ti_id, st_id, ta_id, tc_id, boss_id, xp_id, eff_id, reff_id)
-                 if x is not None} | hurt_ids | set(border_ids)
+                 if x is not None} | hurt_ids | set(border_ids) | set(score_ids)
         kinds_of: dict[int, str] = {}        # every entity's type (vehicles: boats, horses, the sit datapack's seat...)
         riders: dict[int, set] = {}          # vehicle -> who rides it
         if ex_on:
@@ -1359,6 +1438,13 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             game_now = (struct.unpack_from(">q", b, k)[0], tick)    # the game time comes first
                             if dt is not None:
                                 extras["world"].append([tick, "time", dt[0], dt[1]])
+                        elif pid in score_ids:                # the scoreboard and teams (scoreboard_packet)
+                            try:
+                                sb = scoreboard_packet(score_ids[pid], b, k)
+                                if sb:
+                                    extras["events"].append([tick, None, sb[0], sb[1]])
+                            except (struct.error, IndexError, ValueError):
+                                pass
                         elif pid in border_ids:               # the border: [x, z, from, to, ticks, dimension] from now
                             nm = border_ids[pid]
                             try:
@@ -1792,8 +1878,9 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   6: dropped items ("it", "gone")
 #   5: held items and armour
 #   4: riding
+#   49: the scoreboard and teams ("sbo", "sbs", "sbr", "sbd", "team": see scoreboard_packet)
 #   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
-EXACT_SUFFIX = ".exact48.json.gz"
+EXACT_SUFFIX = ".exact49.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

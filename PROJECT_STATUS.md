@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-11-30 (campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-11-30 (the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -1606,6 +1606,8 @@ format fully researched; see `docs/FLASHBACK.md`). Both await a real-Flashback t
 Things built and checked here that need a look in the real game or by eye (newest first). **Owner, 2026-11-30: "if
 theres anything you told me to check and i havent answered consider it not done"**: nothing on this list counts as
 done until the owner confirms it; say so when reporting, and keep each item here until then.
+- **Scoreboard, teams:** only in a world whose server uses them (none in 15 of this server's recordings read):
+  reliving someone, the sidebar on the right and team colours / prefixes on names.
 - **Campfires, shelves, pots:** food cooking on campfires (a corner each), items on shelves, decorated pots with
   their sherds' pictures (52 in the November backup's trial chambers).
 - **Block outline:** reliving or spectating in first person, the block they look at within reach outlined in thin

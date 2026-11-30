@@ -4,6 +4,16 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 59 (2026-11-30, owner: "Scoreboards and teams"; gap audit 2: 5).** `protocol.PACKETS` has set_objective,
+set_score, reset_score, set_display_objective and set_player_team (ids from the game's reports for 1.21.10-26.3; the
+bundled ids checked equal). `paths.scoreboard_packet` reads them (1.21.5+ layouts) into the recorded player's events
+("sbo", "sbs", "sbr", "sbd", "team"; `EXACT_SUFFIX` 49). The page: `scoreboardAt` replays them to T; reliving, the
+sidebar (Gui.displayScoreboardSidebar: slot 1, or their team colour's slot first; the 15 highest, names with their
+team's prefix, colour and suffix, scores in red unless the number format is blank or fixed) and the game's name
+plates with team prefixes and colours. Checked: a synthetic recording read back (an objective, the sidebar slot, a
+score, a team); the sidebar from test events (sorted, prefixed). This server's recordings have none (15 read). Not
+done: below-name scores (slot 2), the tab list.
+
 **Round 58 (2026-11-30, owner: "Shelves and campfires"; gap audit 2: 10).** `heads.displays_in_tile` reads the
 backup's campfires (Items, 4 slots), shelves (Items, 3 slots, align_items_to_bottom) and decorated pots (sherds: by
 side since 1.20.5, a list before), with their block's facing; `/api/displays/<layer>/<dim>/<tx>/<tz>`. The page

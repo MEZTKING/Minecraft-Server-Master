@@ -160,6 +160,13 @@ body:not(.relive):not(.clean) #mcF3 { left: calc(min(310px, 40vw) + 12px); }   /
 #skyFlash { position: fixed; inset: 0; z-index: 5; pointer-events: none; background: #dfe6ff; mix-blend-mode: screen; opacity: 0; }
 #mcChat { position: fixed; left: 8px; bottom: calc(9vh + 90px); z-index: 21; pointer-events: none; max-width: 640px; }
 /* ChatScreen's box: the width of the screen less 2 at each side, 12 high at the bottom, the cursor blinking */
+/* Gui.displayScoreboardSidebar: right, half way down; the title on a darker band, names left, scores right in red */
+#mcSide { position: fixed; right: 2px; top: 50%; transform: translateY(-50%); z-index: 21; pointer-events: none;
+  font: 16px/18px "mcsm game", monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f; min-width: 80px; }
+#mcSide div { display: flex; gap: 12px; justify-content: space-between; background: rgba(0, 0, 0, .3); padding: 0 2px; white-space: pre; }
+#mcSide div.t { background: rgba(0, 0, 0, .4); justify-content: center; }
+#mcSide .v { color: #ff5555; }
+body.clean #mcSide { display: none !important; }
 #mcChatIn { position: fixed; left: 4px; right: 4px; bottom: 4px; height: 24px; z-index: 21; pointer-events: none;
   background: rgba(0, 0, 0, .5); font: 16px/24px "mcsm game", monospace; color: #e0e0e0; padding-left: 8px; }
 #mcChatIn span { animation: mcBlink 0.6s steps(1) infinite; text-shadow: 2px 2px 0 #3f3f3f; }
@@ -359,7 +366,7 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
 </div>
 <div id="jobs" class="card" hidden><div class="h">Working on</div><div id="jobList"></div></div>
 <div id="cleanHint" hidden>UI hidden · F1 or Esc to show it · F2 for a picture</div><div id="shotFlash"></div>
-<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div><div id="mcChatIn" hidden><span>_</span></div>
+<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div><div id="mcSide" hidden></div><div id="mcChatIn" hidden><span>_</span></div>
 <div id="relive" hidden><div class="vig"></div><div class="bar top"></div><div class="bar bot"></div>
   <div class="sub" id="rlSub"></div><div class="white" id="rlWhite"></div>
   <div class="cap" id="rlCap"><div class="big" id="rlWhen"></div><div id="rlWhere"></div><div id="rlWho"></div>
@@ -1504,7 +1511,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -4132,14 +4139,19 @@ async function realSkin(name) {
 function namePlate(m, show) {
   if (!show) { if (m.plate) m.plate.visible = false; return; }
   const sneak = !!(flagsAt(m.name, T) & 0x02);
+  const tkey = JSON.stringify(teamName(watching() ? scoreboardAt(watching()) : null, m.name));
+  if (m.plate && m.plate.userData.team !== tkey) { m.plate.userData.font = -1; }          // (team changed: drawn again)
   if (!m.plate || m.plate.userData.font !== MCFONT_READY) {
     if (m.plate) { m.group.remove(m.plate); m.plate.traverse(x => { if (x.material) { x.material.map.dispose(); x.material.dispose(); } }); }
+    const tm = teamName(watching() ? scoreboardAt(watching()) : null, m.name), label = tm ? tm.prefix + m.name + tm.suffix : m.name;
     const K = 4, font = `${8 * K}px "mcsm game", monospace`, c0 = document.createElement("canvas"), g0 = c0.getContext("2d");
-    g0.font = font; const w = Math.ceil(g0.measureText(m.name).width / K) + 2, h = 10;
+    g0.font = font; const w = Math.ceil(g0.measureText(label).width / K) + 2, h = 10;
     const draw = (bg, alpha) => {
       const c = document.createElement("canvas"); c.width = w * K; c.height = h * K; const g = c.getContext("2d");
       if (bg) { g.fillStyle = "rgba(0,0,0,0.25)"; g.fillRect(0, 0, c.width, c.height); }
-      g.font = font; g.textBaseline = "top"; g.fillStyle = `rgba(255,255,255,${alpha})`; g.fillText(m.name, K, K * 1.5);
+      g.font = font; g.textBaseline = "top";
+      const col = tm && tm.colour ? tm.colour : "#ffffff", rgb = [1, 3, 5].map(i => parseInt(col.slice(i, i + 2), 16)).join(",");
+      g.fillStyle = `rgba(${rgb},${alpha})`; g.fillText(label, K, K * 1.5);
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter; return t;
     };
     const P = new THREE.Group();
@@ -4148,7 +4160,7 @@ function namePlate(m, show) {
     const faint = new THREE.Sprite(new THREE.SpriteMaterial({ map: draw(true, 0.125), transparent: true, fog: false }));
     for (const sp of [through, near, faint]) { sp.scale.set(w * 0.025, h * 0.025, 1); P.add(sp); }
     through.renderOrder = 5; near.renderOrder = 6;
-    P.userData = { font: MCFONT_READY, through, near, faint }; m.plate = P; m.group.add(P);
+    P.userData = { font: MCFONT_READY, through, near, faint, team: tkey }; m.plate = P; m.group.add(P);
   }
   const u = m.plate.userData;
   m.plate.visible = true; m.plate.position.set(0, (sneak ? 1.5 : 1.8) + 0.5 + 0.125, 0);
@@ -6842,6 +6854,52 @@ function effectNow(who, name) {
   const since = t0 === null ? 0 : T - t0;
   return { lv: (e[1] || 0) + 1, since, left: e[2] < 0 ? Infinity : Math.max(0, e[2] * 50 - since) };
 }
+// The scoreboard and teams as the recorded player's game knew them at T (their "sbo", "sbs", "sbr", "sbd" and "team"
+// events replayed in order)
+function scoreboardAt(who) {
+  const ev = (EXACT.on && EXACT.ev[who]) || {}, all = [];
+  for (const k of ["sbo", "sbs", "sbr", "sbd", "team"]) for (const [t, v] of ev[k] || []) if (t <= T) all.push([t, k, v]);
+  if (!all.length) return null;
+  all.sort((a, b) => a[0] - b[0]);
+  const obj = {}, scores = {}, slots = {}, teams = {}, teamOf = {};
+  for (const [, k, v] of all) {
+    if (k === "sbo") { if (v[1] === 1) { delete obj[v[0]]; delete scores[v[0]]; } else obj[v[0]] = { title: v[2] ?? v[0], hearts: v[3] === 1 }; }
+    else if (k === "sbs") (scores[v[1]] || (scores[v[1]] = {}))[v[0]] = { score: v[2], shown: v[3], fmt: v[4] };
+    else if (k === "sbr") { for (const o of Object.keys(scores)) if (v[1] == null || v[1] === o) delete scores[o][v[0]]; }
+    else if (k === "sbd") slots[v[0]] = v[1];
+    else if (k === "team") {
+      const [name, method, params, members] = v;
+      if (method === 1) { delete teams[name]; for (const [m, t] of Object.entries(teamOf)) if (t === name) delete teamOf[m]; continue; }
+      if (params) teams[name] = params;
+      if (method === 0 || method === 3) for (const m of members) teamOf[m] = name;
+      if (method === 4) for (const m of members) if (teamOf[m] === name) delete teamOf[m];
+    }
+  }
+  return { obj, scores, slots, teams, teamOf };
+}
+function teamName(sb, name) {                            // PlayerTeam.formatNameForTeam: prefix, name in the team's colour, suffix
+  const t = sb && sb.teamOf[name] && sb.teams[sb.teamOf[name]];
+  return t ? { prefix: t.prefix || "", suffix: t.suffix || "", colour: MC_COLOURS[t.colour] ? "#" + MC_COLOURS[t.colour] : null } : null;
+}
+function scoreSidebar(who) {
+  const el = $("#mcSide"), sb = who ? scoreboardAt(who) : null;
+  // the sidebar slot (1), or their team colour's own sidebar slot (3 + colour) first
+  const tn = sb && sb.teamOf[who] && sb.teams[sb.teamOf[who]], ci = tn ? Object.keys(MC_COLOURS).indexOf(tn.colour) : -1;
+  const name = sb && ((ci >= 0 && ci < 16 && sb.slots[3 + ci]) || sb.slots[1]), o = name && sb.obj[name];
+  el.hidden = !o;
+  if (!o) return;
+  const rows = Object.entries(sb.scores[name] || {}).filter(([n]) => !n.startsWith("#"))
+    .sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0])).slice(0, 15);
+  const key = JSON.stringify([o.title, rows]);
+  if (el.dataset.k === key) return; el.dataset.k = key;
+  const line = (left, right, cls) => { const d = document.createElement("div"); if (cls) d.className = cls;
+    const a = document.createElement("span"); a.textContent = left; d.append(a);
+    if (right != null) { const b = document.createElement("span"); b.className = "v"; b.textContent = right; d.append(b); } return d; };
+  el.replaceChildren(line(o.title, null, "t"), ...rows.map(([n, r]) => {
+    const t = teamName(sb, n), shownName = r.shown ?? n;
+    const d = line(t ? t.prefix + shownName + t.suffix : shownName, r.fmt === "blank" ? null : Array.isArray(r.fmt) ? r.fmt[1] : String(r.score));
+    if (t && t.colour) d.firstChild.style.color = t.colour; return d; }));
+}
 function hudEffects(who) {
   const rec = stateAt(who, "eff", T, null);
   if (rec) return rec.map(e => ({ name: e[0], amb: !!(e[3] & 1), icon: !!(e[3] & 4) }));   // (the server removes ended ones)
@@ -6889,7 +6947,7 @@ function hudItemName(who, v) {                          // Gui.renderSelectedIte
 }
 function hudStep(now) {
   const on = RELIVE.on && RELIVE.phase !== "load";
-  $("#mcHud").hidden = !on; $("#mcChat").hidden = !on;
+  $("#mcHud").hidden = !on; $("#mcChat").hidden = !on; if (!on) $("#mcSide").hidden = true;
   if (!on) { $("#mcEff").hidden = true; $("#mcName").hidden = true; }
   const first = on && RELIVE.view === "first" && RELIVE.d < 0.6;
   $("#mcCross").hidden = !first;
@@ -7004,6 +7062,7 @@ function hudStep(now) {
     $("#mcHud").replaceChildren(...els);
   }
   hudEffectIcons(effs);
+  scoreSidebar(who);
   hudItemName(who, slots[sel]);
   // chat as in the game: bottom left, the last lines, fading after 10 seconds
   // (open, in bed: the older lines too, not fading, 20 of them, and the box to type in at the bottom)
