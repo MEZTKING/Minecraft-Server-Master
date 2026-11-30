@@ -1317,6 +1317,16 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_tropical_fish_and_name_plates(self):
+        """A tropical fish's packed variant read from its entity data; the page's fish colours and the game's name
+        plates."""
+        from mcsm import paths
+        v = 1 | (2 << 8) | (1 << 16) | (11 << 24)
+        self.assertIn(["variant", v], paths.mob_details("tropical_fish", {17: (paths.SER_VARINT, v)}, True))
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("TROPICAL_FISH_LARGE_PATTERN", "function namePlate(m, show)", "sp.scale.set(w * 0.025, h * 0.025, 1)"):
+            self.assertIn(bit, page)
+
     def test_swimming_spectate_hand_arrows(self):
         """Swimming as the game's (body a block back along itself, the swim stroke, eyes 0.4 up); Spectate's first
         person draws the hand as Relive; arrows flown from their last synced position, the velocity replaced at each

@@ -548,6 +548,8 @@ def mob_details(kind: str, d: dict, new_ids: bool) -> list[list]:
         v = d.get(20 if new_ids else 19)
         if v and v[0] == SER_VARINT and 0 <= v[1] < len(PARROT_VARIANTS):
             out.append(["variant", PARROT_VARIANTS[v[1]]])
+    if kind == "tropical_fish" and d.get(17, (None,))[0] == SER_VARINT:   # TropicalFish: shape, pattern, two dyes packed
+        out.append(["variant", d[17][1] & 0xFFFFFFFF])
     if kind in ("slime", "magma_cube") and d.get(16, (None,))[0] == SER_VARINT:
         out.append(["size", d[16][1]])
     if kind in VARIANT_REG:                            # the first registry entry in its data: its variant
@@ -1790,7 +1792,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   6: dropped items ("it", "gone")
 #   5: held items and armour
 #   4: riding
-EXACT_SUFFIX = ".exact47.json.gz"
+#   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
+EXACT_SUFFIX = ".exact48.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

@@ -1504,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -1756,7 +1756,7 @@ function mobLook(label, kind) {
     if (look.tame) look.collar = stateAt(label, "collar", T, 14);
   }
   if (kind === "sheep") look.wool = stateAt(label, "wool", T, 0);
-  if (kind === "horse") look.variant = stateAt(label, "variant", T, null);
+  if (kind === "horse" || kind === "tropical_fish") look.variant = stateAt(label, "variant", T, null);
   if (kind === "slime" || kind === "magma_cube") look.size = stateAt(label, "size", T, null);
   return look;
 }
@@ -1771,6 +1771,7 @@ async function buildMob(o, label, kind) {
   const look = o.look || {}, key = o.lookKey;
   let [layer, tex] = mobLayerAndTex(kind, label);
   if (kind === "horse" && look.variant != null) tex = `horse/horse_${HORSE_COAT[look.variant & 255] || "brown"}`;
+  if (kind === "tropical_fish" && look.variant != null && (look.variant & 255) === 1) { layer = "TROPICAL_FISH_LARGE"; tex = "fish/tropical_b"; }
   if (VAR_TEX[kind] && look.variant) {
     tex = VAR_TEX[kind](look.variant);
     const vl = VAR_LAYER[kind] && VAR_LAYER[kind][look.variant];
@@ -1857,11 +1858,22 @@ async function buildMob(o, label, kind) {
     inner.add(part);
   }
   if (o.lookKey !== key || !mobMeshes.has(label)) return;
-  if (kind === "tropical_fish") {                      // its colours come from the variant (not recorded): one per fish
-    let h = 0; for (const ch of label) h = (h * 31 + ch.charCodeAt(0)) | 0;
-    const col = new THREE.Color().setHSL((Math.abs(h) % 360) / 360, 0.75, 0.6);
-    inner.traverse(m => { if (m.isMesh) { const ms = m.userData.mobMats;
+  if (kind === "tropical_fish") {                      // TropicalFishRenderer: the body in its dye, the pattern over it in another
+    const v = look.variant, dye = i => new THREE.Color(DYE[DYE_ORDER[i & 15]] ?? 0xffffff);
+    let col, pcol = null, pat = null;
+    if (v != null) { col = dye(v >>> 16); pcol = dye(v >>> 24); pat = ((v >>> 8) & 255) % 6 + 1; }
+    else { let h = 0; for (const ch of label) h = (h * 31 + ch.charCodeAt(0)) | 0; col = new THREE.Color().setHSL((Math.abs(h) % 360) / 360, 0.75, 0.6); }   // (not recorded)
+    inner.traverse(m => { if (m.isMesh && m.userData.mobMats) { const ms = m.userData.mobMats;
       const own = { n: ms.n.clone(), hurt: ms.hurt, burn: ms.burn }; own.n.color = col; m.material = own.n; m.userData.mobMats = own; } });
+    const big = (v & 255) === 1, PL = MOBM[big ? "TROPICAL_FISH_LARGE_PATTERN" : "TROPICAL_FISH_SMALL_PATTERN"];
+    const pt = pat && PL && await mobTexture(`fish/tropical_${big ? "b" : "a"}_pattern_${pat}`);
+    if (pt && o.lookKey === key) {
+      let mats = mobMaterials(`fish/tropical_${big ? "b" : "a"}_pattern_${pat}`, pt);
+      mats = { n: mats.n.clone(), hurt: mats.hurt, burn: mats.burn }; mats.n.color = pcol;
+      mats.n.polygonOffset = true; mats.n.polygonOffsetFactor = -1; mats.n.polygonOffsetUnits = -1;
+      const pp = {}; inner.add(buildPart(PL.root, big ? "TROPICAL_FISH_LARGE_PATTERN" : "TROPICAL_FISH_SMALL_PATTERN", "", PL.tw, PL.th, mats, pp, ""));
+      extraParts.push(pp);
+    }
   }
   let s = (L.scale || 1) * (look.size != null ? Math.max(1, look.size) : (MOB_SCALE[kind] || 1));
   if (look.baby && !baby) s *= 0.5;                    // no baby model: the grown one at half size
@@ -4115,6 +4127,35 @@ async function realSkin(name) {
     });
   } catch (e) { /* no skin: the default one stays */ }
 }
+// EntityRenderer.renderNameTag: the name in the game's lettering over their head (0.5 above their box), 0.025 of a
+// block a pixel, on a 25% black plate; seen through walls faintly (the text at 1/8), sneaking: only where in sight
+function namePlate(m, show) {
+  if (!show) { if (m.plate) m.plate.visible = false; return; }
+  const sneak = !!(flagsAt(m.name, T) & 0x02);
+  if (!m.plate || m.plate.userData.font !== MCFONT_READY) {
+    if (m.plate) { m.group.remove(m.plate); m.plate.traverse(x => { if (x.material) { x.material.map.dispose(); x.material.dispose(); } }); }
+    const K = 4, font = `${8 * K}px "mcsm game", monospace`, c0 = document.createElement("canvas"), g0 = c0.getContext("2d");
+    g0.font = font; const w = Math.ceil(g0.measureText(m.name).width / K) + 2, h = 10;
+    const draw = (bg, alpha) => {
+      const c = document.createElement("canvas"); c.width = w * K; c.height = h * K; const g = c.getContext("2d");
+      if (bg) { g.fillStyle = "rgba(0,0,0,0.25)"; g.fillRect(0, 0, c.width, c.height); }
+      g.font = font; g.textBaseline = "top"; g.fillStyle = `rgba(255,255,255,${alpha})`; g.fillText(m.name, K, K * 1.5);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter; return t;
+    };
+    const P = new THREE.Group();
+    const through = new THREE.Sprite(new THREE.SpriteMaterial({ map: draw(true, 0.125), depthTest: false, depthWrite: false, transparent: true, fog: false }));
+    const near = new THREE.Sprite(new THREE.SpriteMaterial({ map: draw(false, 1), transparent: true, fog: false }));
+    const faint = new THREE.Sprite(new THREE.SpriteMaterial({ map: draw(true, 0.125), transparent: true, fog: false }));
+    for (const sp of [through, near, faint]) { sp.scale.set(w * 0.025, h * 0.025, 1); P.add(sp); }
+    through.renderOrder = 5; near.renderOrder = 6;
+    P.userData = { font: MCFONT_READY, through, near, faint }; m.plate = P; m.group.add(P);
+  }
+  const u = m.plate.userData;
+  m.plate.visible = true; m.plate.position.set(0, (sneak ? 1.5 : 1.8) + 0.5 + 0.125, 0);
+  u.through.visible = u.near.visible = !sneak; u.faint.visible = sneak;
+}
+let MCFONT_READY = 0;
+try { document.fonts.load('32px "mcsm game"').then(() => { MCFONT_READY = 1; }); } catch (e) { MCFONT_READY = 1; }
 function marker(name) {
   if (markers[name]) return markers[name];
   const c = new THREE.Color(playerColour(name));
@@ -8850,9 +8891,10 @@ function frame(now) {
         m.bubble.style.left = `${(tmp.x + 1) / 2 * innerWidth}px`;
         m.bubble.style.top = `${(1 - tmp.y) / 2 * innerHeight - (SHOW.names ? 22 : 4)}px`;
       }
-      if (!SHOW.names || (RELIVE.on && (name === RELIVE.name || m.group.position.distanceTo(camera.position) > 16))) {
-        m.label.style.display = "none"; continue;                // reliving: only the names of those close by
-      }
+      // through a player's eyes (Relive, first-person Spectate): the game's own name plates in the world instead
+      const plates = SHOW.names && (RELIVE.on || (SPEC.name && $("#specMode").value === "first"));
+      namePlate(m, plates && name !== (RELIVE.on ? RELIVE.name : SPEC.name) && m.group.visible && m.group.position.distanceTo(camera.position) <= 64);
+      if (!SHOW.names || plates) { m.label.style.display = "none"; continue; }
       m.label.style.display = on ? "" : "none";
       m.label.classList.toggle("stale", !!m.cur?.stale);
       if (on) { m.label.style.left = `${(tmp.x + 1) / 2 * innerWidth}px`; m.label.style.top = `${(1 - tmp.y) / 2 * innerHeight}px`; }

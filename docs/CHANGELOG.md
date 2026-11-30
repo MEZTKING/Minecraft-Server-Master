@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Tropical fish in their colours and patterns; the game's name plates through a player's eyes.
+  Recordings read again (48).
+
 - **2026-11-30:** Swimming as the game's (body centred, swim stroke, eyes 0.4 up), the first-person hand when
   spectating, arrows flown from their last synced position.
 

@@ -4,6 +4,16 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 56 (2026-11-30, owner: "go ahead"; gap audit 2: 6 and 12).**
+- Tropical fish: `paths` reads TropicalFish's variant (entity data 17: shape | pattern << 8 | body dye << 16 | pattern
+  dye << 24, "variant"; `EXACT_SUFFIX` 48); the page draws the small or large model (tropical_a / tropical_b), the
+  body in its dye and the pattern layer (TROPICAL_FISH_*_PATTERN, pattern 1-6) in the other, as TropicalFishRenderer.
+  Without the variant (older readings) a colour per fish, as before.
+- Name plates through a player's eyes (Relive, first-person Spectate): EntityRenderer.renderNameTag's plate instead
+  of the page's labels: the game's lettering, 0.025 of a block a pixel, a 25% black plate, 0.5 above their box,
+  within 64 blocks; seen through walls with the text at 1/8; sneaking, only where in sight and faint (`namePlate`).
+Checked: a large orange fish with a blue pattern and a small yellow one with red; a plate over a player.
+
 ### 0zh. Parity check against a recording (2026-11-24, owner: "do a 1/1 parity check")
 
 Every packet in Vakirath's recording of 24 May 2026 14:24 (26.1.2, 4,940 ticks = 4 min 7 s), counted, and what the
