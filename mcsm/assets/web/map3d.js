@@ -254,6 +254,7 @@ const LIGHT = {
   uAO: { value: 1.0 },             // corner shading strength
   uFancy: { value: 0.0 },          // graphics Fancy/Ultra: the sun's light and shadows do the side shading
   uGain: { value: 1.0 },           // brightness match between Off and Fancy
+  uNight: { value: 0.0 },          // night vision (LightTexture): each light colour scaled towards full, 0 .. 1
   uTime: { value: 0.0 },           // seconds, for the water's waves
   uSky: { value: new THREE.Color(0.75, 0.85, 1.0) },   // what the water reflects
   uClock: { value: 0.0 },          // seconds, always running (the pages set it each frame): pieces building in
@@ -276,7 +277,7 @@ function lightShader(sh) {
     .replace("#include <begin_vertex>", "#include <begin_vertex>\nvN = aN; vL = aL; vT = aT; vC = aC; vBW = (modelMatrix * vec4(transformed, 1.0)).xyz;");
   sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
 varying vec3 vN; varying vec3 vL; varying vec4 vT; varying vec4 vC; varying vec3 vBW;
-uniform float uDay, uTorch, uBright, uExposure, uSunMix, uAO, uFancy, uGain, uTime, uClock; uniform vec3 uSunDir; uniform vec3 uSky;
+uniform float uDay, uTorch, uBright, uExposure, uSunMix, uAO, uFancy, uGain, uTime, uClock, uNight; uniform vec3 uSunDir; uniform vec3 uSky;
 uniform vec3 uRev;                 // building in: (start time, lowest y, blocks per second); see revealIn
 float rvHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float rvLevel() { return uRev.y + (uClock - uRev.x) * uRev.z + (rvHash(floor(vBW.xz)) - 0.5) * 6.0; }`)
@@ -313,6 +314,7 @@ float rvLevel() { return uRev.y + (uClock - uRev.x) * uRev.z + (rvHash(floor(vBW
     vec3 c = clamp(vec3(sky) + blk, 0.0, 1.0);
     c = mix(c, 1.0 - pow(1.0 - c, vec3(4.0)), uBright);
     c = max(c, vec3(0.04));
+    if (uNight > 0.0) c = mix(c, c / max(c.r, max(c.g, c.b)), uNight);   // night vision: as bright as its brightest channel
     float side = vN.y > 0.5 ? 1.0 : vN.y < -0.5 ? 0.5 : abs(vN.z) > 0.5 ? 0.8 : 0.6;
     if (dot(vN, vN) < 0.1) side = 1.0;                             // not shaded (torches, flames)
     else side = mix(side, 0.45 + 0.55 * max(dot(vN, uSunDir), 0.0), uSunMix * (0.4 + 0.6 * uDay));

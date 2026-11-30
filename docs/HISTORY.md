@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Rain and snow** fall around you as in the game when the recording had rain (snow in cold places); reliving
+someone in lava, powder snow, blinded or in darkness shows the game's fog, and night vision lights up the night.
+
 **First person** widens with Speed and narrows with Slowness, as in the game; in bed the chat is open beside Leave
 Bed; rabbits kick up dust as they hop.
 

@@ -1474,7 +1474,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -5750,7 +5750,8 @@ function fpHurtRoll(R) {
 // sprinting x 1.15 (the speed it gives), drawing a bow narrows it up to 15%, a spyglass to a tenth; under water x 6/7
 function fpCamera(R, on, scoping) {
   const now = performance.now();
-  const off = () => { if (FPFX.on) { FPFX.on = false; FPFX.warped = false; FPFX.spin = 0; camera.fov = RSET.fov; camera.updateProjectionMatrix(); }
+  const off = () => { LIGHT.uNight.value = 0;
+    if (FPFX.on) { FPFX.on = false; FPFX.warped = false; FPFX.spin = 0; camera.fov = RSET.fov; camera.updateProjectionMatrix(); }
     for (const el of $("#mcFx").children) el.style.display = "none"; };
   if (!on) return off();
   FPFX.on = true; fpEye(R, now);
@@ -5794,6 +5795,22 @@ function fpCamera(R, on, scoping) {
     if (scene.fog) { scene.fog.color.setRGB(0.05, 0.15, 0.35).multiplyScalar(0.3 + 0.7 * bright); scene.fog.near = 0; scene.fog.far = 48;
       scene.background = scene.fog.color; }
   }
+  // FogRenderer: in lava (orange, a block away; 5 with fire resistance) or powder snow (white, 2 away) first; then
+  // blindness (5 blocks, black; easing out in its last second) or darkness (15 blocks as it fades in and out)
+  const fire = effectNow(R.name, "fire_resistance"), blind = effectNow(R.name, "blindness"), dark = effectNow(R.name, "darkness");
+  const fogTo = (r, g, b, near, far) => { if (!scene.fog) return; scene.fog.color.setRGB(r, g, b); scene.fog.near = near; scene.fog.far = far; scene.background = scene.fog.color; };
+  if (/^minecraft:lava/.test(st)) fogTo(0.6, 0.1, 0, fire ? 0 : 0.25, fire ? 5 : 1);
+  else if (/^minecraft:powder_snow/.test(st)) fogTo(0.623, 0.734, 0.785, 0, 2);
+  else if (blind && scene.fog) {
+    const k = Math.min(1, blind.left / 1000), far = scene.fog.far + (5 - scene.fog.far) * k, c = 1 - k;
+    fogTo(scene.fog.color.r * c, scene.fog.color.g * c, scene.fog.color.b * c, far * 0.25, far);
+  } else if (dark && scene.fog) {                         // (its blend: 22 ticks in, and out at the end)
+    const k = Math.min(1, dark.since / 1100, dark.left / 1100), far = scene.fog.far + (15 - scene.fog.far) * k, c = 1 - k;
+    fogTo(scene.fog.color.r * c, scene.fog.color.g * c, scene.fog.color.b * c, far * 0.75, far);
+  }
+  // night vision (GameRenderer.getNightVisionScale): full, flickering in its last 10 seconds
+  const nv = effectNow(R.name, "night_vision");
+  LIGHT.uNight.value = !nv ? 0 : nv.left > 10000 ? 1 : 0.7 + Math.sin(nv.left / 50 * Math.PI * 0.2) * 0.3;
   const head = stateAt(R.name, "eq:head", T, null);
   pumpkin.style.display = head && head[0] === "carved_pumpkin" ? "block" : "none";
   const fz = stateAt(R.name, "fz", T, 0);
@@ -5820,13 +5837,7 @@ function fpCamera(R, on, scoping) {
   // nausea drives the same spin (LocalPlayer: +1/150 a tick under it, falling in its last 3 s); GameRenderer then
   // warps the view: squeezed across a slanted axis turning 20 degrees a tick (7 with nausea), as far as
   // (5 / (s^2 + 5) - s x 0.04)^2
-  const effs = stateAt(R.name, "eff", T, null), ne = Array.isArray(effs) && effs.find(e => e && e[0] === "nausea");
-  let nau = !!ne;
-  if (ne && ne[2] >= 0) {                                 // (endsWithin(60): fading out in its last 3 seconds)
-    const L = (EXACT.ev[R.name] || {}).eff || []; let t0 = null;
-    for (const [t, v] of L) { if (t > T) break; if (Array.isArray(v) && v.some(e => e && e[0] === "nausea" && e[4] === ne[4])) { if (t0 === null) t0 = t; } else t0 = null; }
-    if (t0 !== null && ne[2] * 50 - (T - t0) <= 3000) nau = false;
-  }
+  const ne = effectNow(R.name, "nausea"), nau = !!ne && ne.left > 3000;   // (endsWithin(60): fading out in its last 3 s)
   FPFX.spin = Math.max(0, Math.min(1, (FPFX.spin || 0) + (inPortal ? 0.0125 : nau ? 1 / 150 : -0.05) * pt));
   const s = Math.max(FPFX.spin, FPFX.portal);
   if (s > 0) {
@@ -5841,6 +5852,20 @@ function fpCamera(R, on, scoping) {
 // GameRenderer.bobView: walking sways the view (and the hand with it): walkDist grows 0.6 a block walked, bob eases
 // (0.4 a tick) towards the horizontal speed (at most 0.1) on the ground
 const FPB = { walk: 0, bob: 0, last: null, lastT: null, xb: null, yb: null, eqT: -1e9 };
+// items' attack speed (attacks a second; the hand: 4): swords 1.6, axes 0.8-1.0, pickaxes 1.2, shovels 1, hoes 1-4,
+// tridents 1.1, maces 0.6
+function attackSpeed(item) {
+  if (!item) return 4;
+  const n = item.replace(/^minecraft:/, ""), m = n.split("_")[0];
+  if (n.endsWith("_sword")) return 1.6;
+  if (n.endsWith("_axe")) return { wooden: 0.8, stone: 0.8, copper: 0.8, iron: 0.9 }[m] ?? 1.0;
+  if (n.endsWith("_pickaxe")) return 1.2;
+  if (n.endsWith("_shovel")) return 1.0;
+  if (n.endsWith("_hoe")) return { wooden: 1, golden: 1, stone: 2, copper: 2, iron: 3, diamond: 4, netherite: 4 }[m] ?? 1;
+  if (n === "trident") return 1.1;
+  if (n === "mace") return 0.6;
+  return 4;
+}
 function fpBob(R) {
   const p = R.eye;
   if (FPB.last && FPB.lastT !== null && T > FPB.lastT && T - FPB.lastT < 1000) {
@@ -5958,7 +5983,10 @@ function fpStep() {
   }
   fpOffStep(R, m, c, off, main);
   const g = FPV.main.children[0]; if (!g) return;
-  const up = Math.min(1, Math.max(0, (T - FPB.eqT) / 50 * 0.4));   // applyItemArmTransform: -0.6 x (1 - equipped)
+  // applyItemArmTransform: -0.6 x (1 - equipped); ItemInHandRenderer.tick: it comes up 0.4 a tick at most, and no
+  // higher than the attack strength cubed (a new item starts its cooldown: 20 / its attack speed ticks)
+  const cd = 20 / attackSpeed(item), str = Math.min(1, Math.max(0, (T - FPB.eqT) / 50 / cd));
+  const up = Math.min(1, Math.max(0, (T - FPB.eqT) / 50 * 0.4), FPB.eqT > -1e8 ? Math.max(str * str * str, 0) : 1);
   const E = new THREE.Matrix4().makeTranslation(0, (1 - up) * -0.6, 0);
   if (mapId != null) g.matrix.copy(E.multiply(fpMapMatrix(c.pitch || 0, p)));
   else if (map1 != null) { g.matrix.identity(); fpOneMapMatrices(g, p, 1 - up); }
@@ -6544,6 +6572,16 @@ function effectInfo() {
 const MOUNT_HP = { horse: 22, donkey: 22, mule: 22, skeleton_horse: 15, zombie_horse: 25, camel: 32, camel_husk: 32, llama: 22,
   trader_llama: 22, pig: 10, strider: 20, happy_ghast: 20, nautilus: 15, zombie_nautilus: 15 };
 const JUMP_MOUNTS = new Set(["horse", "donkey", "mule", "skeleton_horse", "zombie_horse", "camel", "camel_husk"]);
+// a recorded effect of *who* now: {lv (1 = level I), left (ms; Infinity for ever), since (ms)}, or null. Its start is the
+// first effects event that carries it with the same start tick
+function effectNow(who, name) {
+  const effs = stateAt(who, "eff", T, null), e = Array.isArray(effs) && effs.find(x => x && x[0] === name);
+  if (!e) return null;
+  const L = (EXACT.ev[who] || {}).eff || []; let t0 = null;
+  for (const [t, v] of L) { if (t > T) break; if (Array.isArray(v) && v.some(x => x && x[0] === name && x[4] === e[4])) { if (t0 === null) t0 = t; } else t0 = null; }
+  const since = t0 === null ? 0 : T - t0;
+  return { lv: (e[1] || 0) + 1, since, left: e[2] < 0 ? Infinity : Math.max(0, e[2] * 50 - since) };
+}
 function hudEffects(who) {
   const rec = stateAt(who, "eff", T, null);
   if (rec) return rec.map(e => ({ name: e[0], amb: !!(e[3] & 1), icon: !!(e[3] & 4) }));   // (the server removes ended ones)
@@ -7976,6 +8014,66 @@ function ambSources(now) {
   for (const T0 of CAVE.tiles.values()) if (T0.meshes[0] && T0.meshes[0].visible) take(T0.meshes[0].userData.fx);
   AMB.src = out.concat(AMB.extra);
 }
+// Falling rain and snow (WeatherEffectRenderer): in every column within 10 blocks that's open to the sky, a sheet
+// facing you from its top (or 10 below you) to 10 above you, fading out towards the edge; rain sliding down fast,
+// snow drifting. Rain or snow by the biome where you are (cold enough to snow: its temperature, less above y 80)
+const WEATHER = { biome: null, at: 0, key: "", rain: null, snow: null };
+const BIOME_TEMP = { snowy_plains: 0, ice_spikes: 0, snowy_taiga: -0.5, snowy_beach: 0.05, frozen_river: 0, frozen_ocean: 0,
+  deep_frozen_ocean: 0, snowy_slopes: -0.3, frozen_peaks: -0.7, jagged_peaks: -0.7, grove: -0.2, windswept_hills: 0.2,
+  windswept_gravelly_hills: 0.2, windswept_forest: 0.2, stony_shore: 0.2, taiga: 0.25, old_growth_spruce_taiga: 0.25,
+  old_growth_pine_taiga: 0.3, meadow: 0.5, cherry_grove: 0.5, cold_ocean: 0.5, deep_cold_ocean: 0.5, stony_peaks: 1,
+  birch_forest: 0.6, old_growth_birch_forest: 0.6, dark_forest: 0.7, pale_garden: 0.7, swamp: 0.8, mangrove_swamp: 0.8,
+  jungle: 0.95, sparse_jungle: 0.95, bamboo_jungle: 0.95, mushroom_fields: 0.9, beach: 0.8 };
+const DRY_BIOMES = new Set(["desert", "savanna", "savanna_plateau", "windswept_savanna", "badlands", "eroded_badlands", "wooded_badlands"]);
+function weatherMesh(tex) {
+  const N = 21 * 21, g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 12), 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(N * 8), 2));
+  g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(N * 16), 4));
+  const idx = []; for (let i = 0; i < N; i++) idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
+  g.setIndex(idx); g.setDrawRange(0, 0);
+  const m = new THREE.MeshBasicMaterial({ transparent: true, vertexColors: true, depthWrite: false, side: THREE.DoubleSide, alphaTest: 0.01 });
+  texOnce(tex).then(t => { if (t) { const c = t.clone(); c.wrapS = c.wrapT = THREE.RepeatWrapping; c.needsUpdate = true; m.map = c; m.needsUpdate = true; } });
+  const o = new THREE.Mesh(g, m); o.frustumCulled = false; o.renderOrder = 2; scene.add(o); return o;
+}
+function weatherStep(now) {
+  const dim = $("#dim").value, level = $("#lFollow").checked && EXACT.on && dim === "minecraft:overworld" ? (worldAt("rain", T) ?? 0) : 0;
+  if (!WEATHER.rain) { WEATHER.rain = weatherMesh("environment/rain"); WEATHER.snow = weatherMesh("environment/snow"); }
+  if (!(level > 0)) { WEATHER.rain.visible = WEATHER.snow.visible = false; return; }
+  const cam = camera.position, cx = Math.floor(cam.x), cz = Math.floor(cam.z), r = 10;
+  const key = `${Math.round(cam.x / 8)},${Math.round(cam.z / 8)}`;
+  if (key !== WEATHER.key && now - WEATHER.at > 1500) {   // the biome where you are
+    WEATHER.key = key; WEATHER.at = now;
+    fetch(`api/blockat/${shownLayer[dim] ?? 0}/overworld/${cx}/${Math.floor(cam.y)}/${cz}`).then(x => x.json())
+      .then(x => { WEATHER.biome = x && x.biome ? String(x.biome).replace("minecraft:", "") : null; }).catch(() => {});
+  }
+  const b = WEATHER.biome || "plains";
+  if (DRY_BIOMES.has(b)) { WEATHER.rain.visible = WEATHER.snow.visible = false; return; }
+  const temp = BIOME_TEMP[b] ?? 0.8, ticks = T / 50, light = Math.max(0.2, LIGHTS.day || 1);
+  const fill = { rain: [0, WEATHER.rain.geometry], snow: [0, WEATHER.snow.geometry] };
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    const x = cx + dx, z = cz + dz, top = ambTop(x, z); if (top === null) continue;
+    const y0 = Math.max(Math.floor(cam.y) - r, top), y1 = Math.max(Math.floor(cam.y) + r, top); if (y1 <= y0) continue;
+    const snow = temp - Math.max(0, y0 - 80) * 0.05 / 40 < 0.15, [n, g] = fill[snow ? "snow" : "rain"];
+    let seed = (Math.imul(x, x * 3121) + Math.imul(x, 45238971)) ^ (Math.imul(z, z * 418711) + Math.imul(z, 13761));
+    const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const ox = x + 0.5 - cam.x, oz = z + 0.5 - cam.z, len = Math.hypot(ox, oz) || 1, d = len / r;
+    const alpha = ((1 - d * d) * 0.5 + 0.5) * level; if (alpha <= 0) continue;
+    const px = -oz / len * 0.5, pz = ox / len * 0.5, P = g.attributes.position.array, U = g.attributes.uv.array, C = g.attributes.color.array;
+    let u0 = 0, v0;
+    const tk = ticks % 24000;                            // (the drift by the time of day: the game's float keeps it small)
+    if (snow) { v0 = -((Math.floor(ticks) & 511) + (ticks % 1)) / 512 + rnd(); u0 = rnd() + tk * 0.01 * (rnd() - 0.5) % 1; }
+    else v0 = -(((Math.floor(ticks) + (Math.imul(x, x * 3121) + Math.imul(x, 45238971) + Math.imul(z, z * 418711) + Math.imul(z, 13761))) & 31) + (ticks % 1)) / 32 * (3 + rnd());
+    const vs = [[x + 0.5 - px, y0, z + 0.5 - pz, u0, y0 * 0.25 + v0], [x + 0.5 + px, y0, z + 0.5 + pz, u0 + 1, y0 * 0.25 + v0],
+      [x + 0.5 + px, y1, z + 0.5 + pz, u0 + 1, y1 * 0.25 + v0], [x + 0.5 - px, y1, z + 0.5 - pz, u0, y1 * 0.25 + v0]];
+    vs.forEach(([a, bq, c, u, v], k) => { P.set([a, bq, c], (n * 4 + k) * 3); U.set([u, -v], (n * 4 + k) * 2); C.set([light, light, light, alpha], (n * 4 + k) * 4); });
+    fill[snow ? "snow" : "rain"][0] = n + 1;
+  }
+  for (const [k, [n, g]] of Object.entries(fill)) {
+    g.setDrawRange(0, n * 6); for (const a of ["position", "uv", "color"]) g.attributes[a].needsUpdate = true;
+    WEATHER[k].visible = n > 0;
+  }
+}
 function ambTop(x, z) {                                  // the open-sky top there (rain), or null
   const k = x * 65536 + z;
   for (const T0 of REAL.tiles.values()) { const t = T0.meshes[0] && T0.meshes[0].userData.tops; if (t && t.has(k)) return t.get(k); }
@@ -8600,6 +8698,7 @@ function frame(now) {
   prof("crystalBeamsStep", () => crystalBeamsStep());   // end crystals' beams
   prof("gatewayBeamsStep", () => gatewayBeamsStep());   // end gateways' beams
   prof("borderStep", () => borderStep());               // the world border, when near it
+  prof("weatherStep", () => weatherStep(now));          // falling rain and snow
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());
   prof("render", () => renderer.render(scene, camera));

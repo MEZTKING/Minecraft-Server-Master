@@ -1317,6 +1317,18 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_weather_fogs_night_vision(self):
+        """Falling rain and snow (rain or snow by the biome's temperature, less above y 80; none in dry biomes), the
+        fogs of lava, powder snow, blindness and darkness, night vision in the block shader, the hand rising with the
+        attack cooldown."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        lib = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "map3d.js"), encoding="utf-8").read()
+        for bit in ("function weatherStep(now)", "temp - Math.max(0, y0 - 80) * 0.05 / 40 < 0.15", 'DRY_BIOMES = new Set(["desert"',
+                    "fogTo(0.6, 0.1, 0, fire ? 0 : 0.25, fire ? 5 : 1)", "fogTo(0.623, 0.734, 0.785, 0, 2)", "function effectNow(who, name)",
+                    "LIGHT.uNight.value", "function attackSpeed(item)", "const tk = ticks % 24000"):
+            self.assertIn(bit, page)
+        self.assertIn("if (uNight > 0.0) c = mix(c, c / max(c.r, max(c.g, c.b)), uNight);", lib)
+
     def test_fov_rabbit_dust_bed_chat(self):
         """The first-person view's angle from the movement speed (sprinting, Speed, Slowness), rabbits' hop dust, and
         the chat open beside Leave Bed (older lines, the box to type in)."""
