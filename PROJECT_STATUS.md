@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-11-30 (the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-11-30 (sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -881,7 +881,7 @@ the year in review);
   load; ends as before when they're gone). Checked: the decision in each case; not yet on a real memory (the
   recordings' detail was being read again).
 
-### 0zj. Sound (owner: "Sound", 2026-11-30; open: design to agree)
+### 0zj. Sound (owner: "Sound", 2026-11-30; then "Yes, build it": built, see docs/PARITY_LOG.md round 60)
 
 Finding: this server's recordings (ServerReplay) hold **no sound packets** (a 55 MB recording counted: none of the
 sound ids). Sound packets are now decoded where a recording has them (`paths.sound_packet`: "snd", "snde"; the sound
@@ -1619,6 +1619,9 @@ format fully researched; see `docs/FLASHBACK.md`). Both await a real-Flashback t
 Things built and checked here that need a look in the real game or by eye (newest first). **Owner, 2026-11-30: "if
 theres anything you told me to check and i havent answered consider it not done"**: nothing on this list counts as
 done until the owner confirms it; say so when reporting, and keep each item here until then.
+- **Sound:** press Play at 1x (or relive): footsteps on the blocks walked on, blocks broken and placed, hurt and
+  death sounds, mobs' calls, chests opening and shutting, pick-ups, explosions, thunder, rain; the Sound slider (by
+  Graphics). Heard where they happen, quieter with distance. Only up to 4x speed.
 - **Scoreboard, teams:** only in a world whose server uses them (none in 15 of this server's recordings read):
   reliving someone, the sidebar on the right and team colours / prefixes on names.
 - **Campfires, shelves, pots:** food cooking on campfires (a corner each), items on shelves, decorated pots with

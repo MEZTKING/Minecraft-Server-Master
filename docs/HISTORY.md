@@ -220,6 +220,11 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Sound:** press Play at 1x (or relive a moment) to hear the game's own sounds where things happen: footsteps,
+blocks breaking and being placed, hurt and death, mobs, chests, pick-ups, explosions, thunder and rain. The sounds
+come from your Minecraft launcher's files; set the loudness with the Sound slider next to Graphics. (Your server's
+recordings hold no sounds, so they're made the way the game itself makes them.)
+
 **Relive plays on:** a memory keeps going past its planned end, half a minute at a time, for as long as the player
 was recorded; it ends (fading out, or stopping if you've used the controls) when they log off.
 

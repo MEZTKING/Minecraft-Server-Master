@@ -4,6 +4,24 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 60 (2026-11-30, owner: "Yes, build it": sound).** `mcsm/sounds.py`: the launcher's newest asset index with
+`minecraft/sounds.json` (Prism, MultiMC, the official launcher): `/api/sounds` (events to their variants: file,
+weight, volume, pitch; another event's sounds followed), `/sound/<file>.ogg` from its objects. A block's sound group
+(SoundType is set in code, not data): its own `block.<name>.*` group, else its family (wood species, planks and logs:
+wood; deepslate; dirt and gravel: gravel; plants: grass; sand, wool, glass, snow, metal...), else stone (an
+approximation). The page (`sndPlay`, `soundStep`): Web Audio, started by a click (Play, Relive), the Sound slider;
+each sound at its place, SoundEngine's linear fall-off to 16 x max(volume, 1) blocks, its pitch as the playback
+rate, panned by where it is; only while time moves forward at up to 4x. Made as the client makes them: footsteps
+(a step every 1 / 0.6 blocks on the ground; the block's step at 0.15, a mob's own step sound where it has one;
+none sneaking), blocks broken ("bb": the group's break, pitch 0.8) and placed (a change with someone within 6
+blocks: the place sound), hurt and death (the entity's own, else generic), mobs' calls (Mob.baseTick's counter:
+a chance of n in 1000 a tick, back to -80 after a call), chests' lids ("ce": open / close at 0.5), pick-ups, explosions
+(4, pitch 0.7), lightning (thunder everywhere, the impact near), rain on the open tops near you, and any sounds a
+recording kept ("snd", "snde"). One sound when several recordings saw the same thing. Checked: the table (1,984
+sounds, 116 groups), files decoded and played, a wood block breaking and a chest opening and shutting at 1x from
+test events. Not seen: footsteps and mobs' calls (need a recording loaded). Not done: doors, buttons and levers (the
+changes don't say opened or shut), eating, bows, splashes, music and the ambient cave sounds.
+
 **Round 59 (2026-11-30, owner: "Scoreboards and teams"; gap audit 2: 5).** `protocol.PACKETS` has set_objective,
 set_score, reset_score, set_display_objective and set_player_team (ids from the game's reports for 1.21.10-26.3; the
 bundled ids checked equal). `paths.scoreboard_packet` reads them (1.21.5+ layouts) into the recorded player's events

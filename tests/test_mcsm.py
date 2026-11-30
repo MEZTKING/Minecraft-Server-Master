@@ -1317,6 +1317,17 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_sound_groups_and_engine(self):
+        """A block's sound group (its own, its family, else stone) and the page's sound engine."""
+        from mcsm import sounds
+        g = {"stone", "wood", "grass", "gravel", "sand", "deepslate", "wool", "cherry_wood", "tuff_bricks"}
+        self.assertEqual([sounds.block_group(b, g) for b in ("oak_stairs", "cherry_log", "cobbled_deepslate", "dirt",
+                          "grass_block", "white_wool", "tuff_bricks", "andesite")],
+                         ["wood", "cherry_wood", "deepslate", "gravel", "grass", "wool", "tuff_bricks", "stone"])
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function sndPlay(", "function soundStep(now)", "Math.max(vol, 1) * 16", 'id="sndVol"', "st.dist += dd * 0.6"):
+            self.assertIn(bit, page)
+
     def test_sound_packets(self):
         """A sound at a place and one from an entity read from their packets (the sound a registry number + 1, or
         written out); every bundled version has the sound registry and the two packets' ids."""

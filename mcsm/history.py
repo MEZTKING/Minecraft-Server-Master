@@ -684,6 +684,10 @@ class HistoryMap(TerrainServer):
                 while len(cache) > 40:
                     cache.pop(next(iter(cache)))
             return {"cells": cache[key], "cell": 16, "available": True}
+        if path == "/api/sounds":                   # the game's sounds: {event: [[file, weight, volume, pitch]]}, groups
+            from . import sounds as snd
+            return {"table": snd.table(), "groups": sorted(snd.groups()),
+                    "families": [[list(k), g] for k, g in snd._FAMILIES]}
         if path.startswith("/api/displays/"):        # campfires' food, shelves' items, pots' sherds: /api/displays/<layer>/<dim>/<tx>/<tz>
             from . import heads as hd
             try:
@@ -1761,6 +1765,9 @@ class HistoryMap(TerrainServer):
                 return mapart.map_png_file(bw.world, int(mid), self._maps_dir()) if bw else None
             except (ValueError, OSError):
                 return None
+        if path.startswith("/sound/") and path.endswith(".ogg"):          # /sound/<file>.ogg: one of the game's sounds
+            from . import sounds as snd
+            return snd.sound_file(path[len("/sound/"):-4])
         if path.startswith("/itemtex/") and path.endswith(".png"):        # /itemtex/<layer>/<item>.png: as in the hotbar
             layer, _, item = path[len("/itemtex/"):-4].partition("/")
             try:
