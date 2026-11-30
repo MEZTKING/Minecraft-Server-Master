@@ -1504,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -5505,6 +5505,21 @@ function reliveCaption(t) {
     && Math.hypot(o.cur.pos[0] - c.pos[0], o.cur.pos[2] - c.pos[2]) < 48).map(([n]) => n) : [];
   $("#rlWho").textContent = near.length ? `${RELIVE.name} with ${near.join(", ")}` : RELIVE.name;
 }
+// A memory plays on past its end while the player is still in the recording (owner: "play on past the end"):
+// true (go on), "wait" (the next stretch of the recording is still loading; at most 10 s), or false (they're gone:
+// logged off or out of what was recorded)
+function reliveGoesOn(R, now) {
+  const m = markers[R.name], c = m && m.cur;
+  const rec = !!(c && m.group.visible && (c.exact || (c.recorded && !c.stale)));   // (their detail, or their recorded path)
+  if (rec && !EXACT.on) return true;
+  if (!EXACT.on) return false;
+  if (T > EXACT.hi - 1000 || EXACT.retry) {
+    if (R.waitAt == null) R.waitAt = now;
+    return now - R.waitAt < 10_000 ? "wait" : false;
+  }
+  R.waitAt = null;
+  return rec;
+}
 // ---------- playing a memory like a video: pause, back and on, the seek bar, speed ----------
 function reliveSeek(t) {
   const R = RELIVE; if (!R.on || R.phase === "load") return;
@@ -5592,9 +5607,14 @@ function reliveTick(now, dt) {
     const slow = R.key != null && Math.abs(T - R.key) < 1800 && !R.touched ? 0.35 : 1;
     if (!R.paused) { T += dt * slow * R.rate; R.e += dt / 1000; }
     if (T >= R.end) {
-      T = R.end;
-      if (R.touched) R.paused = true;                    // played like a video: it stops at the end (rewind, or Esc)
-      else { R.phase = "out"; R.since = now; reliveCaption(R.key ?? R.start); }
+      const on = reliveGoesOn(R, now);
+      if (on === true) R.end = T + 30_000;               // play on past the end: another half minute while they're recorded
+      else {
+        T = R.end;
+        if (on === "wait") { /* their next stretch still loading */ }
+        else if (R.touched) R.paused = true;             // played like a video: it stops at the end (rewind, or Esc)
+        else { R.phase = "out"; R.since = now; reliveCaption(R.key ?? R.start); }
+      }
     }
   } else if (R.phase === "out") {
     const f = Math.min(1, age / 2.5);

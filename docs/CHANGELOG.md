@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Relive plays on past the end while the player is still recorded. Owner: unconfirmed checks count
+  as not done.
+
 
 - **2026-11-30:** Inventory icons: blocks and beds in 3D as the game draws them. Test: `test_item_models_in_the_inventory`.
 

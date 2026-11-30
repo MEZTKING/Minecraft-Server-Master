@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Relive plays on:** a memory keeps going past its planned end, half a minute at a time, for as long as the player
+was recorded; it ends (fading out, or stopping if you've used the controls) when they log off.
+
 **Watching through a player** (Spectate or Relive) shows what they could see: real blocks out to the server's
 render distance, with the game's fog at the edge. Followed underground, the caves show. Mobs and players are dark in
 caves and at night and lit by torches. While playing, the panels fade so the world shows. (After an update that

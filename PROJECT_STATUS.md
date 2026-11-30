@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-11-30 (inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-11-30 (Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -872,8 +872,10 @@ the year in review);
   as a big flat shape (its pulling pictures / the bow's first-person display); arrows in flight: check their path
   (gravity 0.05, drag 0.99) against the recorded positions and their turn along the flight.
 - "is relive a reconstruction of the chosen player, is it possible to extend relive moments": answered (yes, rebuilt
-  from the recording and the backups); proposed: a way to make a memory longer (play on past its end, or choose its
-  length), to agree with the owner.
+  from the recording and the backups). Owner chose "play on past the end": built (`reliveGoesOn`: at the end, another
+  30 s while the player is recorded, their detail or their recorded path; waits up to 10 s for the next stretch to
+  load; ends as before when they're gone). Checked: the decision in each case; not yet on a real memory (the
+  recordings' detail was being read again).
 
 ### 0zh. Parity check against a recording (2026-11-24, owner: "do a 1/1 parity check")
 
@@ -1597,7 +1599,11 @@ format fully researched; see `docs/FLASHBACK.md`). Both await a real-Flashback t
 
 ## Ready for the owner to test
 
-Things built and checked here that need a look in the real game or by eye (newest first):
+Things built and checked here that need a look in the real game or by eye (newest first). **Owner, 2026-11-30: "if
+theres anything you told me to check and i havent answered consider it not done"**: nothing on this list counts as
+done until the owner confirms it; say so when reporting, and keep each item here until then.
+- **Relive plays on:** a memory goes on past its end while the player is still recorded (another half minute at a
+  time; the bar and time grow), and ends as before when they log off or leave what was recorded.
 - **Heads, render distance, caves, light:** players looking down with their head turned (no sideways tilt);
   Spectate / Relive showing only real blocks to the server's render distance (Prepare ahead once more first); following
   someone into a cave; mobs dark in caves and at night, lit by torches; the panels faint while playing.

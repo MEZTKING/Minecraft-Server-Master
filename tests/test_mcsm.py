@@ -1317,6 +1317,14 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_relive_plays_on(self):
+        """A memory plays on past its end while the player is recorded (their detail or their path), waits for the
+        next stretch to load (10 s at most), and ends when they're gone."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function reliveGoesOn(R, now)", "if (on === true) R.end = T + 30_000;", 'return now - R.waitAt < 10_000 ? "wait" : false;',
+                    "(c.exact || (c.recorded && !c.stale))"):
+            self.assertIn(bit, page)
+
     def test_item_models_in_the_inventory(self):
         """Block items and beds drawn in the inventory from their block models (a cube for a block, a bed's head and
         foot from its composite item definition), at the model's "gui" display; items with their own picture: None."""
