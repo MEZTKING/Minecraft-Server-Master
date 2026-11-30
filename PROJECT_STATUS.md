@@ -881,6 +881,19 @@ the year in review);
   load; ends as before when they're gone). Checked: the decision in each case; not yet on a real memory (the
   recordings' detail was being read again).
 
+### 0zj. Sound (owner: "Sound", 2026-11-30; open: design to agree)
+
+Finding: this server's recordings (ServerReplay) hold **no sound packets** (a 55 MB recording counted: none of the
+sound ids). Sound packets are now decoded where a recording has them (`paths.sound_packet`: "snd", "snde"; the sound
+registry and packet ids for 1.21.10-26.3 in `assets/protocols.json`), e.g. recordings made by the Flashback mod in the
+player's own game. For this server, sound would have to be made as the game's client makes it, from what is recorded:
+footsteps (movement over the block beneath: its sound type), blocks broken and placed, hurt and death sounds, mob
+calls (each mob's ambient interval), chests and doors opening, explosions, level events (1000s: doors, dispensers,
+portals...), rain and thunder, items picked up, fireworks, bells. Then the files: the launcher's assets (newest index
+with `minecraft/sounds.json`: events to their variants, weights, volume, pitch), served to the page; the page plays
+them with Web Audio where they happen (linear fall-off over 16 x volume blocks, pitch as playback rate), only while
+playing forward near 1x, with a volume setting. Proposed order: footsteps, blocks, hurt / death, mobs, the rest.
+
 ### 0zh. Parity check against a recording (2026-11-24, owner: "do a 1/1 parity check")
 
 The full round-by-round log (rounds 1-55, gap audits 1 and 2, what each checked and left undone) is in
