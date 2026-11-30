@@ -28,6 +28,8 @@ PACKETS = ("add_entity", "remove_entities", "set_entity_data", "animate", "set_t
            "block_destruction", "level_event",           # mining cracks; blocks broken (their particles)
            "take_item_entity",                           # an item or orb picked up: who by
            "update_attributes", "player_info_update",    # sizes (the scale attribute); game modes
+           "initialize_border", "set_border_center",     # the world border (set up, moved,
+           "set_border_size", "set_border_lerp_size",    # resized at once or over time)
            "level_particles")                            # particles the server sent
 TABLE_VERSION = 3          # 3: block states and the chunk packets (blocks at the moment); 2: items and components
 BUNDLED = os.path.join(os.path.dirname(__file__), "assets", "protocols.json")

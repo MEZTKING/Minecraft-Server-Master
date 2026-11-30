@@ -220,7 +220,10 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
-**Wither skulls** fly as skulls; **lingering potions** and **dragon's breath** leave their clouds; **end crystals**
+**The world border** follows recordings: moved or resized over time, its walls turn green (growing) or red
+(shrinking). Reliving through a **nether portal** or with **nausea**, the view wobbles as in the game.
+
+**Wither skulls** fly as skulls (blue ones too); **lingering potions** and **dragon's breath** leave their clouds; **end crystals**
 beam at the dragon while it heals (all from recordings).
 
 **Heads and skulls** turn as finely as in the game; **dragon heads** are there; **trial spawners** flame and smoke by

@@ -1317,6 +1317,41 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_world_border_from_recording(self):
+        """The world border's packets (ids from the game's own reports, every bundled version): set up, then its size
+        moving over time; kept with the dimension; a blue wither skull's flag."""
+        import struct
+        from mcsm import paths, protocol
+        for proto in (773, 774, 775, 776, 777):
+            pk = protocol.table(proto)["packets"]
+            for n in ("initialize_border", "set_border_center", "set_border_size", "set_border_lerp_size"):
+                self.assertIn(n, pk, (proto, n))
+        pk = protocol.table(777)["packets"]
+        recs = [("create_local_player", struct.pack(">QQ", 1, 2) + struct.pack(">ddd", 0.0, 64.0, 0.0) + b"\0" * 40)]
+        for t in range(10):
+            recs.append(("move_entities", _fb_move([(7, t / 20, 64.0, 0.0)])))
+            if t == 1:                                  # x 100, z -50, 2000 across, still; then shrinking over 30 s
+                recs.append(("game_packet", _vi(pk["initialize_border"]) + struct.pack(">dddd", 100, -50, 2000, 2000)
+                             + _vi(0) + _vi(29999984) + _vi(5) + _vi(15)))
+            if t == 4:
+                recs.append(("game_packet", _vi(pk["set_border_lerp_size"]) + struct.pack(">dd", 2000, 500) + _vi(600)))
+            recs.append(("next_tick", b""))
+        tmp = tempfile.mkdtemp()
+        try:
+            z = os.path.join(tmp, "r.zip")
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("metadata.json", json.dumps({"protocol_version": 777, "version_string": "26.3"}))
+                zf.writestr("c0.flashback", _fb_chunk(recs))
+            ex = paths.exact_rows(z, os.path.join(tmp, "cache"))
+            self.assertIn([1, "border", [100.0, -50.0, 2000.0, 2000.0, 0, "minecraft:overworld"], 0], ex["world"])
+            self.assertIn([4, "border", [100.0, -50.0, 2000.0, 500.0, 600, "minecraft:overworld"], 0], ex["world"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(paths.mob_anim("wither_skull", {8: (paths.SER_BOOL, True)}, True, None), [["wsd", 1]])
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function recordedBorder(dim)", "wither/wither_invulnerable", "makeRotationAxis(ax, ang)"):
+            self.assertIn(bit, page)
+
     def test_equipment(self):
         """Held items and armour from set_equipment: slots, item names, the item_model and dye components,
         and a component it can't read keeps what came before."""
