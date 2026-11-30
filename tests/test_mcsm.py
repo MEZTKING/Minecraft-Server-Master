@@ -1317,6 +1317,14 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_skins_follow_the_picture(self):
+        """Thin arms only for a picture drawn for them: a skin flagged slim but with the wide arm's outer columns
+        filled gets wide arms (owner's choice); the figure keeps which (the first-person arm reads it)."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("function skinDrawnWide(img)", page)
+        self.assertIn("g.getImageData(54, 20, 2, 12)", page)
+        self.assertIn("return { fig, parts, mat, ring, slim };", page)
+
     def test_creaking_states_and_eyes(self):
         """A creaking's data (active: its eyes; crumbling: its death), the events kept for an armadillo peeking and a
         creaking hit; the page's glowing eyes for spiders, endermen, phantoms and breezes."""

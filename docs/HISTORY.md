@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Skins:** players' arms follow how their skin is drawn: a skin made for wide arms gets wide arms, even if the
+account is set to the thin ("Alex") model.
+
 **Glowing eyes:** spiders, endermen, phantoms and breezes have their glowing eyes; creakings' eyes light up while
 they're active, and they flinch when hit and crumble when their heart is broken; scared armadillos peek out.
 

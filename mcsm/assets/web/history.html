@@ -1469,7 +1469,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -3201,7 +3201,10 @@ function playerFigure(name, colour, real = null) {
   let hsh = 0; for (const ch of name) hsh = (hsh * 31 + ch.charCodeAt(0)) | 0;
   const tex = real ? real.tex : skinTexture(SKINS[Math.abs(hsh) % SKINS.length]);
   const mat = new THREE.MeshLambertMaterial({ map: tex, transparent: true, alphaTest: 0.1 });
-  const aw = real && real.slim ? 3 : 4, legacy = real && real.legacy, outer = !legacy;
+  const legacy = real && real.legacy, outer = !legacy;
+  // thin arms (the account's "slim" model) only when the picture is drawn for them: a skin drawn for wide arms gets
+  // wide arms even if the account says slim (owner's choice; the game would cut its sleeves to 3 pixels)
+  const slim = !!(real && real.slim) && !(real.tex && !legacy && skinDrawnWide(real.tex.image)), aw = slim ? 3 : 4;
   const fig = new THREE.Group(), parts = {};
   const part = (key, geo, x, y, z, pivotY) => {       // limbs swing about their top
     const pivot = new THREE.Group(); pivot.position.set(x * PX, pivotY * PX, z * PX);
@@ -3240,7 +3243,22 @@ function playerFigure(name, colour, real = null) {
   fig.traverse(x => { if (x.isMesh) x.castShadow = GFX.mode !== "off"; });
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.6, 24), new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide, transparent: true }));
   ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; fig.add(ring);
-  return { fig, parts, mat, ring };
+  return { fig, parts, mat, ring, slim };
+}
+// a skin picture drawn for wide arms: anything in the right arm's outer columns (x 54-55 of its front and back
+// rows, y 20-31), which a picture for thin arms leaves empty
+const WIDE_SKIN = new WeakMap();
+function skinDrawnWide(img) {
+  if (!img || !img.width || img.height < 64) return false;
+  if (WIDE_SKIN.has(img)) return WIDE_SKIN.get(img);
+  let wide = false;
+  try {
+    const c = document.createElement("canvas"); c.width = 64; c.height = 64;
+    const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, 64, 64);
+    const d = g.getImageData(54, 20, 2, 12).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) { wide = true; break; }
+  } catch (e) { wide = false; }
+  WIDE_SKIN.set(img, wide); return wide;
 }
 // ---------- held items and armour (from the recordings' equipment) ----------
 const gearTex = new Map();                               // texture path -> Promise<THREE.Texture | null>
