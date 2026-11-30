@@ -1317,6 +1317,15 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_fancy_light_and_hand_pass(self):
+        """Fancy's lit faces shaded about as the game's (the sky light's ground half the sky's colour at 0.77, not dark
+        brown: walls were a fifth of a top); the hand drawn after the world over its cleared depth, on its own layer."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("hemi.groundColor.copy(hemi.color).multiplyScalar(0.77)", "sun.intensity = 1.15 * L.day", "function renderFrame()",
+                    "renderer.clearDepth(); camera.layers.set(HAND_LAYER);", "hemi.layers.enable(2)", "sun.layers.enable(2)",
+                    'prof("render", () => renderFrame())'):
+            self.assertIn(bit, page)
+
     def test_heads_caves_light_view_distance(self):
         """Heads turned as the game's ModelPart (pitch first: no roll); caves for the player watched when they're
         underground (little sky light at their eyes); mobs and players lit by the backup's light where they are;

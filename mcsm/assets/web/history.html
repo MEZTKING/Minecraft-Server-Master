@@ -727,8 +727,8 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 64, 0);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.495;
-const hemi = new THREE.HemisphereLight(0xdfefff, 0x6b5a45, 1.1); scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(0.4, 1, 0.25); scene.add(sun);
+const hemi = new THREE.HemisphereLight(0xdfefff, 0x6b5a45, 1.1); scene.add(hemi); hemi.layers.enable(2);   // (and the hand's layer)
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(0.4, 1, 0.25); scene.add(sun); sun.layers.enable(2);
 const SUN_DIR = new THREE.Vector3(0.4, 1, 0.25).normalize();
 let SKY = null;                                          // the Fancy sky dome (made with the graphics settings)
 const grid = new THREE.GridHelper(1024, 64, 0x888888, 0xaaaaaa);
@@ -766,7 +766,11 @@ function applyLight(save = true) {
   L.day *= (1 - 0.31 * (L.rain || 0)) * (1 - 0.31 * (L.thunder || 0));                // rain and thunder darken the sky (the game: 5/16 each)
   const dir = new THREE.Vector3(Math.cos(a), Math.max(0.05, h), 0.3).normalize();
   setLight({ day: L.day, torch: L.torch, bright: L.bright, exposure: L.exposure, sunMix: L.sun, ao: L.ao, sunDir: dir });
-  sun.position.copy(dir); SUN_DIR.copy(dir); sun.intensity = 1.6 * L.day * L.exposure; hemi.intensity = (0.35 + 0.75 * L.day) * L.exposure;
+  // the lit materials (Fancy blocks; mobs and players always) shaded about as the game's faces at noon: tops 1 in the
+  // sun and 0.65 in shade, walls 0.58-0.68 (the game: 0.6 / 0.8), undersides 0.5. Walls get their light from the sky
+  // light's ground half, so that is the sky's colour at 0.77 (it was dark brown: walls fell to a fifth of a top)
+  sun.position.copy(dir); SUN_DIR.copy(dir); sun.intensity = 1.15 * L.day * L.exposure; hemi.intensity = (0.35 + 0.75 * L.day) * 1.855 * L.exposure;
+  hemi.groundColor.copy(hemi.color).multiplyScalar(0.77);
   if (SKY) { SKY.material.uniforms.uSunDir.value.copy(new THREE.Vector3(Math.cos(a), h, 0.3).normalize());
     SKY.material.uniforms.uDay.value = L.day; SKY.material.uniforms.uRain.value = L.rain || 0;
     GLOW_MAT.opacity = 0.25 + 0.55 * (1 - L.day); }
@@ -920,7 +924,7 @@ function applyGraphicsMode(mode, save = true) {
   }
   renderer.setPixelRatio(Math.min(devicePixelRatio, o ? o.ratio : 2));
   renderer.toneMapping = o ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping; renderer.toneMappingExposure = 1.15;
-  LIGHT.uGain.value = o ? 1.6 : 1;                       // measured: the same average brightness as Off
+  LIGHT.uGain.value = o ? 1.57 : 1;                      // (film: as applyRender)
   SKY.visible = !!o;
   for (const T of REAL.tiles.values()) applyGraphics(T.meshes);
   for (const m of Object.values(markers)) m.F.fig.traverse(x => { if (x.isMesh) x.castShadow = !!o; });
@@ -939,7 +943,7 @@ function applyRender(save = true) {
   renderer.setPixelRatio(Math.min(devicePixelRatio, o ? o.ratio : 2) * RSET.res);
   renderer.toneMapping = o && RSET.tone === "film" ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
   renderer.toneMappingExposure = 1.15;
-  LIGHT.uGain.value = o ? (RSET.tone === "film" ? 1.6 : 1.12) : 1;   // the same average brightness either way
+  LIGHT.uGain.value = o ? (RSET.tone === "film" ? 1.57 : 1.1) : 1;   // about the same average brightness either way (measured)
   sun.castShadow = !!o && RSET.shadows; renderer.shadowMap.enabled = !!o && RSET.shadows;
   camera.fov = RSET.fov; camera.updateProjectionMatrix();
   GLOW_MAT.visible = RSET.glow;
@@ -1500,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -5734,8 +5738,22 @@ function fpOneMapMatrices(g, p, eq) {
   M.multiply(Q.makeScale(0.38, 0.38, 0.38));
   g.children[1].matrix.copy(M);
 }
-const FP_ON_TOP = o => o.traverse(x => { if (x.isMesh) { x.renderOrder = 1000; x.frustumCulled = false;
-  for (const mm of [].concat(x.material)) { mm.depthTest = false; mm.depthWrite = false; } } });
+// the hand and what it holds: drawn after the world, over its cleared depth (GameRenderer.renderItemInHand), so water
+// and glass don't show through it and its own parts hide each other; on a layer of its own (renderFrame), unfogged
+const HAND_LAYER = 2;
+const FP_ON_TOP = o => o.traverse(x => { if (x.isMesh || x.isSprite) { x.renderOrder = 1000; x.frustumCulled = false; x.layers.set(HAND_LAYER);
+  for (const mm of [].concat(x.material)) { mm.fog = false; } } });
+function renderFrame() {
+  if (FPV.group.visible && FPV.group.parent === camera)   // (parts added later, as a glint: onto the hand's layer)
+    FPV.group.traverse(x => { if ((x.isMesh || x.isSprite) && !x.layers.isEnabled(HAND_LAYER)) { x.layers.set(HAND_LAYER); x.renderOrder = 1000; x.frustumCulled = false; } });
+  renderer.render(scene, camera);                       // the world (the hand's layer isn't the camera's)
+  if (!FPV.group.visible || FPV.group.parent !== camera) return;
+  const bg = scene.background, ac = renderer.autoClear, su = renderer.shadowMap.autoUpdate;
+  scene.background = null; renderer.autoClear = false; renderer.shadowMap.autoUpdate = false;
+  renderer.clearDepth(); camera.layers.set(HAND_LAYER);
+  renderer.render(scene, camera);
+  camera.layers.set(0); scene.background = bg; renderer.autoClear = ac; renderer.shadowMap.autoUpdate = su;
+}
 function fpSwing(M, side, p) {                            // renderArmWithItem + applyItemArmAttackTransform
   const D = Math.PI / 180, T = new THREE.Matrix4(), sq = Math.sqrt(p);
   M.multiply(T.makeTranslation(side * -0.4 * Math.sin(sq * Math.PI), 0.2 * Math.sin(sq * Math.PI * 2), -0.2 * Math.sin(p * Math.PI)));
@@ -6293,7 +6311,7 @@ function setClean(on = !document.body.classList.contains("clean")) {
   if (on) setTimeout(() => { h.style.opacity = 0; }, 2500);
 }
 function takePicture() {
-  renderer.render(scene, camera);                       // a fresh frame, then the canvas as a PNG
+  renderFrame();                                       // a fresh frame, then the canvas as a PNG
   renderer.domElement.toBlob(b => {
     if (!b) return;
     const d = new Date(T), pad = n => String(n).padStart(2, "0");
@@ -8777,7 +8795,7 @@ function frame(now) {
   prof("entityLightStep", () => entityLightStep(now));  // the light where mobs and players stand
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());
-  prof("render", () => renderer.render(scene, camera));
+  prof("render", () => renderFrame());
 }
 
 // ---------- loading ----------
