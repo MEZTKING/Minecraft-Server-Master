@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** The panels fade away when untouched while playing; creepers hiss.
+
 - **2026-11-30:** Dead players vanish after their death (a puff) until they respawn.
 
 - **2026-11-30:** Block changes shown at once (a bucket's water too), no arrow in your face through a player's eyes,

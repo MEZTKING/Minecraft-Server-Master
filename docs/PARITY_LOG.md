@@ -4,6 +4,12 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Owner, 2026-11-30 (4):** "fade the ui completely if not touching it for a while when playing": the panels go
+from see-through (35%) to gone after 3 s with no mouse, key, wheel or touch while it plays, back at once on any.
+"cant hear creeper sounds": creepers have no calls of their own in the game; their sound is the hiss as they start to
+swell (Creeper.tick: entity.creeper.primed, 1, pitch 0.5: random/fuse), now from the recorded swelling ("cs").
+Checked: the fade (35%, then 0 after 3 s, back on a move, normal paused); the hiss loaded and played at 1x.
+
 **Owner's report, 2026-11-30 (3):** "player is still shown after death". After the death's tilt (1 s) the figure
 stood again where they died until they moved. Now (LivingEntity.tickDeath) the body is gone after 20 ticks, with 20
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).

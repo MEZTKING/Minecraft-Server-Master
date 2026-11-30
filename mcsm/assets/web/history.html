@@ -88,6 +88,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 #panel, #timeline, #help, #fpsBox { transition: opacity .25s; }
 body.playing #panel, body.playing #timeline, body.playing #help { opacity: .35; }
 body.playing #panel:hover, body.playing #timeline:hover, body.playing #help:hover { opacity: 1; }
+/* and untouched for 3 seconds while it plays: gone altogether, back as soon as the mouse, a key or the wheel moves */
+body.playing.idle #panel, body.playing.idle #timeline, body.playing.idle #help { opacity: 0; transition: opacity .8s; pointer-events: none; }
 body.relive #hotbar { display: none; }                 /* in a memory: the game's own HUD instead */
 /* Relive: the game's HUD, from its own pictures, at GUI scale 2 (one game pixel = 2 screen pixels) */
 #mcHud { position: fixed; left: 50%; bottom: calc(9vh + 2px); transform: translateX(-50%); width: 364px; height: 110px;
@@ -5254,7 +5256,15 @@ $("#mNext").onclick = () => stepMoment(1);
 
 // ---------- playback ----------
 let playing = false, lastFrame = performance.now();
-function setPlaying(p) { playing = p; if (!p) playUntil = null; $("#play").textContent = p ? "Pause" : "Play"; if (p) sndInit();
+// the panels fade away when nothing has been touched for 3 seconds while it plays (owner: "fade the ui completely if not
+// touching it for a while when playing")
+const UIIDLE = { timer: 0 };
+function uiTouched() {
+  document.body.classList.remove("idle"); clearTimeout(UIIDLE.timer);
+  UIIDLE.timer = setTimeout(() => { if (document.body.classList.contains("playing")) document.body.classList.add("idle"); }, 3000);
+}
+for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) addEventListener(ev, uiTouched, { passive: true });
+function setPlaying(p) { playing = p; if (!p) playUntil = null; $("#play").textContent = p ? "Pause" : "Play"; if (p) sndInit(); uiTouched();
   document.body.classList.toggle("playing", !!p); }      // (the panels see-through while it plays)
 $("#play").onclick = () => setPlaying(!playing);
 // ---------- dev mode (` key): live state, the block under the mouse, view links, reloads ----------
@@ -8562,6 +8572,9 @@ function soundStep(now) {
     span(ev.lb, (t, v) => { if (sndOnce(`l|${Math.round(t / 500)}`)) {   // LightningBolt: thunder heard everywhere, the strike near
       sndPlay("entity.lightning_bolt.thunder", null, null, null, 1, 0.8 + sndR() * 0.2);
       sndPlay("entity.lightning_bolt.impact", v[0], v[1], v[2], 2, 0.5 + sndR() * 0.2); } });
+    span(ev.cs, (t, v) => {                                // a creeper starting to swell hisses (Creeper.tick: primed, 1, pitch 0.5)
+      const i = lower(ev.cs, t - 1, r => r[0]) - 1, before = i >= 0 ? ev.cs[i][1] : -1;
+      if (v > 0 && before <= 0 && p && near(p) && sndOnce(`cs|${label}|${Math.round(t / 100)}`)) sndPlay("entity.creeper.primed", p.x, p.y + 1, p.z, 1, 0.5); });
     span(ev.snd, (t, v) => { if (sndOnce(`s|${v[0]}|${Math.round(t / 50)}|${Math.round(v[2])},${Math.round(v[4])}`)) sndPlay(v[0], v[2], v[3], v[4], v[5], v[6]); });
     span(ev.snde, (t, v) => { if (p && sndOnce(`e|${label}|${v[0]}|${Math.round(t / 50)}`)) sndPlay(v[0], p.x, p.y, p.z, v[2], v[3]); });
   }

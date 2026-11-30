@@ -1317,6 +1317,12 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_idle_fade_and_creeper_hiss(self):
+        """The panels gone after 3 s untouched while playing; the creeper's hiss as it starts to swell."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function uiTouched()", "body.playing.idle #panel", 'sndPlay("entity.creeper.primed"'):
+            self.assertIn(bit, page)
+
     def test_dead_players_gone(self):
         """After the death's 20 ticks a player's body (and name) is gone until they're seen elsewhere."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
