@@ -8504,8 +8504,17 @@ function sndInit() {                                       // (a click first: br
   if (SND.ctx) { if (SND.ctx.state === "suspended") SND.ctx.resume(); return; }
   try { SND.ctx = new AudioContext(); SND.master = SND.ctx.createGain(); SND.master.gain.value = SND.vol; SND.master.connect(SND.ctx.destination); }
   catch (e) { SND.ctx = null; return; }
-  fetch("api/sounds").then(r => r.json()).then(r => { SND.table = r.table || {}; SND.groups = new Set(r.groups || []); SND.fam = r.families || []; }).catch(() => {});
+  fetch("api/sounds").then(r => r.json()).then(r => { SND.table = r.table || {}; SND.groups = new Set(r.groups || []); SND.fam = r.families || [];
+    // (loaded ahead: decoding a sound the first time it's wanted made it late, or too late and dropped)
+    for (const g of ["stone", "wood", "grass", "gravel", "sand", "deepslate", "wool", "snow", "metal", "glass"])
+      for (const k of ["step", "break", "place"]) sndPrefetch(`block.${g}.${k}`);
+    for (const ev of ["entity.player.hurt", "entity.player.death", "entity.generic.hurt", "entity.generic.death", "entity.item.pickup",
+      "entity.experience_orb.pickup", "block.chest.open", "block.chest.close", "entity.generic.explode", "entity.creeper.primed",
+      "entity.generic.eat", "entity.generic.drink", "entity.player.burp", "entity.arrow.shoot", "entity.arrow.hit", "weather.rain",
+      "entity.lightning_bolt.thunder"]) sndPrefetch(ev);
+  }).catch(() => {});
 }
+function sndPrefetch(ev) { if (SND.ctx && SND.table) for (const e of SND.table[ev] || []) sndBuffer(e[0]); }
 function blockGroup(block) {                               // the block's sound group (mcsm/sounds.py block_group)
   const n = String(block || "").replace("minecraft:", "").split("[")[0], G = SND.groups;
   if (!G) return "stone";
@@ -8519,8 +8528,9 @@ function sndBuffer(file) {
     .then(b => b ? SND.ctx.decodeAudioData(b) : null).catch(() => null));
   return SND.bufs.get(file);
 }
-function sndPlay(ev, x, y, z, vol = 1, pitch = 1) {
-  if (!SND.ctx || !SND.table || SND.vol <= 0 || SND.live > 48) return;
+function sndPlay(ev, x, y, z, vol = 1, pitch = 1, minor = false) {
+  // (footsteps and mobs' calls give way when many sounds play at once: hurt, breaking, explosions get through)
+  if (!SND.ctx || !SND.table || SND.vol <= 0 || SND.live > (minor ? 24 : 64)) return;
   const list = SND.table[ev]; if (!list || !list.length) return;
   let w = 0; for (const e of list) w += e[1]; let r = Math.random() * w, pick = list[0];
   for (const e of list) { r -= e[1]; if (r <= 0) { pick = e; break; } }
@@ -8531,7 +8541,7 @@ function sndPlay(ev, x, y, z, vol = 1, pitch = 1) {
     return Math.max(-1, Math.min(1, ((x - cam.x) * right.x + (z - cam.z) * right.z) / d)) * 0.8; })();
   const at = SND.ctx.currentTime;
   sndBuffer(pick[0]).then(buf => {
-    if (!buf || SND.ctx.currentTime - at > 0.4) return;   // (too late: skip it)
+    if (!buf || SND.ctx.currentTime - at > 0.15) return;  // (not ready in time: dropped rather than heard late)
     const src = SND.ctx.createBufferSource(), g = SND.ctx.createGain(), pn = SND.ctx.createStereoPanner();
     src.buffer = buf; src.playbackRate.value = Math.max(0.5, Math.min(2, pitch * pick[3])); g.gain.value = gain; pn.pan.value = pan;
     src.connect(g); g.connect(pn); pn.connect(SND.master); SND.live++; src.onended = () => SND.live--; src.start();
@@ -8552,7 +8562,10 @@ function soundStep(now) {
   if (!(dT > 0 && dT <= Math.max(60, real * 4 + 20)) || !EXACT.on) { SND.steps.clear(); return; }
   if (SND.seen.size > 4000) for (const [k, t] of SND.seen) if (Math.abs(T - t) > 10_000) SND.seen.delete(k);
   const ticks = dT / 50, cam = camera.position, near = p => p && Math.abs(p.x - cam.x) < 48 && Math.abs(p.z - cam.z) < 48;
-  // what happened in (t0, T]
+  // what happened in (t0, T]  (and what's coming in the next 3 s: its blocks' sounds loaded ahead)
+  if (now - (SND.aheadAt || 0) > 1000) { SND.aheadAt = now;
+    for (const ev of Object.values(EXACT.ev)) for (const [t, v] of ev.bb || []) if (t > T && t < T + 3000) sndPrefetch(`block.${blockGroup(v[3])}.break`);
+    const L = LIVE.list || []; for (let i = lower(L, T, c => c[0]); i < L.length && L[i][0] < T + 3000; i++) if (L[i][4]) sndPrefetch(`block.${blockGroup(L[i][4])}.place`); }
   for (const [label, ev] of Object.entries(EXACT.ev)) {
     const span = (f, fn) => { if (!f) return; for (let i = lower(f, t0, r => r[0]); i < f.length && f[i][0] <= T; i++) fn(f[i][0], f[i][1]); };
     const kind = sndKind(label), p = sndWhere(label);
@@ -8594,6 +8607,8 @@ function soundStep(now) {
   for (const [label, o] of mobMeshes) if (o.mesh.visible && !label.startsWith("#shoulder") && !label.startsWith("#spawner")) walkers.push([label, o.mesh.position, false]);
   for (const [id, pos, sneak] of walkers) {
     if (!near(pos)) continue;
+    if (!SND.kinds) SND.kinds = new Set();
+    const kd = sndKind(id); if (!SND.kinds.has(kd)) { SND.kinds.add(kd); for (const k of ["ambient", "hurt", "death", "step"]) sndPrefetch(`entity.${kd}.${k}`); }
     const st = SND.steps.get(id) || { x: pos.x, z: pos.z, dist: 0, next: 1 };
     const dd = Math.hypot(pos.x - st.x, pos.z - st.z); st.x = pos.x; st.z = pos.z;
     if (dd < 1.5) {
@@ -8603,7 +8618,7 @@ function soundStep(now) {
         const gb = !sneak && groundBlock(pos.x, pos.y, pos.z), kind = sndKind(id);
         if (gb && pos.y - gb[1] < 0.2 && pos.y - gb[1] > -0.6) {
           const own = kind !== "player" && SND.table[`entity.${kind}.step`];
-          sndPlay(own ? `entity.${kind}.step` : `block.${blockGroup(gb[0])}.step`, pos.x, pos.y, pos.z, 0.15, 1);
+          sndPlay(own ? `entity.${kind}.step` : `block.${blockGroup(gb[0])}.step`, pos.x, pos.y, pos.z, 0.15, 1, true);
         }
       }
     }
@@ -8611,7 +8626,7 @@ function soundStep(now) {
     if (id.startsWith("#")) {
       const kind = sndKind(id), ev = `entity.${kind}.ambient`; if (!SND.table[ev]) continue;
       let a = SND.amb.get(id) ?? -Math.floor(sndR() * 80);
-      for (let n = 0; n < Math.round(ticks); n++) if (Math.floor(sndR() * 1000) < a++) { a = -80; sndPlay(ev, pos.x, pos.y + 1, pos.z, 1, (sndR() - sndR()) * 0.2 + 1); }
+      for (let n = 0; n < Math.round(ticks); n++) if (Math.floor(sndR() * 1000) < a++) { a = -80; sndPlay(ev, pos.x, pos.y + 1, pos.z, 1, (sndR() - sndR()) * 0.2 + 1, true); }
       SND.amb.set(id, a);
     }
   }

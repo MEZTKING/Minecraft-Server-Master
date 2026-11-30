@@ -15,6 +15,14 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner's report, 2026-11-30 (5):** "it seems the sound can be delayed sometimes or overidden and isnt accurate".
+Each sound file was fetched and decoded the first time it was wanted, so it started late (or was dropped after 0.4 s);
+and past 48 sounds at once every new one was dropped, footsteps or not. Fixed:
+- Loaded ahead: the common block and player sounds as soon as the sound table arrives (117 files here), each mob
+  kind's calls, hurt, death and steps on first sight, and the break / place sounds of what happens in the next 3 s.
+- Not heard late: a sound not ready within 0.15 s of its moment is dropped rather than played late.
+- Priority: footsteps and mobs' calls give way past 24 at once; hurt, breaking, explosions and the rest up to 64.
+
 **Owner's reports, 2026-11-30 (2):** "an arrow shows up in the face here"; "water doesnt get placed by the bucket
 here"; "performance has taken a hit so far and is quite hard to run". Fixed:
 - Changes at once (`livePreviewStep`): a change shows as a stand-in block (water and lava see-through in their colour,

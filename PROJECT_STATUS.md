@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-11-30 (the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-11-30 (sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -1624,6 +1624,8 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **Sounds on time:** at 1x, sounds heard as things happen (not a moment later), and hurt, breaking and explosions
+  not lost when many footsteps and mob calls play at once.
 - **Changes, arrows, speed:** a bucket's water (and any change) showing the moment it happens; no arrow in the
   face when watching through someone who shoots; the viewer running more smoothly while it plays.
 - **Distance, Play, background:** distant blocks smooth (not crawling pixels); a highlight's Play working on the first

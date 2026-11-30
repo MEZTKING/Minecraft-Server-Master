@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Sounds loaded ahead (on time) and prioritised (important ones not drowned out by footsteps).
+
 - **2026-11-30:** The panels fade away when untouched while playing; creepers hiss.
 
 - **2026-11-30:** Dead players vanish after their death (a puff) until they respawn.
