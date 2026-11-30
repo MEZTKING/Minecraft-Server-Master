@@ -1317,6 +1317,17 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_creaking_states_and_eyes(self):
+        """A creaking's data (active: its eyes; crumbling: its death), the events kept for an armadillo peeking and a
+        creaking hit; the page's glowing eyes for spiders, endermen, phantoms and breezes."""
+        from mcsm import paths
+        d = {17: (paths.SER_BOOL, True), 18: (paths.SER_BOOL, False)}
+        self.assertEqual(paths.mob_anim("creaking", d, True, None), [["cac", 1], ["ctd", 0]])
+        self.assertTrue({64, 66} <= paths.ENTITY_FX)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('spider: "spider/spider_eyes"', '"creaking/creaking_eyes"', "S.CREAKING_DEATH", 'S[pre + "PEEK"]'):
+            self.assertIn(bit, page)
+
     def test_mount_health_and_gateways(self):
         """update_attributes: max_health and scale with their modifiers (a mount's hearts on the HUD); the page's
         vehicle hearts, jump bar, gateway beams and nausea fading."""

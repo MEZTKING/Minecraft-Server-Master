@@ -1624,6 +1624,10 @@ const MOB_EXTRA = {                                      // extra layers drawn o
   stray: [["STRAY_OUTER_LAYER", "skeleton/stray_overlay"]], bogged: [["BOGGED_OUTER_LAYER", "skeleton/bogged_overlay"]],
   slime: [["SLIME_OUTER", "slime/slime", true]],
 };
+// mobs' glowing eyes (SpiderEyesLayer, EnderEyesLayer, PhantomEyesLayer, BreezeEyesLayer): full bright over the model
+const MOB_EYES = { spider: "spider/spider_eyes", cave_spider: "spider/spider_eyes", enderman: "enderman/enderman_eyes",
+  phantom: "phantom/phantom_eyes", breeze: "breeze/breeze_eyes" };
+const MOB_TEX_OLD = { "spider/spider_eyes": "spider_eyes", "phantom/phantom_eyes": "phantom_eyes" };   // (before 26.x)
 const MOB_SCALE = { end_crystal: 2, wither_skeleton: 1.2, ghast: 4.5, happy_ghast: 4, elder_guardian: 2.35, giant: 6, slime: 2, magma_cube: 2,
   horse: 1.1, donkey: 0.87, mule: 0.92, skeleton_horse: 1.1, zombie_horse: 1.1, polar_bear: 1.2, cave_spider: 0.7 };
 const UNDEAD_ARMS = new Set(["zombie", "husk", "drowned", "zombie_villager", "zombified_piglin", "giant"]);
@@ -1702,6 +1706,7 @@ function mobLook(label, kind) {
   if (kind === "villager" || kind === "zombie_villager") look.vd = stateAt(label, "vd", T, null);
   if (kind === "armor_stand") look.flags = stateAt(label, "asf", T, 0);
   if (kind === "copper_golem") look.weather = stateAt(label, "weather", T, 0);
+  if (kind === "creaking") look.active = stateAt(label, "cac", T, 0);
   if (kind === "bee") look.nectar = !!(stateAt(label, "bnf", T, 0) & 8);   // carrying pollen
   if (kind === "creeper") look.powered = !!stateAt(label, "cp", T, 0);         // struck by lightning: charged
   if (kind === "enderman") { const eb = stateAt(label, "eb", T, null); if (eb && eb !== "?") look.carry = eb; }
@@ -1760,6 +1765,8 @@ async function buildMob(o, label, kind) {
   const marks = kind === "horse" && look.variant != null && HORSE_MARKS[(look.variant >> 8) & 255];
   if (marks) extras.push([layer, `horse/horse_markings_${marks}`, false, 1]);
   if (kind === "copper_golem" && MOBM.COPPER_GOLEM_EYES) extras.push(["COPPER_GOLEM_EYES", `copper_golem/copper_golem_eyes${golemAge}`, false, 1]);
+  if (MOB_EYES[kind]) extras.push([layer, MOB_EYES[kind], false, 1]);      // eyes that glow in the dark (EyesLayer)
+  if (kind === "creaking" && look.active) extras.push([layer, "creaking/creaking_eyes", false, 1]);   // (only while active)
   if (kind === "creeper" && look.powered) extras.push(["CREEPER_ARMOR", "creeper/creeper_armor", true, 0]);   // the charge's swirl
   if (look.tame) extras.push(kind === "cat" ? ["CAT_COLLAR", "cat/cat_collar", false, 0, false, look.collar]
     : [layer, "wolf/wolf_collar", false, 1, false, look.collar]);
@@ -1791,7 +1798,7 @@ async function buildMob(o, label, kind) {
       const bl = xl === layer ? layer + "_BABY" : xl.replace(layer + "_", layer + "_BABY_");
       if (MOBM[bl]) { xl = bl; xt += "_baby"; }
     }
-    const XL = MOBM[xl], t2 = XL && await mobTexture(xt);
+    const XL = MOBM[xl], t2 = XL && (await mobTexture(xt) || (MOB_TEX_OLD[xt] && await mobTexture(MOB_TEX_OLD[xt])));
     if (!XL || !t2 || o.lookKey !== key) continue;
     let mats = mobMaterials(xt, t2, glass);
     if (kind === "sheep" && !over) {                    // the wool in its dye colour
@@ -2591,6 +2598,8 @@ function kfMob(o, label, kind) {
     if (s === 0) kfWalk(acc, P, o, S[pre + "WALK"], 16.5, 2.5);
     if (s === 1) kfAdd(acc, P, S[pre + "ROLL_UP"], since(t0));
     if (s === 3) kfAdd(acc, P, S[pre + "ROLL_OUT"], since(t0));
+    const peek = s === 2 ? sinceEvent(label, 64, 2500) : null;   // scared, rolled up: peeking out now and then (event 64)
+    if (peek !== null) kfAdd(acc, P, S[pre + "PEEK"], peek / 1000);
   } else if (kind === "camel") {                        // CamelModel: sitting down (2 s), sat, standing up (2.6 s)
     const S = (baby ? A.CamelBabyAnimation : A.CamelAnimation) || {}, pre = baby ? "CAMEL_BABY_" : "CAMEL_";
     const [p, t0] = stateSince(label, "p", 0);
@@ -2639,6 +2648,8 @@ function kfMob(o, label, kind) {
     const S = A.CreakingAnimation || {};
     kfWalk(acc, P, o, S.CREAKING_WALK, 1, 1);
     const at = sinceEvent(label, 4, 800); if (at !== null) kfAdd(acc, P, S.CREAKING_ATTACK, at / 1000);
+    const hit = sinceEvent(label, 66, 400); if (hit !== null) kfAdd(acc, P, S.CREAKING_INVULNERABLE, hit / 1000);   // hit, unharmed
+    const [down, td] = stateSince(label, "ctd", 0); if (down) kfAdd(acc, P, S.CREAKING_DEATH, Math.min(2.25, since(td)));   // crumbling
   }
   kfApply(P, acc, head, kind === "warden");
   return true;
