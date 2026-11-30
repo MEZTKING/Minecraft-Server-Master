@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**First person** widens with Speed and narrows with Slowness, as in the game; in bed the chat is open beside Leave
+Bed; rabbits kick up dust as they hop.
+
 **Skins:** players' arms follow how their skin is drawn: a skin made for wide arms gets wide arms, even if the
 account is set to the thin ("Alex") model.
 

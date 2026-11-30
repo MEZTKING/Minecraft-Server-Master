@@ -1317,6 +1317,16 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_fov_rabbit_dust_bed_chat(self):
+        """The first-person view's angle from the movement speed (sprinting, Speed, Slowness), rabbits' hop dust, and
+        the chat open beside Leave Bed (older lines, the box to type in)."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('(1 + 0.2 * lv("speed")) * Math.max(0, 1 - 0.15 * lv("slowness"))', "target *= (spd + 1) / 2",
+                    'if (st === 1 && kind === "rabbit") { sprintDust(', "HUD.chatOpen = f > 0 && inBed", '<div id="mcChatIn" hidden>'):
+            self.assertIn(bit, page)
+        # (sprinting alone: (1.3 + 1) / 2 = 1.15, as before)
+        self.assertAlmostEqual((1.3 + 1) / 2, 1.15)
+
     def test_skins_follow_the_picture(self):
         """Thin arms only for a picture drawn for them: a skin flagged slim but with the wide arm's outer columns
         filled gets wide arms (owner's choice); the figure keeps which (the first-person arm reads it)."""

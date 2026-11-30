@@ -155,6 +155,11 @@ body:not(.relive):not(.clean) #mcF3 { left: calc(min(310px, 40vw) + 12px); }   /
   pointer-events: none; color: #fff; font: 16px/16px "mcsm game", monospace; white-space: pre; text-shadow: 2px 2px 0 #3f3f3f; }
 #skyFlash { position: fixed; inset: 0; z-index: 5; pointer-events: none; background: #dfe6ff; mix-blend-mode: screen; opacity: 0; }
 #mcChat { position: fixed; left: 8px; bottom: calc(9vh + 90px); z-index: 21; pointer-events: none; max-width: 640px; }
+/* ChatScreen's box: the width of the screen less 2 at each side, 12 high at the bottom, the cursor blinking */
+#mcChatIn { position: fixed; left: 4px; right: 4px; bottom: 4px; height: 24px; z-index: 21; pointer-events: none;
+  background: rgba(0, 0, 0, .5); font: 16px/24px "mcsm game", monospace; color: #e0e0e0; padding-left: 8px; }
+#mcChatIn span { animation: mcBlink 0.6s steps(1) infinite; text-shadow: 2px 2px 0 #3f3f3f; }
+@keyframes mcBlink { 50% { opacity: 0; } }
 #mcChat div { background: rgba(0,0,0,.5); color: #fff; font: 16px/18px "mcsm game", monospace; padding: 0 6px; text-shadow: 2px 2px 0 #3f3f3f;
   transition: opacity .8s; }
 body.relive #hotbar { bottom: calc(9vh + 54px); }
@@ -205,7 +210,7 @@ body.relive #invBox { display: none !important; }
 body.relive #mapBox { display: none !important; }
 /* Relive: a moment as a memory (no panels; letterbox, warm haze at the edges, subtitles, a white fade) */
 body.clean #panel, body.clean #timeline, body.clean #help, body.clean #dev, body.clean #hotbar, body.clean #fpsBadge,
-body.clean #storyCard, body.clean #invBox, body.clean #mapBox, body.clean #labels, body.clean #mcHud, body.clean #mcChat, body.clean #mcBar, body.clean #mcTitle, body.clean #mcDeath, body.clean #mcSleep, body.clean #mcToasts, body.clean #mcBoss, body.clean #mcScope, body.clean #mcFx, body.clean #mcEff, body.clean #mcName,
+body.clean #storyCard, body.clean #invBox, body.clean #mapBox, body.clean #labels, body.clean #mcHud, body.clean #mcChat, body.clean #mcChatIn, body.clean #mcBar, body.clean #mcTitle, body.clean #mcDeath, body.clean #mcSleep, body.clean #mcToasts, body.clean #mcBoss, body.clean #mcScope, body.clean #mcFx, body.clean #mcEff, body.clean #mcName,
 body.clean #mcCross, body.clean #relive .hint, body.clean #contBox { display: none !important; }
 #cleanHint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 30; pointer-events: none;
   background: rgba(0,0,0,.5); color: #fff; font-size: 12px; padding: 3px 10px; border-radius: 4px; transition: opacity 1s; }
@@ -350,7 +355,7 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
 </div>
 <div id="jobs" class="card" hidden><div class="h">Working on</div><div id="jobList"></div></div>
 <div id="cleanHint" hidden>UI hidden · F1 or Esc to show it · F2 for a picture</div><div id="shotFlash"></div>
-<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div>
+<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div><div id="mcChatIn" hidden><span>_</span></div>
 <div id="relive" hidden><div class="vig"></div><div class="bar top"></div><div class="bar bot"></div>
   <div class="sub" id="rlSub"></div><div class="white" id="rlWhite"></div>
   <div class="cap" id="rlCap"><div class="big" id="rlWhen"></div><div id="rlWhere"></div><div id="rlWho"></div>
@@ -5751,7 +5756,11 @@ function fpCamera(R, on, scoping) {
   FPFX.on = true; fpEye(R, now);
   let target = 1;
   const fl = flagsAt(R.name, T), main = stateAt(R.name, "eq:mainhand", T, null), item = main && main[0];
-  if (fl & 0x08) target *= 1.15;
+  // AbstractClientPlayer.getFieldOfViewModifier: (movement speed / walking speed + 1) / 2, the speed with its
+  // modifiers (each x total): sprinting +30%, Speed +20% a level, Slowness -15% a level
+  const effs0 = stateAt(R.name, "eff", T, null) || [], lv = n => { const e = effs0.find(x => x && x[0] === n); return e ? (e[1] || 0) + 1 : 0; };
+  const spd = ((fl & 0x08) ? 1.3 : 1) * (1 + 0.2 * lv("speed")) * Math.max(0, 1 - 0.15 * lv("slowness"));
+  target *= (spd + 1) / 2;
   const ut = fpUseStart(R.name);
   if (ut !== null && item === "bow") { const g = Math.min(1, (T - ut) / 50 / 20); target *= 1 - g * g * 0.15; }
   if (scoping) target = 0.1;
@@ -6482,6 +6491,7 @@ function screensStep(who) {
   $("#mcSleep").hidden = !(f > 0);
   if (f > 0) { $("#mcSleep").style.opacity = (220 * f / 255).toFixed(3);
     const b = $("#mcSleep .mcBtn"); b.hidden = !inBed; setMc(b, { translate: "multiplayer.stopSleeping" }, `s|${!!MCTEXT.lang}`); }
+  HUD.chatOpen = f > 0 && inBed;                         // InBedChatScreen: the chat open beside Leave Bed
   // advancements made (their system message names them): ToastManager, 0.6 s in, 5 s shown, 0.6 s out, up to 5
   const box = $("#mcToasts");
   const sm = who && EXACT.on && EXACT.ev[who] && EXACT.ev[who].sm;
@@ -6698,15 +6708,17 @@ function hudStep(now) {
   hudEffectIcons(effs);
   hudItemName(who, slots[sel]);
   // chat as in the game: bottom left, the last lines, fading after 10 seconds
-  const lines = [];
-  for (const [n, list] of Object.entries(chatBy)) for (let i = lower(list, T, e => e.t) - 1; i >= 0 && T - list[i].t <= 10_000; i--)
+  // (open, in bed: the older lines too, not fading, 20 of them, and the box to type in at the bottom)
+  const lines = [], open = !!HUD.chatOpen, keep = open ? 1e15 : 10_000;
+  for (const [n, list] of Object.entries(chatBy)) for (let i = lower(list, T, e => e.t) - 1; i >= 0 && T - list[i].t <= keep && (!open || lines.length < 100); i--)
     lines.push([list[i].t, `<${n}> ${list[i].text}`]);
   // the messages the server sent them (the recording): deaths, joins, advancements, command replies, in their colours
   const sm = EXACT.on && EXACT.ev[who] && EXACT.ev[who].sm;
-  if (sm) for (let i = lower(sm, T, r => r[0]) - 1; i >= 0 && T - sm[i][0] <= 10_000; i--) lines.push([sm[i][0], sm[i][1], true]);
+  if (sm) for (let i = lower(sm, T, r => r[0]) - 1; i >= 0 && T - sm[i][0] <= keep && (!open || i > sm.length - 200); i--) lines.push([sm[i][0], sm[i][1], true]);
   lines.sort((a, c) => a[0] - c[0]);
-  const ck = lines.map(l => `${l[0]}|${l[2] ? "c" : l[1]}`).join("|") + `|${!!MCTEXT.lang}`;
-  if (ck !== HUD.chat) { HUD.chat = ck; $("#mcChat").replaceChildren(...lines.slice(-10).map(([, t, comp]) => { const d = document.createElement("div");
+  $("#mcChatIn").hidden = !open; $("#mcChat").classList.toggle("open", open);
+  const ck = lines.map(l => `${l[0]}|${l[2] ? "c" : l[1]}`).join("|") + `|${!!MCTEXT.lang}|${open}`;
+  if (ck !== HUD.chat) { HUD.chat = ck; $("#mcChat").replaceChildren(...lines.slice(open ? -20 : -10).map(([, t, comp]) => { const d = document.createElement("div");
     if (comp) d.replaceChildren(...mcText(t)); else d.textContent = t; return d; })); }
 }
 
@@ -7732,13 +7744,7 @@ function ambPlayers() {
     if (Math.abs(p[0] - c.x) > 48 || Math.abs(p[1] - c.y) > 48 || Math.abs(p[2] - c.z) > 48) continue;
     const fl = stateAt(m.name, "f", T, 0), pose = stateAt(m.name, "p", T, 0);
     if ((fl & 8) && !(fl & 0x10) && pose !== 3 && pose !== 2) {
-      const gb = groundBlock(p[0], p[1], p[2]);
-      if (gb && p[1] - gb[1] < 0.05 && p[1] - gb[1] > -0.6) {
-        const vx = p[0] - last[0], vz = p[2] - last[2], b = ambBaseVel(-vx * 4, 1.5, -vz * 4);
-        ambAdd({ x: p[0] + (R() - 0.5) * 0.6, y: p[1] + 0.1, z: p[2] + (R() - 0.5) * 0.6, vx: b[0], vy: b[1], vz: b[2], g: 0.04, fr: 0.98,
-          life: Math.floor(4 / (R() * 0.9 + 0.1)), size: 0.1 * (R() * 0.5 + 0.5), col: [0.6, 0.6, 0.6, 1],
-          frames: ambPieces("block", gb[0]), anim: false, day: true, floor: gb[1] });
-      }
+      sprintDust(p[0], p[1], p[2], 0.6, p[0] - last[0], p[2] - last[2]);
     }
     const t0 = fpUseStart(m.name); if (t0 === null) continue;
     const held = (stateAt(m.name, "eq:mainhand", T, null) || [])[0];
@@ -7826,6 +7832,15 @@ function ambPoof(x, y, z, vx, vy, vz) {                   // ExplodeParticle (po
     col: [c, c, c, 1], frames: ambFrames("poof"), day: true });
 }
 const AMB_EE_FX = new Set([6, 7, 12, 13, 14, 18, 20, 60]);   // the entity events that make particles
+// Entity.spawnSprintParticle: a bit of the block under them, kicked up against their way
+function sprintDust(x, y, z, w, vx, vz) {
+  const gb = groundBlock(x, y, z);
+  if (!gb || y - gb[1] >= 0.05 || y - gb[1] <= -0.6) return;
+  const b = ambBaseVel(-vx * 4, 1.5, -vz * 4);
+  ambAdd({ x: x + (R() - 0.5) * w, y: y + 0.1, z: z + (R() - 0.5) * w, vx: b[0], vy: b[1], vz: b[2], g: 0.04, fr: 0.98,
+    life: Math.floor(4 / (R() * 0.9 + 0.1)), size: 0.1 * (R() * 0.5 + 0.5), col: [0.6, 0.6, 0.6, 1],
+    frames: ambPieces("block", gb[0]), anim: false, day: true, floor: gb[1] });
+}
 function ambEntityEvents(t0, t1) {
   if (!EXACT.on) return;
   for (const [name, ev] of Object.entries(EXACT.ev)) {
@@ -7835,6 +7850,7 @@ function ambEntityEvents(t0, t1) {
     const RX = () => p.x + w * (2 * R() - 1), RY = () => p.y + h * R(), RZ = () => p.z + w * (2 * R() - 1);
     for (let i = lower(ev.ee, t0, r => r[0]); i < ev.ee.length && ev.ee[i][0] <= t1; i++) {
       const st = ev.ee[i][1];
+      if (st === 1 && kind === "rabbit") { sprintDust(p.x, p.y, p.z, w, 0, 0); continue; }   // a hop kicks up dust
       if (!AMB_EE_FX.has(st)) continue;                                  // (moves, not particles: a sheep eating, attacks...)
       if (st === 60 || st === 20) for (let n = 0; n < 20; n++) {          // a body vanishing / a mob appearing
         const d = GAUSS() * 0.02, e = GAUSS() * 0.02, f = GAUSS() * 0.02;
