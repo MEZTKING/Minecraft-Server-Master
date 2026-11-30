@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Heads and skulls** turn as finely as in the game; **dragon heads** are there; **trial spawners** flame and smoke by
+their state.
+
 **End portals and gateways** show the game's starfield; **conduits** show their shell, and their turning cage and
 eye when built into a prismarine frame under water; **spawners** smoke and flame when a player is near.
 

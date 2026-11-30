@@ -1469,7 +1469,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -1988,19 +1988,46 @@ function endPortalMesh(x, y, z, gateway) {              // a portal: its top at 
 }
 // An active conduit (ConduitRenderer): its cage (8 pixels, entity/conduit/cage) bobbing and turning round a slanted
 // axis, and its eye (entity/conduit/open_eye) facing you; the shell (still) is in the block's own mesh
-function conduitBox(tex, tw, th, u, v, x, y, z, w, h, d) {
+function conduitBox(tex, tw, th, u, v, x, y, z, w, h, d, frames = 0) {
   const g = new THREE.Group(); g.rotation.x = Math.PI;  // (cubeGeo's model turned (x, -y, -z): turned back)
-  const mesh = new THREE.Mesh(cubeGeo(`conduit|${tex}`, [u, v, x, y, z, w, h, d, 0, 0, 0, false], tw, th),
+  const mesh = new THREE.Mesh(cubeGeo(`conduit|${tex}|${w}`, [u, v, x, y, z, w, h, d, 0, 0, 0, false], tw, th),
     new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.1, side: THREE.DoubleSide }));
-  texOnce(tex).then(t => { if (t) { mesh.material.map = t; mesh.material.needsUpdate = true; } });
-  g.add(mesh); return g;
+  texOnce(tex).then(t => { if (!t) return;
+    if (frames) { t = t.clone(); t.repeat.set(1, 1 / frames); t.offset.set(0, 1 - 1 / frames); t.needsUpdate = true; mesh.userData.anim = frames; }
+    mesh.material.map = t; mesh.material.needsUpdate = true; });
+  g.add(mesh); g.userData.mesh = mesh; return g;
+}
+function conduitFrame(box, tick) {                      // a moving picture's frame (the wind: 22 frames, 3 ticks each)
+  const m = box.userData.mesh, n = m.userData.anim, t = m.material.map; if (!n || !t) return;
+  const f = Math.floor(tick / 3) % n; t.offset.y = 1 - (f + 1) / n;
 }
 function conduitMesh(x, y, z) {
   const o = new THREE.Group(), cage = new THREE.Group(), eye = new THREE.Group();
   cage.add(conduitBox("entity/conduit/cage", 32, 16, 0, 0, -4, -4, -4, 8, 8, 8));
-  const e = conduitBox("entity/conduit/open_eye", 16, 16, 0, 0, -4, -4, 0, 8, 8, 0); e.scale.setScalar(0.5 * 4 / 3); eye.add(e);
-  o.add(cage, eye); o.userData = { kind: "conduit", x, y, z, cage, eye };
+  // the eye: closed, open only while it's hunting a hostile mob (not known here)
+  const e = conduitBox("entity/conduit/closed_eye", 16, 16, 0, 0, -4, -4, 0, 8, 8, 0); e.scale.setScalar(0.5 * 4 / 3); eye.add(e);
+  // the wind round it: a 16-pixel box and a 14-pixel one inside it turned over, laid one of three ways in turn (66
+  // ticks each; the second way with the upright picture)
+  const wind = new THREE.Group(), winds = [];
+  for (const tex of ["entity/conduit/wind", "entity/conduit/wind_vertical"]) {
+    const w = new THREE.Group(), a = conduitBox(tex, 64, 32, 0, 0, -8, -8, -8, 16, 16, 16, 22),
+      b = conduitBox(tex, 64, 32, 0, 0, -8, -8, -8, 16, 16, 16, 22);
+    const inner = new THREE.Group(); inner.scale.setScalar(0.875); inner.rotation.set(Math.PI, 0, Math.PI); inner.add(b);
+    w.add(a, inner); w.userData.boxes = [a, b]; wind.add(w); winds.push(w);
+  }
+  wind.position.set(x + 0.5, y + 0.5, z + 0.5);
+  o.add(cage, eye, wind); o.userData = { kind: "conduit", x, y, z, cage, eye, wind, winds };
   return o;
+}
+// A dragon's head (SkullBlockRenderer, the jar's DRAGON_SKULL): on the floor in the block's middle, on a wall a
+// quarter block out from it and a quarter up; turned as a head's rotation (0: facing south, 90: west)
+function dragonHeadMesh(x, y, z, deg, wall, powered) {
+  const raw = rawModel("DRAGON_SKULL", "enderdragon/dragon"); if (!raw) return null;
+  const o = new THREE.Group(), inner = new THREE.Group(); inner.scale.set(-1, -1, 1); inner.add(raw); o.add(inner);
+  const st = wall ? (AMB_STEP[wall] || [0, 0, -1]) : null;
+  if (st) o.position.set(x + 0.5 - st[0] * 0.25, y + 0.25, z + 0.5 - st[2] * 0.25); else o.position.set(x + 0.5, y, z + 0.5);
+  o.rotation.y = Math.PI - deg * Math.PI / 180;
+  o.userData = { kind: "dragonhead", raw, powered }; return o;
 }
 function blockEntitiesStep() {
   if (!MOBM) return;                                    // (the models not here yet)
@@ -2026,6 +2053,7 @@ function blockEntitiesStep() {
       if (a[0] === "beam") o = beamMesh(e.x, e.y, e.z, a.slice(1).map(v => { const [c, h] = v.split(":"); return [parseInt(c, 16), +h]; }));
       else if (a[1] === "endportal" || a[1] === "gateway") o = endPortalMesh(e.x, e.y, e.z, a[1] === "gateway");
       else if (a[1] === "conduit") o = conduitMesh(e.x, e.y, e.z);
+      else if (a[1] === "dragonhead") o = dragonHeadMesh(e.x, e.y, e.z, +a[2], a[3], a[4] === "1");
       else if (a[1] === "table" || a[1] === "lectern") {
         const book = rawModel("BOOK", "enchantment/enchanting_table_book"); if (!book) continue;
         o = new THREE.Group(); o.add(book); o.userData = { kind: a[1], book, x: e.x, y: e.y, z: e.z, open: 0, rot: 0, tRot: 0, at: null };
@@ -2064,6 +2092,12 @@ function blockEntitiesStep() {
       u.cage.position.set(u.x + 0.5, u.y + 0.3 + f * 0.2, u.z + 0.5);
       u.cage.quaternion.setFromAxisAngle(CONDUIT_AXIS, age * -0.0375);
       u.eye.position.set(u.x + 0.5, u.y + 0.3 + f * 0.2, u.z + 0.5); u.eye.quaternion.copy(camera.quaternion);
+      const i = Math.floor(age / 66) % 3;
+      u.winds[0].visible = i !== 1; u.winds[1].visible = i === 1;
+      u.wind.rotation.set(i === 1 ? Math.PI / 2 : 0, 0, i === 2 ? Math.PI / 2 : 0);
+      for (const w of u.winds) for (const b of w.userData.boxes) conduitFrame(b, age);
+    } else if (u.kind === "dragonhead") {               // DragonHeadModel: the jaw a little open; powered, it snaps
+      const P = u.raw.userData.parts; if (P.jaw) setRot(P.jaw, (Math.sin((u.powered ? age : 0) * Math.PI * 0.2) + 1) * 0.2, 0, 0);
     }
     else if (u.kind === "bell") {                       // BellRenderer: rung, it swings away from the hit for 50 ticks
       const P = u.bell.userData.parts, body = P.bell_body; if (!body) continue;
@@ -7763,6 +7797,18 @@ function ambGameTick() {
       continue;
     }
     if (s.c.kind === "be") continue;
+    if (s.c.kind === "trial") {                          // TrialSpawnerState.emitParticles, every tick
+      const st = s.c.a[1], omen = s.c.a[2] === "1", off = f => [s.x + 0.5 + (R() - 0.5) * f, s.y + 0.5 + (R() - 0.5) * f, s.z + 0.5 + (R() - 0.5) * f];
+      if (st === "waiting_for_players" || st === "waiting_for_reward_ejection" || st === "ejecting_reward") {
+        if (R() < 0.5) { const p = off(0.9); ambFlame(p[0], p[1], p[2], omen ? "soul_fire_flame" : "small_flame", !omen); }
+      } else if (st === "active") { const p = off(1); ambSmoke(p[0], p[1], p[2]); ambFlame(p[0], p[1], p[2], omen ? "soul_fire_flame" : "flame"); }
+      else if (st === "cooldown") {
+        if (R() < 1 / 3) { const p = off(0.9); ambSmoke(p[0], p[1], p[2]); }
+        if (Math.floor(T / 50) % 20 === 0) for (let j = Math.floor(R() * 4) + 20; j > 0; j--)
+          ambSmoke(s.x + 0.5 + (R() - 0.5), s.y + 1 + (R() - 0.5) * 0.1, s.z + 0.5 + (R() - 0.5));
+      }
+      continue;
+    }
     if (s.c.kind === "campfire" && R() < 0.11) {         // CampfireBlockEntity: every tick, wherever it is
       const sig = s.c.n[0] === 1;
       for (let i = Math.floor(R() * 2) + 2; i > 0; i--)

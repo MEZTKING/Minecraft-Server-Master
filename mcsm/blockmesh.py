@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 17                    # bump when the output changes (cached tiles are built again); 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 18                    # bump when the output changes (cached tiles are built again); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -376,7 +376,31 @@ def ambient_code(name: str, props: dict) -> str | None:
         return "be,gateway"
     if name == "spawner":                               # BaseSpawner.clientTick: smoke and a flame each tick near a player
         return "spawner"
+    if name == "trial_spawner":                         # TrialSpawnerState's particles (its state, ominous: soul flames)
+        return f"trial,{props.get('trial_spawner_state', 'inactive')},{1 if props.get('ominous') == 'true' else 0}"
+    if name in ("dragon_head", "dragon_wall_head"):     # SkullBlockRenderer with the dragon's head: the page draws it
+        if name == "dragon_wall_head":                  # (degrees it faces round from south, as a head's rotation)
+            deg = {"south": 0, "west": 90, "north": 180, "east": 270}.get(props.get("facing", "north"), 180)
+            return f"be,dragonhead,{deg},{props.get('facing', 'north')},{1 if props.get('powered') == 'true' else 0}"
+        deg = int(props.get("rotation", "0") or 0) * 22.5
+        return f"be,dragonhead,{deg:g},,{1 if props.get('powered') == 'true' else 0}"
     return None
+
+
+def turn_quads(quads: list, degrees: float) -> list:
+    """Quads turned round the block's middle as a blockstate's y rotation turns them (clockwise seen from above:
+    north to east at 90), by any angle (a head's 16 rotations); no longer culled by a side."""
+    a = math.radians(degrees)
+    ca, sa = math.cos(a), math.sin(a)
+    for q in quads:
+        if not q:
+            continue
+        q[1] = -1
+        for k in range(4):
+            px, pz = q[3 + 3 * k] - 0.5, q[5 + 3 * k] - 0.5
+            q[3 + 3 * k] = round(px * ca - pz * sa + 0.5, 5)
+            q[5 + 3 * k] = round(px * sa + pz * ca + 0.5, 5)
+    return quads
 
 
 # blocks a conduit's frame is made of (ConduitBlockEntity.VALID_BLOCKS)
@@ -734,10 +758,9 @@ class Look:
                      "up": [8, 0, 16, 8], "down": [16, 0, 24, 8]}
             if "_wall_" in name:                        # against the block behind it: facing north = back to the south
                 els = [box([4, 4, 8], [12, 12, 16], {**faces, "north": [8, 8, 16, 16], "south": [24, 8, 32, 16]})]
-            else:
+            else:                                       # on the floor: any of 16 turns (22.5 degrees each)
                 els = [box([4, 0, 4], [12, 8, 12], faces)]
-                rot = int(props.get("rotation", "0") or 0)
-                facing_y = int(round(rot * 22.5 / 90.0)) * 90 % 360
+                return [els, {"t": tex}, (64, h), 0, 0, int(props.get("rotation", "0") or 0) * 22.5]
             return [els, {"t": tex}, (64, h), 0, facing_y]
         if name == "decorated_pot":
             side = "entity/decorated_pot/decorated_pot_side"
@@ -865,8 +888,10 @@ class Look:
             if not quads:
                 special = self._special(name, props)
                 if special:
-                    els, texs, size, xr, yr = special
+                    els, texs, size, xr, yr = special[:5]
                     quads = self._element_quads(els, texs, xr, yr, tex_size=size)
+                    if len(special) > 5 and special[5] % 360:
+                        quads = turn_quads(quads, special[5])
             if not quads and name == "conduit":           # ConduitRenderer's shell (still: a conduit without its frame)
                 quads = self._conduit_shell()
             if not quads and not applies and not bs:      # no blockstate file (an unknown block): a plain cube
@@ -874,7 +899,7 @@ class Look:
                 if tex:
                     quads = self._element_quads([{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
                         k: {"texture": tex, "cullface": k} for k in FACE_NAMES}}], {})
-        if not quads and name not in ("end_portal", "end_gateway"):   # (those two: the page draws them)
+        if not quads and name not in ("end_portal", "end_gateway", "dragon_head", "dragon_wall_head"):   # (the page draws them)
             self.index[state] = None
             return None
         # a full cube: six whole faces, one on each side of the block (then culled by the neighbour on that side)

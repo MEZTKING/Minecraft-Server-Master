@@ -3977,6 +3977,20 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_heads_turns_dragon_heads_trial_spawners(self):
+        """Heads on the floor take all 16 turns (22.5 degrees), turned as a blockstate's y rotation turns (equal at 90);
+        dragon heads go to the page with the way they face; trial spawners with their state."""
+        from mcsm import blockmesh as bm
+        q = [[0, 2, 1, 0.5, 0, 0, 1, 0, 0, 1, 1, 0, 0.5, 1, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0]]   # a quad on the north edge
+        bm.turn_quads(q, 90)
+        self.assertEqual(q[0][1], -1)
+        self.assertEqual((q[0][3], q[0][5]), (1.0, 0.5))                                   # north -> east
+        bm.turn_quads(q, 45)
+        self.assertAlmostEqual(q[0][3], 0.85355, places=4)
+        self.assertEqual(bm.ambient_code("dragon_head", {"rotation": "3", "powered": "false"}), "be,dragonhead,67.5,,0")
+        self.assertEqual(bm.ambient_code("dragon_wall_head", {"facing": "east", "powered": "true"}), "be,dragonhead,270,east,1")
+        self.assertEqual(bm.ambient_code("trial_spawner", {"trial_spawner_state": "cooldown", "ominous": "true"}), "trial,cooldown,1")
+
     def test_end_portals_conduits_spawners(self):
         """End portals and gateways aren't left out (no model: the page draws them, "be,endportal" / "be,gateway"); a
         conduit has its shell, and its cage ("be,conduit") only in water with 16 frame blocks; spawners flame."""
@@ -4785,7 +4799,8 @@ class TestRealBlocks(unittest.TestCase):
             self.assertLess(max(v for q in chest_1["quads"] for v in q[3:15:3]), 1.0)
             skull = look.info("minecraft:skeleton_skull[rotation=0]")
             self.assertIsNotNone(skull)
-            self.assertIsNone(look.info("minecraft:dragon_head[rotation=0]"))               # not drawn yet
+            dragon = look.infos[look.info("minecraft:dragon_head[rotation=0]")]             # the page draws it
+            self.assertEqual((dragon["quads"], dragon["fx"]), ([], "be,dragonhead,0,,0"))
             stair = look.infos[look.info("minecraft:oak_stairs_uv[facing=east]")]
             top = next(q for q in stair["quads"] if all(abs(q[4 + 3 * k] - 1) < 1e-6 for k in range(4)))
             # uvlock: the top's texture corners follow the world x/z of its corners
