@@ -1329,6 +1329,23 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_stair_outline_boxes(self):
+        """Stairs' outline: the slab and the step on the facing side; corners a quarter, or a half and a quarter."""
+        from mcsm.world3d import stair_boxes
+        self.assertIsNone(stair_boxes("minecraft:stone"))
+        self.assertEqual(stair_boxes("minecraft:oak_stairs[facing=north,half=bottom,shape=straight]"),
+                         [[0, 0, 0, 1, 0.5, 1], [0, 0.5, 0, 1, 1, 0.5]])
+        self.assertEqual(stair_boxes("minecraft:oak_stairs[facing=east,half=top,shape=outer_left]"),
+                         [[0, 0.5, 0, 1, 1, 1], [0.5, 0, 0, 1, 0.5, 0.5]])
+        self.assertEqual(stair_boxes("minecraft:oak_stairs[facing=south,half=bottom,shape=inner_right]"),
+                         [[0, 0, 0, 1, 0.5, 1], [0, 0.5, 0.5, 1, 1, 1], [0, 0.5, 0, 0.5, 1, 0.5]])
+
+    def test_automatic_quality(self):
+        """Slow playing steps the drawing down by itself (not saved); a software-drawn first visit starts light."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('id="rAuto"', "function autoQuality(now, fps)", "SOFTWARE_GPU", "auto: true", "function outlineEdges(boxes)"):
+            self.assertIn(bit, page)
+
     def test_sound_on_time(self):
         """Sounds loaded ahead, footsteps and calls give way, nothing played late."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()

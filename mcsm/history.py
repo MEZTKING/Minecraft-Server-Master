@@ -627,7 +627,8 @@ class HistoryMap(TerrainServer):
             try:
                 layer, dim, x, y, z = path[len("/api/blockbox/"):].split("/")
                 bw = self.layer_world(int(layer))
-                return {"box": bw.block_box(int(x), int(y), int(z), "minecraft:" + dim) if bw else None}
+                boxes = bw.block_boxes(int(x), int(y), int(z), "minecraft:" + dim) if bw else None
+                return {"box": boxes[0] if boxes else None, "boxes": boxes}
             except (ValueError, OSError) as exc:
                 return {"box": None, "message": str(exc)}
         if path.startswith("/api/lightat/"):         # light where mobs and players stand: /api/lightat/<layer>/<dim>/<x,y,z_x,y,z...>

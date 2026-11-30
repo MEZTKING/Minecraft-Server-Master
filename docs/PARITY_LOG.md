@@ -15,6 +15,17 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-11-30 (6):** "anything else missing lets add it and optimise everything so anyone can run it".
+- Automatic quality (Rendering > Automatic, on): 3 s under ~25 fps (or 80% of the FPS cap), the page visible and past
+  its first 15 s, takes one step: resolution 75%, Ultra to Fancy, shadows off, Fancy to Fast, resolution 50%, block
+  distance nearer, glow off; at most one step each 8 s; not saved. First visit with a software renderer
+  (SwiftShader, llvmpipe, Microsoft Basic Render) starts light; with 4 GB or less of memory, block distance Near.
+- Stairs outlined in their shape (StairBlock: slab + step; outer corners a quarter, inner a half and a quarter), the
+  joined shape's outer edges only (`outlineEdges`), as the game draws it.
+- Still missing (unchanged): doors, trapdoors, levers and buttons opening (the block changes don't say), baby pets
+  sitting, pots wobbling, the shelf's exact placing; display entities, sounds and scoreboards from recordings that
+  don't hold them (this server's ServerReplay ones).
+
 **Owner's report, 2026-11-30 (5):** "it seems the sound can be delayed sometimes or overidden and isnt accurate".
 Each sound file was fetched and decoded the first time it was wanted, so it started late (or was dropped after 0.4 s);
 and past 48 sounds at once every new one was dropped, footsteps or not. Fixed:

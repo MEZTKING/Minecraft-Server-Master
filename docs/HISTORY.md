@@ -304,6 +304,9 @@ and a banner worn on the head (pillager captains) stands on it, all from the rec
 
 - **FPS cap:** the most frames a second (30 to 240, or the screen's own rate), and **Show FPS** for a counter.
 - **Resolution:** 50% to 200% of the screen's sharpness.
+- **Automatic** (on): when playing stays slow (under about 25 frames a second) it lowers resolution, graphics,
+  shadows and block distance a step at a time and says so; your saved settings stay as they were. On a computer
+  without a graphics card the first visit starts at 50% resolution and Near.
 - **Block distance:** how far real blocks load around you (Near, Normal, Far, Very far).
 - **Field of view**, and **Haze distance** (Fancy and Ultra).
 - **Colours:** *As in the game* (the game's own colours) or *Film-like* (richer contrast and colour in Fancy and

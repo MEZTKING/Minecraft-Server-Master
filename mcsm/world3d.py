@@ -50,6 +50,46 @@ def cache_dir() -> str:
     return os.path.join(base, "mcsm", "build-view")
 
 
+_SIDES = {"north": (0, -1), "south": (0, 1), "west": (-1, 0), "east": (1, 0)}
+_CW = {"north": "east", "east": "south", "south": "west", "west": "north"}
+_CCW = {v: k for k, v in _CW.items()}
+
+
+def stair_boxes(state: str) -> list | None:
+    """A stairs block's outline as boxes ``[x0, y0, z0, x1, y1, z1]`` from its state (facing, half, shape); None for
+    other blocks. The step is on the facing side; an outer corner keeps only the quarter where facing meets its
+    left (ccw) or right (cw) side; an inner corner adds the quarter on the back half at that side."""
+    name, _, props = (state or "").partition("[")
+    if not name.endswith("_stairs"):
+        return None
+    p = dict(kv.split("=", 1) for kv in props.rstrip("]").split(",") if "=" in kv)
+    facing, top, shape = p.get("facing", "north"), p.get("half") == "top", p.get("shape", "straight")
+    slab = [0, 0.5, 0, 1, 1, 1] if top else [0, 0, 0, 1, 0.5, 1]
+    y0, y1 = (0, 0.5) if top else (0.5, 1)
+
+    def part(*sides):                                    # the part of the upper layer on these sides
+        x0, x1, z0, z1 = 0, 1, 0, 1
+        for sd in sides:
+            dx, dz = _SIDES[sd]
+            if dx < 0: x1 = 0.5
+            if dx > 0: x0 = 0.5
+            if dz < 0: z1 = 0.5
+            if dz > 0: z0 = 0.5
+        return [x0, y0, z0, x1, y1, z1]
+    back = _CW[_CW[facing]]
+    if shape == "outer_left":
+        steps = [part(facing, _CCW[facing])]
+    elif shape == "outer_right":
+        steps = [part(facing, _CW[facing])]
+    elif shape == "inner_left":
+        steps = [part(facing), part(back, _CCW[facing])]
+    elif shape == "inner_right":
+        steps = [part(facing), part(back, _CW[facing])]
+    else:
+        steps = [part(facing)]
+    return [slab] + steps
+
+
 class BuildWorld:
     """*area* ``[x0, z0, x1, z1]`` (a build) is where tiles and blocks are taken by default; the editor gives
     points along its camera path instead (:meth:`tiles`/:meth:`blocks` with *points*)."""
@@ -290,6 +330,16 @@ class BuildWorld:
         zs = [q[5 + 3 * k] for q in qs for k in range(4)]
         return [round(max(0, min(xs)), 4), round(max(0, min(ys)), 4), round(max(0, min(zs)), 4),
                 round(min(1, max(xs)), 4), round(min(1.5, max(ys)), 4), round(min(1, max(zs)), 4)]
+
+    def block_boxes(self, x: int, y: int, z: int, dim: str = "minecraft:overworld") -> list | None:
+        """The boxes making up a block's outline shape: stairs as their slab and step (StairBlock's shapes: a straight
+        step, an outer corner's quarter, an inner corner's half and quarter); others their one model box."""
+        box = self.block_box(x, y, z, dim)
+        if box is None:
+            return None
+        c = self._chunk(dim, x >> 4, z >> 4)
+        st = c.state(x & 15, y, z & 15) if c else ""
+        return stair_boxes(st) or [box]
 
     def lights_at(self, points: list, dim: str = "minecraft:overworld") -> list:
         """``[[sky, block], ...]`` light at each ``(x, y, z)`` of the backup (None where it has no chunk): what a mob

@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Automatic quality for slower computers (Rendering > Automatic) and a light start without a graphics
+  card; stairs outlined in their shape.
+
 - **2026-11-30:** Sounds loaded ahead (on time) and prioritised (important ones not drowned out by footsteps).
 
 - **2026-11-30:** The panels fade away when untouched while playing; creepers hiss.
