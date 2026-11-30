@@ -4,6 +4,17 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Owner's check, 2026-11-30:** "Sound is working" (confirmed; off the test list). Reported: "pixels in the distance
+are difficult to look at as its not smooth"; "sometimes i have to press play twice"; "a lot of flashing chunks in the
+background". Fixed:
+- Distance: the block atlas's far-off texels blended (trilinear: LinearMipmapLinear; close up still crisp), anisotropy
+  16; each face's clamp in its atlas cell steps in by the texel size drawn (fwidth), so neighbours don't bleed.
+- Play: time moved on by each frame's length x the speed; the first frame after Play (recordings and blocks loading)
+  could last seconds, jumping past a highlight's end so it stopped at once. At most 0.1 s a frame now.
+- The loading grid (pieces waiting for their blocks): only within 200 blocks of where you look (far ones, round other
+  players, keep the plain map), and its moving scan removed (it flickered far off). Checked over 25 s of play: no
+  pieces dropped and rebuilt.
+
 **Round 61 (2026-11-30, owner: "Loose ends").**
 - The block outline in the block's shape: its model's box (`BackupWorld.block_box`, `/api/blockbox/...`; a slab
   half, a carpet thin, a door thin, a torch small); the game's outline is the block's outline shape (stairs: two boxes

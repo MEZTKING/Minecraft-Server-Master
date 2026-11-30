@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Owner confirmed sound. Smooth distant textures, Play works on the first press, no flashing loading
+  grid in the distance.
+
 - **2026-11-30:** The outline in each block's shape, the attack indicator, eating / drinking / burping, bow and throw
   sounds, arrows landing.
 

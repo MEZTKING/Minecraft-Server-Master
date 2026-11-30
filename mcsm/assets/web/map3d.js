@@ -142,8 +142,10 @@ function newAtlas(N, C) {
   // close up: crisp pixels; far away and at shallow angles: mipmaps (like the game's Mipmap Levels) and anisotropic
   // filtering, so distant grass and leaves don't shimmer into stripes. Each face reads only its own cell (see
   // lightShader), so the smaller levels only blend inside the texture.
-  tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestMipmapLinearFilter; tex.generateMipmaps = true;
-  tex.anisotropy = 8;
+  // (owner: "pixels in the distance are difficult to look at as its not smooth": far off, texels blended (trilinear),
+  // up close still crisp; the face's clamp steps in by the texel size drawn so neighbours in the atlas don't bleed)
+  tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true;
+  tex.anisotropy = 16;
   tex.colorSpace = THREE.SRGBColorSpace;
   return { tex, N, C, anims: [], g, draw };
 }
@@ -298,7 +300,8 @@ float rvLevel() { return uRev.y + (uClock - uRev.x) * uRev.z + (rvHash(floor(vBW
     // each face reads only its own texture in the atlas: at a face's edge (antialiasing samples a little outside the
     // triangle) the lookup would otherwise catch the next texture or an empty cell, a thin light line between blocks
     .replace("#include <map_fragment>", `#ifdef USE_MAP
-  vec2 cuv = vC.z > vC.x ? clamp(vMapUv, vC.xy, vC.zw) : vMapUv;
+  vec2 ins = min(0.5 * fwidth(vMapUv), (vC.zw - vC.xy) * 0.45);
+  vec2 cuv = vC.z > vC.x ? clamp(vMapUv, vC.xy + ins, vC.zw - ins) : vMapUv;
   diffuseColor *= texture2D(map, cuv);
 #endif`)
     .replace("#include <color_fragment>", `#include <color_fragment>

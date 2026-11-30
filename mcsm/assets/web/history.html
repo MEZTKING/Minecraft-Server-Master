@@ -1008,13 +1008,13 @@ terrainMat.onBeforeCompile = sh => {
       vec2 e = min(vWPos.xz - r.xy, r.zw - vWPos.xz);
       if (e.x > 0.0 && e.y > 0.0) { mx = smoothstep(0.0, 6.0, min(e.x, e.y)); c = (r.xy + r.zw) * 0.5; } }
     if (mx > 0.0) {
-      // a block grid with brighter lines every 8 and dots where they cross, and a scan rippling out from the
-      // piece's middle: the land as points and lines, waiting for its blocks
+      // a block grid with brighter lines every 8 and dots where they cross: the land as points and lines, waiting
+      // for its blocks (still: a moving scan flickered in the distance)
       vec2 p = vWPos.xz, w = max(fwidth(p), vec2(1e-3));
       vec2 g1 = abs(fract(p - 0.5) - 0.5) / w, g8 = abs(fract(p / 8.0 - 0.5) - 0.5) * 8.0 / w;
       float l1 = 1.0 - clamp(min(g1.x, g1.y), 0.0, 1.0), l8 = 1.0 - clamp(min(g8.x, g8.y) - 0.5, 0.0, 1.0);
       float dot8 = 1.0 - clamp(length(g8) / 2.5 - 0.5, 0.0, 1.0);
-      float d = length(p - c), scan = exp(-pow((d - mod(uClock * 45.0, 110.0)) / 5.0, 2.0));
+      float scan = 0.0;                                                  // (no moving scan: it flickered far off)
       float hl = fract(vWPos.y / 4.0);                                    // height bands follow the land's shape
       vec3 base = outgoingLight * 0.18 + vec3(0.0, 0.03, 0.05);
       vec3 glow = vec3(0.2, 0.9, 1.0) * (l1 * 0.18 + l8 * 0.55 + dot8 * 1.2 + scan * (0.35 + l8)) + vec3(0.1, 0.5, 0.6) * smoothstep(0.92, 1.0, hl) * 0.3;
@@ -1228,9 +1228,13 @@ function realClip() {                               // cut the smooth map away u
   CLIP.n = n; if (CLIP.uniforms) CLIP.uniforms.uClipN.value = n;
   let k = 0;
   const dim = $("#dim").value, key = `${dim}|${shownLayer[dim] ?? 0}`;
+  // (only pieces near where you look: far ones, round other players, keep the plain map until their blocks come;
+  // owner: "a lot of flashing chunks in the background")
+  let fo = controls.target; try { if (FREE.on || SPEC.name) fo = camera.position; } catch (e) { /* (not set up yet) */ }
   for (const [x, z] of realWanted()) {
     if (k >= 32) break;
     if (REAL.tiles.has(`${x},${z}`) || REAL.failed.has(`${key}|${x},${z}`)) continue;
+    if (Math.hypot((x + 0.5) * REAL_TILE - fo.x, (z + 0.5) * REAL_TILE - fo.z) > 200) continue;
     CLIP.load[k++].set(x * REAL_TILE, z * REAL_TILE, (x + 1) * REAL_TILE, (z + 1) * REAL_TILE);
   }
   if (RELIVE.on) k = 0;                                // no loading grid in a memory
@@ -9202,7 +9206,9 @@ function frame(now) {
       if (T > view[1] || T < view[0]) setView();
       update(now, false);
     } else if (playing) {
-      T += dt * +$("#speed").value;
+      // (a slow frame, as when a moment's recordings and blocks are being loaded, doesn't jump time on: at most a
+      // tenth of a second a frame; it once jumped past a highlight's end, so Play had to be pressed twice)
+      T += Math.min(dt, 100) * +$("#speed").value;
       if (playUntil != null && T >= playUntil) { T = playUntil; playUntil = null; setPlaying(false); }
       if ($("#skip").checked && playUntil == null && !anyoneOnline(T)) { const t = nextStart(T); if (t != null) T = t; }
       if (T >= H.range[1]) { T = H.range[1]; setPlaying(false); }

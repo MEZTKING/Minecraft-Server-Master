@@ -1317,6 +1317,17 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_distance_play_loading_grid(self):
+        """Distant texels blended (trilinear, anisotropy 16) without bleeding; a slow frame moves time at most 0.1 s; the
+        loading grid only near where you look and still."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        lib = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "map3d.js"), encoding="utf-8").read()
+        self.assertIn("THREE.LinearMipmapLinearFilter", lib)
+        self.assertIn("min(0.5 * fwidth(vMapUv)", lib)
+        self.assertIn("T += Math.min(dt, 100) * +$(\"#speed\").value;", page)
+        self.assertIn("> 200) continue;", page)
+        self.assertIn("float scan = 0.0;", page)
+
     def test_loose_ends(self):
         """The outline's block box endpoint, the attack indicator, eating and throwing sounds."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
