@@ -1317,6 +1317,24 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_mount_health_and_gateways(self):
+        """update_attributes: max_health and scale with their modifiers (a mount's hearts on the HUD); the page's
+        vehicle hearts, jump bar, gateway beams and nausea fading."""
+        import struct
+        from mcsm import paths
+        def s_(t):
+            return _vi(len(t)) + t.encode()
+        attrs = ["armor", "max_health", "scale"]
+        body = (_vi(42) + _vi(2) + _vi(1) + struct.pack(">d", 20.0) + _vi(1) + s_("x:y") + struct.pack(">d", 6.0) + bytes([0])
+                + _vi(2) + struct.pack(">d", 1.0) + _vi(1) + s_("x:z") + struct.pack(">d", 0.5) + bytes([2]))
+        self.assertEqual(paths.attributes_of(body, attrs), (42, {"max_health": 26.0, "scale": 1.5}))
+        self.assertEqual(paths.scale_of(body, attrs), (42, 1.5))
+        self.assertIn("horse", paths.MOUNTS)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('hudSprite("heart/vehicle_container")', 'hudSprite("jump_bar_background")', "function gatewayBeamsStep()",
+                    "ne[2] * 50 - (T - t0) <= 3000"):
+            self.assertIn(bit, page)
+
     def test_world_border_from_recording(self):
         """The world border's packets (ids from the game's own reports, every bundled version): set up, then its size
         moving over time; kept with the dimension; a blue wither skull's flag."""

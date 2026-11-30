@@ -264,6 +264,9 @@ ANGER_INDEX = {"wolf": 21, "bee": 18}
 
 
 PARROT_VARIANTS = ["red_blue", "blue", "green", "yellow_blue", "gray"]
+# mobs ridden whose health the game shows in place of food (Gui.renderVehicleHealth: living vehicles)
+MOUNTS = {"horse", "donkey", "mule", "skeleton_horse", "zombie_horse", "camel", "camel_husk", "llama", "trader_llama",
+          "pig", "strider", "happy_ghast", "nautilus", "zombie_nautilus"}
 
 
 def mob_anim(kind: str, d: dict, new_ids: bool, block_names, tbl=None) -> list | None:
@@ -484,6 +487,16 @@ def game_modes(body: bytes) -> list[tuple[bytes, str | None, int]]:
 def scale_of(body: bytes, attrs: list) -> tuple[int, float] | None:
     """``(entity id, scale)`` from an update_attributes body when it carries the scale attribute: its base value
     with its modifiers applied as the game does (add; add base x; multiply total)."""
+    got = attributes_of(body, attrs, ("scale",))
+    if got and "scale" in got[1]:
+        return got[0], round(max(0.0625, min(16.0, got[1]["scale"])), 4)
+    return None
+
+
+def attributes_of(body: bytes, attrs: list, names=("scale", "max_health")) -> tuple[int, dict] | None:
+    """``(entity id, {name: value})`` for the attributes *names* an update_attributes body carries (modifiers
+    applied as the game does: add; add base x; multiply total)."""
+    out: dict = {}
     try:
         eid, k = _varint(body, 0)
         n, k = _varint(body, k)
@@ -498,16 +511,16 @@ def scale_of(body: bytes, attrs: list) -> tuple[int, float] | None:
                 amt = struct.unpack_from(">d", body, k)[0]
                 mods.append((amt, body[k + 8]))
                 k += 9
-            if 0 <= aid < len(attrs) and attrs[aid] == "scale":
+            if 0 <= aid < len(attrs) and attrs[aid] in names:
                 v = base + sum(a for a, op in mods if op == 0)
                 v += base * sum(a for a, op in mods if op == 1)
                 for a, op in mods:
                     if op == 2:
                         v *= 1 + a
-                return eid, round(max(0.0625, min(16.0, v)), 4)
+                out[attrs[aid]] = v
     except (IndexError, ValueError, struct.error):
-        return None
-    return None
+        return (eid, out) if out else None
+    return (eid, out) if out else None
 
 
 def mob_details(kind: str, d: dict, new_ids: bool) -> list[list]:
@@ -1191,6 +1204,8 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                     md = entity_data_all(b, k, i + size, mk in VARIANT_REG or mk == "copper_golem")
                                     for ev in mob_details(mk, md, new_ids):
                                         extras["events"].append([tick, who] + ev)
+                                    if mk in MOUNTS and md.get(9, (None,))[0] == SER_FLOAT:   # a mount's health (HUD)
+                                        extras["events"].append([tick, who, "mh", round(md[9][1], 1)])
                                     anim = mob_anim(mk, md, new_ids, block_names if block_names is not None else None, tbl)
                                     if anim and block_names is None and anim[0] == "eb":
                                         from . import protocol as proto_mod5
@@ -1267,9 +1282,13 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 extras["events"].append([tick, others[eid], "fwb", [round(c0.get("x", 0), 2), round(c0.get("y", 0), 2),
                                                                                      round(c0.get("z", 0), 2)]])
                         elif pid == attr_id and size >= 4:   # attributes: the scale one (a bigger or smaller player or mob)
-                            sc = scale_of(bytes(b[k:i + size]), tbl["attributes"])
-                            if sc and (sc[0] == me or sc[0] in others):
-                                extras["events"].append([tick, None if sc[0] == me else others[sc[0]], "sc", sc[1]])
+                            got = attributes_of(bytes(b[k:i + size]), tbl["attributes"])   # and a mount's most health
+                            if got and (got[0] == me or got[0] in others):
+                                who_a = None if got[0] == me else others[got[0]]
+                                if "scale" in got[1]:
+                                    extras["events"].append([tick, who_a, "sc", round(max(0.0625, min(16.0, got[1]["scale"])), 4)])
+                                if "max_health" in got[1] and who_a and who_a.split("#")[1:2] and who_a.split("#")[1] in MOUNTS:
+                                    extras["events"].append([tick, who_a, "mmh", round(got[1]["max_health"], 1)])
                         elif pid == part_id and size >= 48:  # particles the server sent (hits, potions, commands...)
                             if block_names is None:
                                 from . import protocol as proto_mod4
@@ -1385,6 +1404,9 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 if b[k + 8] in (0, 1, 2):
                                     extras["events"].append([tick, None, "pi", list(block_pos(pos)) + [b[k + 8], b[k + 9] % 6,
                                                                                                     bname == "sticky_piston"]])
+                            elif bname == "end_gateway":                 # something went through (action 1): its beam
+                                if b[k + 8] == 1:
+                                    extras["events"].append([tick, None, "gw", list(block_pos(pos))])
                             elif bname == "bell":                        # rung (action 1): the side it was hit from
                                 if b[k + 8] == 1:
                                     extras["events"].append([tick, None, "bl", list(block_pos(pos)) + [b[k + 9] % 6]])
@@ -1459,6 +1481,8 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             before_r = riders.get(veh, set())
                             for who in now - before_r:            # sits down: in a boat, on a horse, on a seat
                                 extras["events"].append([tick, who, "r", kinds_of.get(veh, "") or "seat"])
+                                if veh in others and others[veh].startswith("#"):   # which mob (its health on the HUD)
+                                    extras["events"].append([tick, who, "rv", others[veh]])
                             for who in before_r - now:            # gets off
                                 extras["events"].append([tick, who, "r", ""])
                             riders[veh] = now
@@ -1714,7 +1738,7 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
     return files, warns
 
 
-EXACT_SUFFIX = ".exact45.json.gz"    # 45: the world border ("border" in the world rows: [x, z, from, to, ticks, dimension]), blue wither skulls ("wsd"); 44: lingering clouds ("aec" [x, y, z], "aecr" radius, "aecw" waiting, "aecp" [particle, ARGB], "aecx" gone), end crystals' beams ("cbt" [x, y, z] or None); 43: evoker fangs ("fang" [x, y, z], in the order made); 42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs"); 41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1); 40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst"); 39: guardians' beams ("gt": whom, "" none); 38: critical hits ("cr" 4, magic 5, on whom they landed); 37: bells rung ("bl" [x, y, z, direction]; were taken for chests); 36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed; 35: shulkers ("sha" face, "spk" peek, "sco" dye); 34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34); 33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...]); 32: players' air ("air", of 300) and frozen ticks ("fz"); 31: sheep eating grass (entity event 10 in "ee"); 30: bees' flags ("bnf"), bees' anger, jukebox songs ("js"); 29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left); (28 also: entity events with particles, "ee"); 28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm"); 27: potion swirls ("ef" [[particle, ARGB], ...], faint); 26: maps in recorded item frames (their number); 25: particles the server sent ("pt"); 24: game modes ("gm"), sizes ("sc"); 23: enchantment glint and armour trims in items' looks; 22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems; 21: boats' paddles ("pl", "pr"); 20: copper golems' weathering ("weather"); 19: pistons ("pi"); 18: level events with particles ("le"); 17: mining cracks ("mc"), blocks broken ("bb"); 16: paintings and item frames ("hg", "hv", "hi", "hgx"); 15: leads ("lead"), signs written ("sg"); 14: tamed cats and wolves, collar colours; 13: mob variants (cat, wolf, cow...), villagers' type, job, level; 12: mobs' looks (baby, wool, horse variant, slime size, name); 11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths; 10: things thrown or shot, every tick; 9: shields' and banners' patterns in "eq"; 8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp"); 7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs"); 6: dropped items ("it", "gone"); 5: held items and armour; 4: riding
+EXACT_SUFFIX = ".exact46.json.gz"    # 46: mounts' health ("mh", "mmh" most) and who's ridden ("rv": its label), end gateways used ("gw" [x, y, z]); 45: the world border ("border" in the world rows: [x, z, from, to, ticks, dimension]), blue wither skulls ("wsd"); 44: lingering clouds ("aec" [x, y, z], "aecr" radius, "aecw" waiting, "aecp" [particle, ARGB], "aecx" gone), end crystals' beams ("cbt" [x, y, z] or None); 43: evoker fangs ("fang" [x, y, z], in the order made); 42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs"); 41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1); 40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst"); 39: guardians' beams ("gt": whom, "" none); 38: critical hits ("cr" 4, magic 5, on whom they landed); 37: bells rung ("bl" [x, y, z, direction]; were taken for chests); 36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed; 35: shulkers ("sha" face, "spk" peek, "sco" dye); 34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34); 33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...]); 32: players' air ("air", of 300) and frozen ticks ("fz"); 31: sheep eating grass (entity event 10 in "ee"); 30: bees' flags ("bnf"), bees' anger, jukebox songs ("js"); 29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left); (28 also: entity events with particles, "ee"); 28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm"); 27: potion swirls ("ef" [[particle, ARGB], ...], faint); 26: maps in recorded item frames (their number); 25: particles the server sent ("pt"); 24: game modes ("gm"), sizes ("sc"); 23: enchantment glint and armour trims in items' looks; 22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems; 21: boats' paddles ("pl", "pr"); 20: copper golems' weathering ("weather"); 19: pistons ("pi"); 18: level events with particles ("le"); 17: mining cracks ("mc"), blocks broken ("bb"); 16: paintings and item frames ("hg", "hv", "hi", "hgx"); 15: leads ("lead"), signs written ("sg"); 14: tamed cats and wolves, collar colours; 13: mob variants (cat, wolf, cow...), villagers' type, job, level; 12: mobs' looks (baby, wool, horse variant, slime size, name); 11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths; 10: things thrown or shot, every tick; 9: shields' and banners' patterns in "eq"; 8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp"); 7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs"); 6: dropped items ("it", "gone"); 5: held items and armour; 4: riding
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

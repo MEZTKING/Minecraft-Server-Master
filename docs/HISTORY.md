@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Riding:** reliving someone on a horse (or pig, strider, camel...), the HUD shows its hearts where food was, and the
+jump bar on horses and camels. **End gateways** flash their purple beam when someone goes through.
+
 **The world border** follows recordings: moved or resized over time, its walls turn green (growing) or red
 (shrinking). Reliving through a **nether portal** or with **nausea**, the view wobbles as in the game.
 

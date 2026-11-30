@@ -1469,7 +1469,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), crystalBeamsStep: () => crystalBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -2070,6 +2070,33 @@ function crystalBeamsStep() {
     if (b.material.map) { b.material.map.repeat.set(1, len / 32); b.material.map.offset.set(0, -(T / 50) * 0.01); }
   }
   for (const [label, b] of CBEAM) if (!seen.has(label)) { scene.remove(b); CBEAM.delete(label); }
+}
+// End gateways used ("gw": an entity went through, TheEndGatewayBlockEntity's cooldown of 40 ticks): BeaconRenderer's
+// beam through it, purple, 0.15 across (glow 0.175), growing and shrinking as sin(progress x pi) x 50 each way
+const GWB = new Map();
+function gatewayBeamsStep() {
+  const want = new Set();
+  if (EXACT.on) for (const ev of Object.values(EXACT.ev)) for (const [t, v] of ev.gw || []) {
+    const ticks = (T - t) / 50; if (ticks < 0 || ticks >= 40) continue;
+    const key = `${t}|${v.join(",")}`; want.add(key);
+    let g = GWB.get(key);
+    if (!g) {
+      g = new THREE.Group();
+      for (const [r, a] of [[0.15, 1], [0.175, 0.125]]) {
+        const m = new THREE.MeshBasicMaterial({ color: 0x8932B8, transparent: a < 1, opacity: a, depthWrite: a >= 1, side: THREE.DoubleSide,
+          blending: a < 1 ? THREE.AdditiveBlending : THREE.NormalBlending });
+        texOnce("entity/end_portal/end_gateway_beam").then(tx => tx || texOnce("entity/end_gateway_beam")).then(tx => {
+          if (tx) { const c = tx.clone(); c.wrapS = c.wrapT = THREE.RepeatWrapping; c.needsUpdate = true; m.map = c; m.needsUpdate = true; } });
+        const c = new THREE.Mesh(new THREE.CylinderGeometry(r * Math.SQRT2, r * Math.SQRT2, 1, 4, 1, true), m);
+        c.rotation.y = Math.PI / 4; g.add(c);
+      }
+      g.position.set(v[0] + 0.5, v[1], v[2] + 0.5); scene.add(g); GWB.set(key, g);
+    }
+    const i = Math.floor(Math.sin(Math.min(1, ticks / 40) * Math.PI) * 50);
+    g.visible = i > 0; g.scale.set(1, Math.max(0.001, 2 * i), 1);
+    for (const c of g.children) if (c.material.map) { c.material.map.repeat.set(1, 2 * i); c.material.map.offset.y = -((T / 50 * 0.1) % 1); }
+  }
+  for (const [k, g] of GWB) if (!want.has(k)) { scene.remove(g); GWB.delete(k); }
 }
 function blockEntitiesStep() {
   if (!MOBM) return;                                    // (the models not here yet)
@@ -5752,10 +5779,16 @@ function fpCamera(R, on, scoping) {
       g.imageSmoothingEnabled = false; g.clearRect(0, 0, 16, 16); g.drawImage(im, 0, fr * im.width, im.width, im.width, 0, 0, 16, 16);
     }
   }
-  // nausea drives the same spin (LocalPlayer: +1/150 a tick under it; not done: easing off in its last 3 s); GameRenderer then
+  // nausea drives the same spin (LocalPlayer: +1/150 a tick under it, falling in its last 3 s); GameRenderer then
   // warps the view: squeezed across a slanted axis turning 20 degrees a tick (7 with nausea), as far as
   // (5 / (s^2 + 5) - s x 0.04)^2
-  const effs = stateAt(R.name, "eff", T, null), nau = Array.isArray(effs) && effs.some(e => e && e[0] === "nausea");
+  const effs = stateAt(R.name, "eff", T, null), ne = Array.isArray(effs) && effs.find(e => e && e[0] === "nausea");
+  let nau = !!ne;
+  if (ne && ne[2] >= 0) {                                 // (endsWithin(60): fading out in its last 3 seconds)
+    const L = (EXACT.ev[R.name] || {}).eff || []; let t0 = null;
+    for (const [t, v] of L) { if (t > T) break; if (Array.isArray(v) && v.some(e => e && e[0] === "nausea" && e[4] === ne[4])) { if (t0 === null) t0 = t; } else t0 = null; }
+    if (t0 !== null && ne[2] * 50 - (T - t0) <= 3000) nau = false;
+  }
   FPFX.spin = Math.max(0, Math.min(1, (FPFX.spin || 0) + (inPortal ? 0.0125 : nau ? 1 / 150 : -0.05) * pt));
   const s = Math.max(FPFX.spin, FPFX.portal);
   if (s > 0) {
@@ -6468,6 +6501,10 @@ function effectInfo() {
   return Object.keys(EFFECTS).length ? EFFECTS
     : Object.fromEntries(Object.entries(EFFECT_COLOURS).map(([n, c]) => [n, { color: c, category: HARMFUL.has(n) ? "harmful" : "beneficial" }]));
 }
+// mounts whose health shows in place of food, and their usual most health where it wasn't recorded
+const MOUNT_HP = { horse: 22, donkey: 22, mule: 22, skeleton_horse: 15, zombie_horse: 25, camel: 32, camel_husk: 32, llama: 22,
+  trader_llama: 22, pig: 10, strider: 20, happy_ghast: 20, nautilus: 15, zombie_nautilus: 15 };
+const JUMP_MOUNTS = new Set(["horse", "donkey", "mule", "skeleton_horse", "zombie_horse", "camel", "camel_husk"]);
 function hudEffects(who) {
   const rec = stateAt(who, "eff", T, null);
   if (rec) return rec.map(e => ({ name: e[0], amb: !!(e[3] & 1), icon: !!(e[3] & 4) }));   // (the server removes ended ones)
@@ -6569,13 +6606,19 @@ function hudStep(now) {
         Object.assign(n.style, { left: `${6 + i * 40}px`, top: `${Y + 26}px`, width: "34px", textAlign: "right" }); els.push(n); }
     });
     const XY = Y - 14;                                    // the experience bar (182 x 5)
-    img(hudSprite("experience_bar_background"), 0, XY, 364, 10);
-    if (xp && xp[0] > 0) { const pr = img(hudSprite("experience_bar_progress"), 0, XY, Math.round(xp[0] * 182) * 2, 10);   // (when recorded)
+    // riding a horse, donkey, mule or camel: the jump bar in its place (Gui's contextual bar; empty: the charge is
+    // the rider's own key, not recorded)
+    const veh = stateAt(who, "r", T, ""), mount = veh ? stateAt(who, "rv", T, "") : "";
+    if (JUMP_MOUNTS.has(veh)) img(hudSprite("jump_bar_background"), 0, XY, 364, 10);
+    else img(hudSprite("experience_bar_background"), 0, XY, 364, 10);
+    if (xp && xp[0] > 0 && !JUMP_MOUNTS.has(veh)) { const pr = img(hudSprite("experience_bar_progress"), 0, XY, Math.round(xp[0] * 182) * 2, 10);   // (when recorded)
       pr.style.objectFit = "cover"; pr.style.objectPosition = "left"; }
     const lvl = xp ? xp[1] : b && b.available ? b.xp_level : 0;
     if (lvl) { const l = document.createElement("div"); l.className = "lvl"; l.style.top = `${XY - 14}px`;
       l.textContent = lvl; els.push(l); }
     const RY = XY - 22;                                   // hearts on the left, food on the right (9 x 9, 8 apart)
+    const mk = mount ? mount.split("#")[1] : "", mh = mount ? stateAt(mount, "mh", T, null) : null;
+    const mountHp = mount && MOUNT_HP[mk] ? [mh ?? stateAt(mount, "mmh", T, MOUNT_HP[mk]), stateAt(mount, "mmh", T, MOUNT_HP[mk])] : null;
     if (hp) {
       // Gui.renderHearts: a hit blinks the containers and the hearts just lost (white) for a second; at 4 health or
       // less they shake; with regeneration a heart hops up in turn; poisoned, withered or frozen hearts look so
@@ -6590,7 +6633,21 @@ function hudStep(now) {
         if (on && lost >= 2 * i + 1 && h < 2 * i + 2)          // the part just lost: white, blinking
           img(hudSprite(`heart/${hcP}${lost >= 2 * i + 2 ? "full" : "half"}_blinking`), i * 16, y, 18, 18);
         if (h >= 2 * i + 1) img(hudSprite(`heart/${heartKind}${hcP}${h >= 2 * i + 2 ? "full" : "half"}`), i * 16, y, 18, 18);
-        img(hudSprite(f >= 2 * i + 2 ? "food_full" : f === 2 * i + 1 ? "food_half" : "food_empty"), 346 - i * 16, RY, 18, 18);
+        if (!mountHp) img(hudSprite(f >= 2 * i + 2 ? "food_full" : f === 2 * i + 1 ? "food_half" : "food_empty"), 346 - i * 16, RY, 18, 18);
+      }
+      // Gui.renderVehicleHealth: the mount's hearts in place of food, rows of 10 going up (at most 30)
+      if (mountHp) {
+        let left = Math.min(30, Math.floor((mountHp[1] + 0.5) / 2)), y = RY; const h = Math.ceil(mountHp[0]);
+        for (let l = 0; left > 0; l += 20) {
+          const n = Math.min(left, 10); left -= n;
+          for (let j = 0; j < n; j++) {
+            const x = 346 - j * 16;
+            img(hudSprite("heart/vehicle_container"), x, y, 18, 18);
+            if (j * 2 + 1 + l < h) img(hudSprite("heart/vehicle_full"), x, y, 18, 18);
+            else if (j * 2 + 1 + l === h) img(hudSprite("heart/vehicle_half"), x, y, 18, 18);
+          }
+          y -= 20;
+        }
       }
       // absorption: golden hearts after the 10, rows of 10 going up, each row nearer as they stack (Gui.renderHearts)
       if (absorb > 0) for (let j = 0; j < Math.ceil(absorb / 2); j++) {
@@ -8496,6 +8553,7 @@ function frame(now) {
   prof("fangsStep", () => fangsStep());                 // evoker fangs
   prof("coordsStep", () => coordsStep(now));            // where you are (panel, F3)
   prof("crystalBeamsStep", () => crystalBeamsStep());   // end crystals' beams
+  prof("gatewayBeamsStep", () => gatewayBeamsStep());   // end gateways' beams
   prof("borderStep", () => borderStep());               // the world border, when near it
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());
