@@ -233,6 +233,15 @@ def world_settings(root: str | None, world: str | None) -> dict:
     except (OSError, ValueError, KeyError, TypeError, struct.error):
         pass
     out["borders"] = borders
+    if root:                                            # the server's render distance (chunks): what players saw
+        try:
+            with open(os.path.join(root, "server.properties"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    k, _, v = line.strip().partition("=")
+                    if k == "view-distance" and v.strip().isdigit():
+                        out["view_distance"] = max(2, min(32, int(v.strip())))
+        except OSError:
+            pass
     if not found and root:
         try:
             with open(os.path.join(root, "server.properties"), encoding="utf-8", errors="replace") as fh:
@@ -614,6 +623,14 @@ class HistoryMap(TerrainServer):
             u = skins.clean_uuid(path[len("/api/skin/"):])
             s = skins.skin(u) if u else None
             return {"found": True, "url": f"/skin/{u}.png", "slim": s["slim"]} if s else {"found": False}
+        if path.startswith("/api/lightat/"):         # light where mobs and players stand: /api/lightat/<layer>/<dim>/<x,y,z_x,y,z...>
+            try:
+                layer, dim, pts = path[len("/api/lightat/"):].split("/")
+                points = [tuple(int(v) for v in p.split(",")) for p in pts.split("_") if p]
+                bw = self.layer_world(int(layer))
+                return {"light": bw.lights_at(points, "minecraft:" + dim) if bw else []}
+            except (ValueError, OSError) as exc:
+                return {"light": [], "message": str(exc)}
         if path.startswith("/api/blockat/"):         # dev mode: one block of a backup, /api/blockat/<layer>/<dim>/<x>/<y>/<z>
             try:
                 layer, dim, x, y, z = path[len("/api/blockat/"):].split("/")

@@ -240,6 +240,51 @@ class BuildWorld:
         os.replace(base + ".json.part", base + ".json")
         return {**info, "url": url_prefix + key + ".bin"}
 
+    def _chunk(self, dim: str, cx: int, cz: int):
+        """One chunk of the backup, read straight from its region file (the last 96 kept), or None."""
+        cache = self.__dict__.setdefault("_light_chunks", {})
+        key = (dim, cx, cz)
+        if key in cache:
+            cache[key] = cache.pop(key)                 # (most recent last)
+            return cache[key]
+        regions = self.__dict__.setdefault("_light_regions", {})
+        if dim not in regions:
+            regions[dim] = {os.path.basename(p): p for p in terrain.region_files(self.root, self.world, dim)}
+        path = regions[dim].get(f"r.{cx >> 5}.{cz >> 5}.mca")
+        c = None
+        if path:
+            try:
+                with open(path, "rb") as fh:
+                    head = fh.read(4096)
+                    i = ((cz & 31) * 32 + (cx & 31)) * 4
+                    off = int.from_bytes(head[i:i + 3], "big") if len(head) >= i + 4 else 0
+                    if off:
+                        fh.seek(off * 4096)
+                        n = int.from_bytes(fh.read(4), "big")
+                        comp, raw = fh.read(1)[0], fh.read(max(0, n - 1))
+                        import gzip
+                        import zlib
+                        raw = zlib.decompress(raw) if comp == 2 else gzip.decompress(raw) if comp == 1 else raw if comp == 3 else None
+                        c = bm.Chunk(raw) if raw else None
+            except (OSError, ValueError, IndexError, EOFError):
+                c = None
+        cache[key] = c
+        while len(cache) > 96:
+            cache.pop(next(iter(cache)))
+        return c
+
+    def lights_at(self, points: list, dim: str = "minecraft:overworld") -> list:
+        """``[[sky, block], ...]`` light at each ``(x, y, z)`` of the backup (None where it has no chunk): what a mob
+        or player standing there is lit by (EntityRenderer.getPackedLightCoords)."""
+        out = []
+        for x, y, z in points[:256]:
+            c = self._chunk(dim, x >> 4, z >> 4)
+            try:
+                out.append(list(c.light(x & 15, y, z & 15)) if c else None)
+            except (IndexError, ValueError, TypeError):
+                out.append(None)
+        return out
+
     def block_at(self, x: int, y: int, z: int, dim: str = "minecraft:overworld") -> dict:
         """What the backup has at one block (for the viewer's dev mode): state, light, biome, the column's top."""
         rx, rz, cx, cz = x >> 9, z >> 9, (x >> 4) & 31, (z >> 4) & 31

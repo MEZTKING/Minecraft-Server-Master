@@ -84,6 +84,10 @@ ul { list-style: none; margin: 0; padding: 0; }
 /* the spectated player's hotbar (exact from their recording, else from a backup) and the inventory panel (E) */
 #hotbar { position: fixed; left: 50%; bottom: 196px; transform: translateX(-50%); z-index: 4; text-align: center; pointer-events: none; }
 #panel, #timeline { z-index: 8; }
+/* playing: the panels see-through so the world shows (back to normal when paused, or under the mouse) */
+#panel, #timeline, #help, #fpsBox { transition: opacity .25s; }
+body.playing #panel, body.playing #timeline, body.playing #help { opacity: .35; }
+body.playing #panel:hover, body.playing #timeline:hover, body.playing #help:hover { opacity: 1; }
 body.relive #hotbar { display: none; }                 /* in a memory: the game's own HUD instead */
 /* Relive: the game's HUD, from its own pictures, at GUI scale 2 (one game pixel = 2 screen pixels) */
 #mcHud { position: fixed; left: 50%; bottom: calc(9vh + 2px); transform: translateX(-50%); width: 364px; height: 110px;
@@ -1214,23 +1218,42 @@ function realClip() {                               // cut the smooth map away u
   if (RELIVE.on) k = 0;                                // no loading grid in a memory
   CLIP.nLoad = k; if (CLIP.uniforms) CLIP.uniforms.uLoadN.value = k;
 }
+// Watching through a player (Spectate, Relive): only what they could see, the server's render distance round them
+// (server.properties view-distance; 10 chunks where unknown): real blocks to there, the fog ending there as the game's
+// (FogRenderer: from the distance less a tenth, 4 to 64 blocks), no low-detail terrain beyond
+const watching = () => RELIVE.on ? RELIVE.name : (SPEC.name || "");
+function viewBlocks() { const ws = worldSet(); return ((ws && ws.view_distance) || 10) * 16; }
+const VIEWD = { fog0: null, fogObj: null, on: false };
+function viewDistanceStep() {
+  const who = watching(), d = $("#dim").value;
+  for (const [dim, g] of Object.entries(terrainGroups)) g.visible = dim === d && SHOW.map && !who;
+  if (RELIVE.on) return;                                 // (Relive sets its own fog, to the same distance)
+  if (scene.fog && scene.fog !== VIEWD.fogObj) { VIEWD.fogObj = scene.fog; VIEWD.fog0 = { near: scene.fog.near, far: scene.fog.far }; }
+  if (!scene.fog || !VIEWD.fog0) return;
+  if (who) { const vd = viewBlocks(); scene.fog.far = Math.min(VIEWD.fog0.far, vd); scene.fog.near = Math.min(VIEWD.fog0.near, vd - Math.max(4, Math.min(64, vd / 10))); VIEWD.on = true; }
+  else if (VIEWD.on) { scene.fog.near = VIEWD.fog0.near; scene.fog.far = VIEWD.fog0.far; VIEWD.on = false; }
+}
 function realWanted() {
   // where you look (more pieces when zoomed out), then around every player shown, nearest first
   if (!$("#realOn").checked) return [];
   const free = typeof FREE !== "undefined" && (FREE.on || SPEC.name || SHOT.preview || RELIVE.on), focus = free ? camera.position : controls.target;
   const d = free ? 60 : camera.position.distanceTo(controls.target), out = [], seen = new Set();
   const add = (x, z, w) => { const k = `${x},${z}`; if (!seen.has(k)) { seen.add(k); out.push([x, z, w]); } };
-  if (RELIVE.on && markers[RELIVE.name] && markers[RELIVE.name].cur) {
-    // reliving: the pieces around the player first (theirs, then the ring round it), everyone else after
-    const p = markers[RELIVE.name].cur.pos, tx = Math.floor(p[0] / REAL_TILE), tz = Math.floor(p[2] / REAL_TILE);
-    const fx = p[0] / REAL_TILE - tx, fz = p[2] / REAL_TILE - tz;
-    // 5 x 5 pieces (640 blocks across): everything they can see is real blocks (the haze ends before the edge)
-    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+  const who = watching(), wm = who && markers[who];
+  if (wm && wm.cur) {
+    // watching through a player: the pieces within the server's render distance of them, nearest first (theirs,
+    // then the side they're on); nothing else round the camera
+    const p = wm.cur.pos, tx = Math.floor(p[0] / REAL_TILE), tz = Math.floor(p[2] / REAL_TILE), vd = viewBlocks();
+    const fx = p[0] / REAL_TILE - tx, fz = p[2] / REAL_TILE - tz, n = Math.ceil(vd / REAL_TILE);
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+      const ddx = Math.max((tx + i) * REAL_TILE - p[0], 0, p[0] - (tx + i + 1) * REAL_TILE);   // nearest point of the piece
+      const ddz = Math.max((tz + j) * REAL_TILE - p[2], 0, p[2] - (tz + j + 1) * REAL_TILE);
+      if (ddx * ddx + ddz * ddz > vd * vd) continue;
       const toward = (i === 0 || (i < 0) === (fx < 0.5)) && (j === 0 || (j < 0) === (fz < 0.5));   // the side they're on first
       add(tx + i, tz + j, -10 + i * i + j * j - (toward ? 0.5 : 0));
     }
   }
-  if (d <= 900) {
+  if (d <= 900 && !wm) {
     const extra = RSET.dist - 1;     // the Block distance setting
     const r = Math.max(0, (d < 250 ? 1 : 2) + extra), tx = Math.floor(focus.x / REAL_TILE), tz = Math.floor(focus.z / REAL_TILE);
     for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) add(tx + i, tz + j, i * i + j * j);
@@ -1416,22 +1439,25 @@ async function liveStep(now) {
     })();
   }
 }
-// ---------- caves: when the camera is underground, the cave faces around it (the normal pieces stop ~40 below ground)
-const CAVE = { tiles: new Map(), busy: false, last: 0, top: null, topAt: null, asking: false, under: false };
+// ---------- caves: underground, the cave faces around (the normal pieces stop ~40 below ground). Underground is the
+// free camera below the ground, or the player being relived or followed below it with little sky light at their eyes
+// (under a tree or an overhang they still see the sky)
+const CAVE = { tiles: new Map(), busy: false, last: 0, top: null, topAt: null, sky: 15, asking: false, under: false };
 async function caveStep(now) {
   if (now - CAVE.last < 400) return;
   CAVE.last = now;
-  const on = $("#realOn").checked, dim = $("#dim").value, layer = shownLayer[dim] ?? 0, cam = camera.position;
-  // the ground under the camera (the backup's column top), asked again when the camera has moved a few blocks
-  if (on && !CAVE.asking && (!CAVE.topAt || Math.hypot(cam.x - CAVE.topAt[0], cam.z - CAVE.topAt[1]) > 4 || CAVE.topAt[2] !== dim)) {
+  const on = $("#realOn").checked, dim = $("#dim").value, layer = shownLayer[dim] ?? 0;
+  const who = RELIVE.on ? RELIVE.name : SPEC.name, mk = who && markers[who], wp = mk && mk.cur && mk.cur.pos;
+  const cam = !FREE.on && wp ? new THREE.Vector3(wp[0], wp[1] + 1.62, wp[2]) : camera.position;   // (their eyes)
+  // the ground there (the backup's column top) and the sky light, asked again when it has moved a block or two
+  if (on && !CAVE.asking && (!CAVE.topAt || Math.hypot(cam.x - CAVE.topAt[0], cam.z - CAVE.topAt[1]) > 1.5 || Math.abs(cam.y - CAVE.topAt[3]) > 1.5 || CAVE.topAt[2] !== dim)) {
     CAVE.asking = true;
-    const x = Math.floor(cam.x), z = Math.floor(cam.z);
-    fetch(`api/blockat/${layer}/${dim.replace("minecraft:", "")}/${x}/64/${z}`).then(r => r.json())
-      .then(r => { CAVE.top = typeof r.top === "number" ? r.top : null; CAVE.topAt = [x, z, dim]; })
+    const x = Math.floor(cam.x), y = Math.floor(cam.y), z = Math.floor(cam.z);
+    fetch(`api/blockat/${layer}/${dim.replace("minecraft:", "")}/${x}/${y}/${z}`).then(r => r.json())
+      .then(r => { CAVE.top = typeof r.top === "number" ? r.top : null; CAVE.sky = typeof r.sky_light === "number" ? r.sky_light : 15; CAVE.topAt = [x, z, dim, y]; })
       .catch(() => {}).finally(() => { CAVE.asking = false; });
   }
-  // only the free camera goes underground (a player under a tree or an overhang is not in a cave)
-  CAVE.under = on && FREE.on && CAVE.top != null && cam.y < CAVE.top - 1;
+  CAVE.under = on && CAVE.top != null && cam.y < CAVE.top - 1 && (FREE.on || (!!wp && CAVE.sky <= 7));
   const band = Math.floor(cam.y / 32), key = `${dim}|${layer}|${band}`;
   for (const [id, t] of CAVE.tiles) for (const m of t.meshes) m.visible = CAVE.under && t.key === key && (!m.isPoints || GFX.mode !== "off");
   if (!CAVE.under || CAVE.busy) return;
@@ -1450,7 +1476,7 @@ async function caveStep(now) {
       const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), pieceAtlas(layer, info, akey)]);
       T0.meshes = await blockMeshes(info, buf, atlas);
       for (const m of T0.meshes) { if (!m.isPoints) m.material.map = atlas.tex; m.visible = false; scene.add(m); }
-      if (!old && $("#buildIn").checked) revealIn(T0.meshes);
+      if ($("#buildIn").checked) revealIn(T0.meshes);
     }
     CAVE.tiles.set(id, T0);
     if (CAVE.tiles.size > 30) {                        // keep the newest few dozen
@@ -1474,7 +1500,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -3013,6 +3039,39 @@ function fireOn(holder, w, h, on) {
   f.visible = true;
   FIRE.tex.offset.y = 1 - (Math.floor(performance.now() / 50) % FIRE.frames + 1) / FIRE.frames;   // a frame a tick
 }
+// Mobs and players lit by where they are (EntityRenderer.getPackedLightCoords: the light at their eyes, through the
+// light map): the backup's light there, asked in batches (/api/lightat), as the light map's colour relative to the
+// open sky's now (the sun and sky already light the models)
+const ELIGHT = { cache: new Map(), want: new Set(), at: 0, busy: false, key: "" };
+function entityLight(x, y, z) {                          // [sky, block] at that block, or null (asked for)
+  if (!$("#realOn").checked) return null;
+  const k = `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`, v = ELIGHT.cache.get(k);
+  if (v !== undefined) return v;
+  ELIGHT.want.add(k); return null;
+}
+function entityLightStep(now) {
+  const dim = $("#dim").value, layer = shownLayer[dim] ?? 0, key = `${dim}|${layer}`;
+  if (key !== ELIGHT.key || ELIGHT.cache.size > 20000) { ELIGHT.key = key; ELIGHT.cache.clear(); }
+  if (ELIGHT.busy || now - ELIGHT.at < 300 || !ELIGHT.want.size) return;
+  ELIGHT.at = now; ELIGHT.busy = true;
+  const pts = [...ELIGHT.want].slice(0, 200); for (const p of pts) ELIGHT.want.delete(p);
+  fetch(`api/lightat/${layer}/${dim.replace("minecraft:", "")}/${pts.join("_")}`).then(r => r.json())
+    .then(r => { if (ELIGHT.key === key) pts.forEach((p, i) => ELIGHT.cache.set(p, (r.light || [])[i] || [15, 0])); })
+    .catch(() => pts.forEach(p => ELIGHT.cache.set(p, [15, 0]))).finally(() => { ELIGHT.busy = false; });
+}
+function lightMapColour(sky, blk) {                      // the block shader's light map, in JS
+  const curve = l => { const x = l / 15; return x / (4 - 3 * x); };
+  const s = curve(sky) * LIGHT.uDay.value, b = curve(blk) * LIGHT.uTorch.value, br = LIGHT.uBright.value;
+  return [b, b * ((b * 0.6 + 0.4) * 0.6 + 0.4), b * (b * b * 0.6 + 0.4)].map(v => {
+    const c = Math.min(1, s + v); return Math.max(0.04, c + (1 - Math.pow(1 - c, 4) - c) * br); });
+}
+function entityLightFactor(x, y, z) {                    // [r, g, b] to multiply by (1: as in the open)
+  const l = entityLight(x, y, z); if (!l) return null;
+  // (no sky there: at least the cave faces' least light, 6, as the walls round them are drawn: blockmesh.CAVE_LIGHT)
+  const c = lightMapColour(l[0], l[0] === 0 ? Math.max(l[1], 6) : l[1]), ref = lightMapColour(15, 0);
+  return c.map((v, i) => Math.max(0.03, Math.min(4, Math.pow(v / ref[i], 2.2))));
+}
+const lightStep = f => f ? f.map(v => { const q = Math.max(1, Math.round(Math.sqrt(v) * 16)) / 16; return +(q * q).toFixed(4); }) : null;   // (shared materials: steps finer in the dark)
 function mobTint(o, label) {                             // red when hurt or dying, orange when burning (swaps shared materials)
   const h = sinceLast(label, "hurt", T), burn = flagsAt(label, T) & 0x01, died = sinceLast(label, "d", T);
   if (o.model) o.model.visible = !(flagsAt(label, T) & 0x20);          // invisible (a potion, or an invisible armour stand)
@@ -3023,9 +3082,18 @@ function mobTint(o, label) {                             // red when hurt or dyi
   fireOn(o.mesh, sz[0], sz[1], !!burn && !(died !== null && died >= 1000));
   const st = (h !== null && h < 500) || (died !== null && died < 1000) ? "hurt" : o.flash ? "white" : burn ? "burn" : "n";
   if (!o.model) { o.base = o.base || o.box.material.color.clone(); hurtTint(o.box.material, label, o.base); return; }
-  if (st === o.state) return;
-  o.state = st;
-  o.model.traverse(m => { if (m.isMesh && m.userData.mobMats) m.material = m.userData.mobMats[st]; });
+  const sz2 = MOB_SIZE[o.kind] || [0.6, 0.9], p = o.mesh.position;
+  const lf = lightStep(entityLightFactor(p.x, p.y + sz2[1] * 0.85 * (o.mesh.scale.y || 1), p.z));
+  const sk = lf ? `${st}|${lf.join(",")}` : st;
+  if (sk === o.state) return;
+  o.state = sk;
+  o.model.traverse(m => {
+    if (!m.isMesh || !m.userData.mobMats) return;
+    const M = m.userData.mobMats;
+    if (!lf) { m.material = M[st]; return; }
+    if (!M[sk]) { M[sk] = M[st].clone(); M[sk].color = M[st].color.clone().multiply(new THREE.Color(lf[0], lf[1], lf[2])); }
+    m.material = M[sk];
+  });
 }
 function updateMobs() {
   const d = $("#dim").value, shown = new Set();
@@ -3801,6 +3869,8 @@ function animateFigure(m, now) {
   m.F.fig.rotation.z = dying ? deathTilt(died ?? 1000) : 0;   // the game's death: fall sideways
   m.F.fig.position.y = flat ? 0.3 : sleeping ? 0.6 : sneak ? -0.125 : 0;
   hurtTint(m.F.mat, m.name, WHITE);
+  { const p = m.group.position, lf = entityLightFactor(p.x, p.y + 1.62, p.z);   // lit by where they stand
+    if (lf) m.F.mat.color.multiply(new THREE.Color(lf[0], lf[1], lf[2])); }
   // the game's sneaking pose: body 0.5 rad forward from the neck, head 4.2 px and body/arms 3.2 px lower,
   // legs 4 px back
   P0.body.rotation.x = sneak ? 0.5 : 0;
@@ -3836,6 +3906,9 @@ function animateFigure(m, now) {
     }
     m.bodyT = T;
     m.F.fig.rotation.y = -r(m.body); m.yaw = undefined;
+    // (ModelPart: pitch first, then the turn round the neck: Z . Y . X, as the arms; three.js's default order turned
+    // first and pitched about the body's axis, rolling a head that looked down while turned away from the body)
+    P0.head.rotation.order = "ZYX";
     P0.head.rotation.y = -r(wrap(look - m.body)); P0.head.rotation.x = r(c.pitch);
   } else {
     P0.head.rotation.set(0, 0, 0);
@@ -5032,7 +5105,8 @@ $("#mNext").onclick = () => stepMoment(1);
 
 // ---------- playback ----------
 let playing = false, lastFrame = performance.now();
-function setPlaying(p) { playing = p; if (!p) playUntil = null; $("#play").textContent = p ? "Pause" : "Play"; }
+function setPlaying(p) { playing = p; if (!p) playUntil = null; $("#play").textContent = p ? "Pause" : "Play";
+  document.body.classList.toggle("playing", !!p); }      // (the panels see-through while it plays)
 $("#play").onclick = () => setPlaying(!playing);
 // ---------- dev mode (` key): live state, the block under the mouse, view links, reloads ----------
 const DEV = { on: false, last: 0, frames: 0, fps: 0, fpsT: 0, block: null, blockKey: "", exactMs: 0 };
@@ -5569,7 +5643,7 @@ function reliveStep(dt) {
   const h = reliveHaze(R);
   if (scene.fog && R.fog0) {
     // after the memory haze, a distance haze still ends the view inside the real blocks loaded round them
-    const near0 = Math.min(R.fog0.near, 110), far0 = Math.min(R.fog0.far, 230);
+    const vd = viewBlocks(), near0 = Math.min(R.fog0.near, vd - Math.max(4, Math.min(64, vd / 10))), far0 = Math.min(R.fog0.far, vd);   // (the render distance)
     scene.fog.near = near0 + (26 - near0) * h; scene.fog.far = far0 + (90 - far0) * h;
     scene.fog.color.copy(R.fog0.color).lerp(new THREE.Color(1, 0.97, 0.92), h);
     scene.background = scene.fog.color;
@@ -8616,6 +8690,7 @@ function frame(now) {
   }
   const dt = Math.min(250, now - lastFrame); lastFrame = now;
   LIGHT.uClock.value = now / 1000;                     // pieces building in, the loading grid
+  prof("viewDistanceStep", () => viewDistanceStep());  // watching through a player: their render distance
   prof("realStep", () => realStep(now));// real blocks around where you look
   prof("liveStep", () => liveStep(now));// and blocks placed or broken since, as they happen
   prof("caveStep", () => caveStep(now));// and caves when the camera is underground
@@ -8699,6 +8774,7 @@ function frame(now) {
   prof("gatewayBeamsStep", () => gatewayBeamsStep());   // end gateways' beams
   prof("borderStep", () => borderStep());               // the world border, when near it
   prof("weatherStep", () => weatherStep(now));          // falling rain and snow
+  prof("entityLightStep", () => entityLightStep(now));  // the light where mobs and players stand
   prof("ambStep", () => ambStep(now));// particles the player's game makes up (torches, smoke, rain...)
   prof("gfxStep", () => gfxStep(now)); prof("skyStep", () => skyStep());
   prof("render", () => renderer.render(scene, camera));

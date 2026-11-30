@@ -220,6 +220,11 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**Watching through a player** (Spectate or Relive) shows what they could see: real blocks out to the server's
+render distance, with the game's fog at the edge. Followed underground, the caves show. Mobs and players are dark in
+caves and at night and lit by torches. While playing, the panels fade so the world shows. (After an update that
+changes how blocks are drawn, run Prepare ahead again.)
+
 **Rain and snow** fall around you as in the game when the recording had rain (snow in cold places); reliving
 someone in lava, powder snow, blinded or in darkness shows the game's fog, and night vision lights up the night.
 

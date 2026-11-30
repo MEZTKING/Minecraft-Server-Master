@@ -1317,6 +1317,22 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_heads_caves_light_view_distance(self):
+        """Heads turned as the game's ModelPart (pitch first: no roll); caves for the player watched when they're
+        underground (little sky light at their eyes); mobs and players lit by the backup's light where they are;
+        watching through a player limited to the server's render distance; the panels see-through while playing."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('P0.head.rotation.order = "ZYX"', "(FREE.on || (!!wp && CAVE.sky <= 7))", 'if ($("#buildIn").checked) revealIn(T0.meshes);',
+                    "function entityLightFactor(x, y, z)", "api/lightat/", "function viewDistanceStep()", "function viewBlocks()",
+                    'document.body.classList.toggle("playing", !!p)', "body.playing #panel"):
+            self.assertIn(bit, page)
+        import math
+        def rx(a): return [[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]]
+        def ry(a): return [[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]]
+        def mul(a, b): return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+        side = [row[0] for row in mul(ry(math.radians(60)), rx(math.radians(40)))]   # the head's side axis
+        self.assertAlmostEqual(side[1], 0.0)                 # (pitch first, then the turn: level, no roll)
+
     def test_weather_fogs_night_vision(self):
         """Falling rain and snow (rain or snow by the biome's temperature, less above y 80; none in dry biomes), the
         fogs of lava, powder snow, blindness and darkness, night vision in the block shader, the hand rising with the
@@ -4238,9 +4254,10 @@ class TestRealBlocks(unittest.TestCase):
             props = os.path.join(tmp, "props")
             os.makedirs(os.path.join(props, "world"))
             with open(os.path.join(props, "server.properties"), "w", encoding="utf-8") as fh:
-                fh.write("difficulty=easy\nhardcore=true\n")
+                fh.write("difficulty=easy\nhardcore=true\nview-distance=14\n")
             ws = history.world_settings(props, os.path.join(props, "world"))
             self.assertEqual((ws["hardcore"], ws["difficulty"], ws["borders"]), (True, "easy", {}))
+            self.assertEqual(ws["view_distance"], 14)           # the server's render distance
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
