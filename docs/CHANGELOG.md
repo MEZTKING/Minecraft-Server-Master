@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** The outline in each block's shape, the attack indicator, eating / drinking / burping, bow and throw
+  sounds, arrows landing.
+
 - **2026-11-30:** Sound: the game's own sounds, made from what the recordings saw (footsteps, blocks, hurt and death,
   mobs, chests, pick-ups, explosions, thunder, rain), with a Sound slider.
 

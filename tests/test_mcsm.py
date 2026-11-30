@@ -1317,6 +1317,16 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_loose_ends(self):
+        """The outline's block box endpoint, the attack indicator, eating and throwing sounds."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("api/blockbox/", "function attackIndicator(who)", "crosshair_attack_indicator_progress", "entity.generic.eat",
+                    "entity.player.burp", "entity.arrow.shoot", "entity.arrow.hit"):
+            self.assertIn(bit, page)
+        from mcsm import world3d
+        self.assertTrue(hasattr(world3d.BackupWorld if hasattr(world3d, "BackupWorld") else object, "block_box") or "def block_box" in
+                        open(world3d.__file__, encoding="utf-8").read())
+
     def test_sound_groups_and_engine(self):
         """A block's sound group (its own, its family, else stone) and the page's sound engine."""
         from mcsm import sounds

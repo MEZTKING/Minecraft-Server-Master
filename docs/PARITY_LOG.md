@@ -4,6 +4,19 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 61 (2026-11-30, owner: "Loose ends").**
+- The block outline in the block's shape: its model's box (`BackupWorld.block_box`, `/api/blockbox/...`; a slab
+  half, a carpet thin, a door thin, a torch small); the game's outline is the block's outline shape (stairs: two boxes
+  where ours is one).
+- The attack indicator (Gui.renderCrosshair): under the crosshair, filling as the attack recharges (20 / the item's
+  attack speed ticks); reset by a swing that isn't mining (no crack from them within 0.4 s) and by a new item.
+- Sounds: eating (from 7 ticks in, every 4: entity.generic.eat), drinking (potions, milk, honey), the burp after a
+  meal; a bow's or crossbow's shot and things thrown (snowballs, eggs, pearls, potions, bottles, wind charges,
+  tridents) at their first moment; an arrow or trident landing.
+- Not done (not knowable or not yet read): doors, trapdoors, levers and buttons (the block changes don't say open or
+  shut), baby pets sitting, pots wobbling, the shelf's exact placing; display entities (none in this server's
+  recordings: 12 read).
+
 **Round 60 (2026-11-30, owner: "Yes, build it": sound).** `mcsm/sounds.py`: the launcher's newest asset index with
 `minecraft/sounds.json` (Prism, MultiMC, the official launcher): `/api/sounds` (events to their variants: file,
 weight, volume, pitch; another event's sounds followed), `/sound/<file>.ogg` from its objects. A block's sound group

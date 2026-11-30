@@ -623,6 +623,13 @@ class HistoryMap(TerrainServer):
             u = skins.clean_uuid(path[len("/api/skin/"):])
             s = skins.skin(u) if u else None
             return {"found": True, "url": f"/skin/{u}.png", "slim": s["slim"]} if s else {"found": False}
+        if path.startswith("/api/blockbox/"):        # a block's shape for its outline: /api/blockbox/<layer>/<dim>/<x>/<y>/<z>
+            try:
+                layer, dim, x, y, z = path[len("/api/blockbox/"):].split("/")
+                bw = self.layer_world(int(layer))
+                return {"box": bw.block_box(int(x), int(y), int(z), "minecraft:" + dim) if bw else None}
+            except (ValueError, OSError) as exc:
+                return {"box": None, "message": str(exc)}
         if path.startswith("/api/lightat/"):         # light where mobs and players stand: /api/lightat/<layer>/<dim>/<x,y,z_x,y,z...>
             try:
                 layer, dim, pts = path[len("/api/lightat/"):].split("/")

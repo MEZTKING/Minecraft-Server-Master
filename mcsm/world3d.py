@@ -273,6 +273,24 @@ class BuildWorld:
             cache.pop(next(iter(cache)))
         return c
 
+    def block_box(self, x: int, y: int, z: int, dim: str = "minecraft:overworld") -> list | None:
+        """The box round a block's model ``[x0, y0, z0, x1, y1, z1]`` (block units; a slab half, a carpet thin), for
+        the outline of the block looked at; None for air or nothing there."""
+        c = self._chunk(dim, x >> 4, z >> 4)
+        st = c.state(x & 15, y, z & 15) if c else None
+        if not st or st.split("[")[0].replace("minecraft:", "") in ("air", "cave_air", "void_air", "water", "lava"):
+            return None
+        look = self.look()
+        i = look.info(st if st.startswith("minecraft:") else "minecraft:" + st)
+        qs = [q for q in (look.infos[i]["quads"] if i is not None else []) if q]
+        if not qs:
+            return [0, 0, 0, 1, 1, 1]
+        xs = [q[3 + 3 * k] for q in qs for k in range(4)]
+        ys = [q[4 + 3 * k] for q in qs for k in range(4)]
+        zs = [q[5 + 3 * k] for q in qs for k in range(4)]
+        return [round(max(0, min(xs)), 4), round(max(0, min(ys)), 4), round(max(0, min(zs)), 4),
+                round(min(1, max(xs)), 4), round(min(1.5, max(ys)), 4), round(min(1, max(zs)), 4)]
+
     def lights_at(self, points: list, dim: str = "minecraft:overworld") -> list:
         """``[[sky, block], ...]`` light at each ``(x, y, z)`` of the backup (None where it has no chunk): what a mob
         or player standing there is lit by (EntityRenderer.getPackedLightCoords)."""

@@ -96,6 +96,11 @@ body.relive #hotbar { display: none; }                 /* in a memory: the game'
 #mcHud .n { position: absolute; color: #fff; font: 700 14px/1 "mcsm game", monospace; text-shadow: 2px 2px 0 #3f3f3f; }
 #mcHud .lvl { position: absolute; left: 0; right: 0; text-align: center; color: #80ff20; font: 700 14px/1 "mcsm game", monospace;
   text-shadow: 2px 0 #000, -2px 0 #000, 0 2px #000, 0 -2px #000; }
+/* Gui.renderCrosshair's attack indicator: under the crosshair, 16 x 4, filling as the attack recharges */
+#mcAtk { position: fixed; left: 50%; top: 50%; width: 32px; height: 8px; margin: 18px 0 0 -16px; z-index: 21; pointer-events: none; image-rendering: pixelated; }
+#mcAtk img { position: absolute; left: 0; top: 0; height: 8px; }
+#mcAtk .p { object-fit: cover; object-position: left; }
+body.clean #mcAtk { display: none !important; }
 #mcCross { position: fixed; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; z-index: 21;
   image-rendering: pixelated; pointer-events: none; mix-blend-mode: difference; }
 /* the action bar (just above the hotbar, GUI scale 2) and titles (4x and 2x, the middle of the screen) */
@@ -366,7 +371,7 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
 </div>
 <div id="jobs" class="card" hidden><div class="h">Working on</div><div id="jobList"></div></div>
 <div id="cleanHint" hidden>UI hidden · F1 or Esc to show it · F2 for a picture</div><div id="shotFlash"></div>
-<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div><div id="mcSide" hidden></div><div id="mcChatIn" hidden><span>_</span></div>
+<div id="mcHud" hidden></div><div id="skyFlash"></div><div id="mcFx"><canvas class="fire l" width="16" height="16"></canvas><canvas class="fire r" width="16" height="16"></canvas><div class="water"></div><img class="pumpkin" alt="" src="blocktex/0/misc/pumpkinblur.png"><img class="snow" alt="" src="blocktex/0/misc/powder_snow_outline.png"><img class="vignette" alt="" src="blocktex/0/misc/vignette.png"><canvas class="portal" width="16" height="16"></canvas></div><div id="mcScope" hidden><img alt="" src="blocktex/0/misc/spyglass_scope.png"></div><div id="mcBar" hidden></div><div id="mcEff" hidden></div><div id="mcName" hidden></div><div id="mcBoss" hidden></div><div id="mcTitle" hidden><div class="t"></div><div class="s"></div></div><img id="mcCross" hidden alt=""><div id="mcSleep" hidden><div class="mcBtn"></div></div><div id="mcDeath" hidden><div class="t"></div><div class="m"></div><div class="s"></div><div class="mcBtn b1"></div><div class="mcBtn b2"></div></div><div id="mcToasts"></div><div id="mcF3" hidden></div><div id="mcChat" hidden></div><div id="mcSide" hidden></div><div id="mcAtk" hidden><img class="b" alt=""><img class="p" alt=""></div><div id="mcChatIn" hidden><span>_</span></div>
 <div id="relive" hidden><div class="vig"></div><div class="bar top"></div><div class="bar bot"></div>
   <div class="sub" id="rlSub"></div><div class="white" id="rlWhite"></div>
   <div class="cap" id="rlCap"><div class="big" id="rlWhen"></div><div id="rlWhere"></div><div id="rlWho"></div>
@@ -6150,8 +6155,17 @@ function outlineStep(R, on) {
   RL_RAY.set(eye, dir); RL_RAY.far = stateAt(R.name, "gm", T, 0) === 1 ? 5 : 4.5;
   const hit = near.length ? RL_RAY.intersectObjects(near, false)[0] : null;
   if (!hit) { OUTLINE.mesh.visible = false; return; }
-  const p = hit.point.clone().addScaledVector(dir, 0.01);
-  OUTLINE.mesh.position.set(Math.floor(p.x) + 0.5, Math.floor(p.y) + 0.5, Math.floor(p.z) + 0.5); OUTLINE.mesh.visible = true;
+  const p = hit.point.clone().addScaledVector(dir, 0.01), bx = Math.floor(p.x), by = Math.floor(p.y), bz = Math.floor(p.z);
+  // the block's own shape (its model's box, /api/blockbox: a slab half, a carpet thin), once asked for
+  const key = `${bx},${by},${bz}`, boxes = OUTLINE.boxes || (OUTLINE.boxes = new Map());
+  if (!boxes.has(key)) {
+    boxes.set(key, null); if (boxes.size > 500) boxes.delete(boxes.keys().next().value);
+    const dim = $("#dim").value;
+    fetch(`api/blockbox/${shownLayer[dim] ?? 0}/${dim.replace("minecraft:", "")}/${bx}/${by}/${bz}`).then(r => r.json()).then(r => boxes.set(key, r.box || [0, 0, 0, 1, 1, 1])).catch(() => {});
+  }
+  const b = boxes.get(key) || [0, 0, 0, 1, 1, 1];
+  OUTLINE.mesh.scale.set(Math.max(0.01, b[3] - b[0]), Math.max(0.01, b[4] - b[1]), Math.max(0.01, b[5] - b[2]));
+  OUTLINE.mesh.position.set(bx + (b[0] + b[3]) / 2, by + (b[1] + b[4]) / 2, bz + (b[2] + b[5]) / 2); OUTLINE.mesh.visible = true;
 }
 function fpStep() {
   const R = RELIVE.on ? RELIVE : SPECFP.on && SPEC.name ? SPECFP : RELIVE, on = R.on && R.view === "first" && R.d < 0.6;
@@ -6903,6 +6917,28 @@ function scoreSidebar(who) {
     const d = line(t ? t.prefix + shownName + t.suffix : shownName, r.fmt === "blank" ? null : Array.isArray(r.fmt) ? r.fmt[1] : String(r.score));
     if (t && t.colour) d.firstChild.style.color = t.colour; return d; }));
 }
+// The attack's strength (Player.getAttackStrengthScale): back to 0 on an attack or a miss (a swing that isn't
+// mining: no crack from them near it) and on taking up another item; recharging over 20 / its attack speed ticks
+function attackIndicator(who) {
+  const el = $("#mcAtk"), m = who && markers[who];
+  if (!m || !m.cur || !m.cur.exact) { el.hidden = true; return; }
+  const ev = EXACT.ev[who] || {}, sw = ev.s || [], mc = ev.mc || [];
+  let reset = -Infinity;
+  for (let i = lower(sw, T, r => r[0]) - 1; i >= 0 && T - sw[i][0] < 5000; i--) {
+    const t = sw[i][0], j = lower(mc, t + 400, r => r[0]) - 1;
+    if (j >= 0 && t - mc[j][0] < 400) continue;            // (mining: no reset)
+    reset = t; break;
+  }
+  const item = (stateAt(who, "eq:mainhand", T, null) || [])[0], eqi = lower(ev["eq:mainhand"] || [], T, r => r[0]) - 1;
+  if (eqi >= 0 && T - ev["eq:mainhand"][eqi][0] < 5000) reset = Math.max(reset, ev["eq:mainhand"][eqi][0]);
+  const f = Math.min(1, (T - reset) / 50 / (20 / attackSpeed(item)));
+  el.hidden = !(f < 1);
+  if (f < 1) {
+    const [bg, pr] = el.children;
+    if (!bg.src) { bg.src = hudSprite("crosshair_attack_indicator_background"); pr.src = hudSprite("crosshair_attack_indicator_progress"); }
+    pr.style.width = `${Math.round(f * 17) * 2}px`;
+  }
+}
 function hudEffects(who) {
   const rec = stateAt(who, "eff", T, null);
   if (rec) return rec.map(e => ({ name: e[0], amb: !!(e[3] & 1), icon: !!(e[3] & 4) }));   // (the server removes ended ones)
@@ -6954,6 +6990,7 @@ function hudStep(now) {
   if (!on) { $("#mcEff").hidden = true; $("#mcName").hidden = true; }
   const first = on && RELIVE.view === "first" && RELIVE.d < 0.6;
   $("#mcCross").hidden = !first;
+  attackIndicator(first ? RELIVE.name : null);
   if (first && !$("#mcCross").src) $("#mcCross").src = hudSprite("crosshair");
   if (!on) { $("#mcBar").hidden = true; $("#mcTitle").hidden = true; $("#mcBoss").hidden = true; }
   else { mcLang(); screenTextStep(); bossStep(RELIVE.name); }
@@ -8402,7 +8439,7 @@ function weatherStep(now) {
 // Heard where they happen (SoundEngine: linear fall-off to 16 x the volume, at least 16 blocks), the pitch as speed;
 // only while time moves forward at about the speed of play (not when jumping or racing)
 const SND = { ctx: null, master: null, table: null, groups: null, fam: null, bufs: new Map(), lastT: null, live: 0,
-  steps: new Map(), amb: new Map(), chests: new Map(), seen: new Map(), vol: 0.6, rainAt: 0, placed: new Set() };
+  steps: new Map(), amb: new Map(), chests: new Map(), seen: new Map(), vol: 0.6, rainAt: 0, placed: new Set(), using: new Map() };
 try { const v = parseFloat(store.get("mcsm-sound")); if (v >= 0 && v <= 1) SND.vol = v; } catch (e) {}
 function sndInit() {                                       // (a click first: browsers start sound only after one)
   if (SND.ctx) { if (SND.ctx.state === "suspended") SND.ctx.resume(); return; }
@@ -8514,6 +8551,37 @@ function soundStep(now) {
       let a = SND.amb.get(id) ?? -Math.floor(sndR() * 80);
       for (let n = 0; n < Math.round(ticks); n++) if (Math.floor(sndR() * 1000) < a++) { a = -80; sndPlay(ev, pos.x, pos.y + 1, pos.z, 1, (sndR() - sndR()) * 0.2 + 1); }
       SND.amb.set(id, a);
+    }
+  }
+  // eating and drinking (LivingEntity.triggerItemUseEffects: from 7 ticks in, every 4; the burp when a meal is done)
+  for (const m of Object.values(markers)) {
+    if (!m.group.visible || !near(m.group.position)) continue;
+    const held = (stateAt(m.name, "eq:mainhand", T, null) || [])[0], u0 = fpUseStart(m.name), p = m.group.position;
+    const drink = held && FOOD_NO_CRUMBS.has(held), food = held && (FP_FOOD.test(held) || drink);
+    if (food && u0 !== null) {
+      for (let k = Math.ceil(((t0 - u0) / 50 - 7) / 4); ; k++) {
+        const tt = u0 + (7 + 4 * k) * 50; if (tt > T) break; if (tt <= t0 || k < 0) continue;
+        if (drink) sndPlay("entity.generic.drink", p.x, p.y + 1.5, p.z, 0.5, sndR() * 0.1 + 0.9);
+        else sndPlay("entity.generic.eat", p.x, p.y + 1.5, p.z, 0.5 + 0.5 * Math.floor(sndR() * 2), (sndR() - sndR()) * 0.2 + 1);
+      }
+    }
+    const was = SND.using.get(m.name); SND.using.set(m.name, food && u0 !== null ? u0 : null);
+    if (was != null && u0 === null && T - was >= 32 * 50 && !drink && sndOnce(`burp|${m.name}|${was}`))
+      sndPlay("entity.player.burp", p.x, p.y + 1.5, p.z, 0.5, sndR() * 0.1 + 0.9);
+  }
+  // things shot and thrown (their first moment): the bow's twang, a throw's whoosh; an arrow landing ("ig")
+  const THROWN = { arrow: ["entity.arrow.shoot", 1], spectral_arrow: ["entity.arrow.shoot", 1], trident: ["item.trident.throw", 1],
+    snowball: ["entity.snowball.throw", 0.5], egg: ["entity.egg.throw", 0.5], ender_pearl: ["entity.ender_pearl.throw", 0.5],
+    splash_potion: ["entity.splash_potion.throw", 0.5], lingering_potion: ["entity.lingering_potion.throw", 0.5],
+    experience_bottle: ["entity.experience_bottle.throw", 0.5], wind_charge: ["entity.wind_charge.throw", 0.5] };
+  for (const [label, mob] of Object.entries(EXACT.mobs || {})) {
+    const th = THROWN[mob.type], r0 = mob.rows && mob.rows[0]; if (!th || !r0) continue;
+    if (r0[0] > t0 && r0[0] <= T && sndOnce(`t|${label}`))
+      sndPlay(th[0], r0[1], r0[2], r0[3], th[1], th[1] === 1 ? 1 / (sndR() * 0.4 + 1.2) + 0.5 : 0.4 / (sndR() * 0.4 + 0.8));
+    const ig = (EXACT.ev[label] || {}).ig;
+    if (ig) for (const [t, v] of ig) if (v && t > t0 && t <= T && sndOnce(`ig|${label}`)) {
+      const q = mobMeshes.get(label); const w = q ? q.mesh.position : { x: r0[1], y: r0[2], z: r0[3] };
+      sndPlay(mob.type === "trident" ? "item.trident.hit_ground" : "entity.arrow.hit", w.x, w.y, w.z, 1, 1.2 / (sndR() * 0.2 + 0.9));
     }
   }
   // rain (LevelRenderer: now and then, the rain's sound on an open top near you)
