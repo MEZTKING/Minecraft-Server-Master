@@ -1155,7 +1155,7 @@ $("#terrainSel").onchange = () => { terrainMode = $("#terrainSel").value; loadTe
 const REAL = { tiles: new Map(), flying: new Set(), get busy() { return this.flying.size > 0; }, key: "", last: 0, atlases: new Map(), failed: new Set(), wait: new Map(), mfail: new Map() };
 // blocks at the moment (exact playback): the nearest pieces come from the recordings' chunk data at a time rounded
 // to MOMENT_STEP, so a piece is rebuilt every 30 s of playback (and when you jump)
-const MOMENT_STEP = 30_000, MOMENT_TILES = 9;
+const MOMENT_STEP = 120_000, MOMENT_TILES = 9;   // (2 min: the changes between are shown as they happen; was 30 s)
 // the Ledger mod's block log (if the server has one): blocks at any moment it covers, not only during exact playback
 let LEDGER = { available: false, from: 0, to: 0 };
 fetch("api/ledger").then(r => r.json()).then(d => { LEDGER = d; }).catch(() => {});
@@ -1347,7 +1347,7 @@ async function realStep(now) {
 // side: built and kept on disk, not drawn), so moving on finds them ready. At a moment, at that moment.
 const WARM = { done: new Set(), flying: 0 };
 function realWarm(want, layer, dim, mt) {
-  if (WARM.flying >= 2 || !want.length || document.hidden) return;
+  if (WARM.flying >= 1 || !want.length || document.hidden) return;   // (one at a time: lighter on the machine)
   const inView = new Set(want.map(([x, z]) => `${x},${z}`)), ring = [];
   for (const [x, z, w] of want) for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
     const k = `${x + i},${z + j}`;
@@ -1361,7 +1361,7 @@ function realWarm(want, layer, dim, mt) {
     WARM.done.add(url); WARM.flying++;
     fetch(url).then(r => r.json()).then(r => { if (r && r.pending) setTimeout(() => WARM.done.delete(url), 1500); })   // (asked again)
       .catch(() => {}).finally(() => { WARM.flying--; });
-    if (WARM.flying >= 2) break;
+    if (WARM.flying >= 1) break;
   }
 }
 // a piece's atlas: the backup's shared one, the piece's texture numbers mapped to its cells (built for that); when a
@@ -1399,6 +1399,36 @@ function liveDrop(key) {
   for (const m of c.meshes) { scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
   if (c.tile && REAL.tiles.get(c.tileId) === c.tile) chunkHidden(c.tile, key, false);
   LIVE.chunks.delete(key);
+}
+// A change shows at once: until its chunk has been built again (that takes a while), a stand-in block where it now is
+// (water and lava see-through in their colour, others in their picture). Owner: "water doesnt get placed by the
+// bucket here": a bucket's water was there for 0.15 s, gone before its chunk was rebuilt
+const LIVEPRE = { group: new THREE.Group(), shown: new Map(), last: 0 };
+scene.add(LIVEPRE.group);
+function livePreviewStep(now) {
+  if (now - LIVEPRE.last < 50) return; LIVEPRE.last = now;
+  const want = new Map(), L = LIVE.list || [];
+  if ($("#realOn").checked && L.length && momentTime() !== null) {
+    const latest = new Map();                              // each place's state now (the last change at or before T)
+    for (let i = lower(L, T - 60_000, c => c[0]); i < L.length && L[i][0] <= T; i++) latest.set(`${L[i][1]},${L[i][2]},${L[i][3]}`, L[i]);
+    for (const [k, c] of latest) {
+      const ch = LIVE.chunks.get(`${c[1] >> 4},${c[3] >> 4}`);
+      if (ch && ch.t >= c[0]) continue;                    // (its chunk already shows it)
+      if (!c[4] || /^(air|cave_air|void_air)$/.test(c[4])) continue;
+      if (want.size >= 64) break;
+      want.set(`${k}|${c[4]}`, c);
+    }
+  }
+  for (const [k, o] of LIVEPRE.shown) if (!want.has(k)) { LIVEPRE.group.remove(o); o.geometry.dispose(); LIVEPRE.shown.delete(k); }
+  for (const [k, c] of want) {
+    if (LIVEPRE.shown.has(k)) continue;
+    const fluid = /^(water|lava)$/.test(c[4]);
+    const mat = new THREE.MeshLambertMaterial(fluid ? { color: c[4] === "water" ? 0x3f76e4 : 0xd96415, transparent: c[4] === "water", opacity: 0.7, depthWrite: c[4] !== "water" } : { color: 0xffffff });
+    const o = new THREE.Mesh(new THREE.BoxGeometry(1, fluid ? 0.875 : 1, 1), mat);
+    o.position.set(c[1] + 0.5, c[2] + (fluid ? 0.4375 : 0.5), c[3] + 0.5);
+    if (!fluid) blockPicture(c[4]).then(t => { if (t) { mat.map = t; mat.needsUpdate = true; } });
+    LIVEPRE.group.add(o); LIVEPRE.shown.set(k, o);
+  }
 }
 async function liveStep(now) {
   const mt = momentTime(), dim = $("#dim").value;
@@ -1522,7 +1552,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -3192,6 +3222,8 @@ function updateMobs() {
           const yw = a[5] * Math.PI / 180, pt = a[6] * Math.PI / 180;
           dir = o.dir || new THREE.Vector3(Math.sin(yw) * Math.cos(pt), Math.sin(pt), Math.cos(yw) * Math.cos(pt));
         }
+        // (through a player's eyes: what they just shot starts at their eyes; the game's camera never shows it there)
+        if ((RELIVE.on || SPEC.name) && o.mesh.position.distanceTo(camera.position) < 2.5) { o.mesh.visible = false; continue; }
         if (o.arrow) {
           o.icon.visible = false;
           if (dir && dir.lengthSq() > 1e-8) { dir.normalize(); if (!landed) o.dir = dir.clone();
@@ -9194,7 +9226,8 @@ function frame(now) {
   LIGHT.uClock.value = now / 1000;                     // pieces building in, the loading grid
   prof("viewDistanceStep", () => viewDistanceStep());  // watching through a player: their render distance
   prof("realStep", () => realStep(now));// real blocks around where you look
-  prof("liveStep", () => liveStep(now));// and blocks placed or broken since, as they happen
+  prof("liveStep", () => liveStep(now));
+  prof("livePreviewStep", () => livePreviewStep(now));  // changes shown at once, until their chunk is rebuilt// and blocks placed or broken since, as they happen
   prof("caveStep", () => caveStep(now));// and caves when the camera is underground
   if (now - (HEAT.last || 0) > 400) { HEAT.last = now; heatStep(); }   // the activity heatmap (Ledger)
   prof("exactStep", () => exactStep(now));// every recorded movement, close up at 1x / 10x

@@ -1317,6 +1317,13 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_changes_at_once_and_lighter(self):
+        """Fresh changes shown at once by a stand-in; a just-shot arrow not drawn at the eyes; less building at once."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function livePreviewStep(now)", "const MOMENT_STEP = 120_000", "WARM.flying >= 1",
+                    "o.mesh.position.distanceTo(camera.position) < 2.5"):
+            self.assertIn(bit, page)
+
     def test_distance_play_loading_grid(self):
         """Distant texels blended (trilinear, anisotropy 16) without bleeding; a slow frame moves time at most 0.1 s; the
         loading grid only near where you look and still."""

@@ -4,6 +4,18 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Owner's reports, 2026-11-30 (2):** "an arrow shows up in the face here"; "water doesnt get placed by the bucket
+here"; "performance has taken a hit so far and is quite hard to run". Fixed:
+- Changes at once (`livePreviewStep`): a change shows as a stand-in block (water and lava see-through in their colour,
+  others in their picture) until its chunk has been built again; the bucket's water was there 0.15 s (a clutch),
+  gone before the chunk was rebuilt. Checked: the water shown in its 0.15 s and gone after.
+- Through a player's eyes (Relive, Spectate), what they just shot isn't drawn within 2.5 blocks of the camera (it
+  starts at their eyes).
+- Lighter: moment pieces rebuilt every 2 minutes (was 30 s; the changes between are shown as they happen), the ring
+  round the view built ahead one piece at a time (was 2), anisotropy 8 (16 made no difference to the eye). Measured
+  here: the GPU's time a frame 1.6 ms at 1600 x 900 with Fancy and 2.5 million faces, the page's own work ~5 ms a
+  frame; so the hit was likely the building (the server's processes and the meshes) competing with the page.
+
 **Owner's check, 2026-11-30:** "Sound is working" (confirmed; off the test list). Reported: "pixels in the distance
 are difficult to look at as its not smooth"; "sometimes i have to press play twice"; "a lot of flashing chunks in the
 background". Fixed:

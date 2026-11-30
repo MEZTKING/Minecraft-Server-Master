@@ -145,7 +145,7 @@ function newAtlas(N, C) {
   // (owner: "pixels in the distance are difficult to look at as its not smooth": far off, texels blended (trilinear),
   // up close still crisp; the face's clamp steps in by the texel size drawn so neighbours in the atlas don't bleed)
   tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true;
-  tex.anisotropy = 16;
+  tex.anisotropy = 8;                                   // (16: no difference to the eye, more work)
   tex.colorSpace = THREE.SRGBColorSpace;
   return { tex, N, C, anims: [], g, draw };
 }

@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Block changes shown at once (a bucket's water too), no arrow in your face through a player's eyes,
+  less building at once (smoother).
+
 - **2026-11-30:** Owner confirmed sound. Smooth distant textures, Play works on the first press, no flashing loading
   grid in the distance.
 
