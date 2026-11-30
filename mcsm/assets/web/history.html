@@ -3931,6 +3931,19 @@ function animateFigure(m, now) {
   const sneak = !flat && (pose === 5 || (pose < 0 && (fl & 0x02)));
   const sleeping = pose === 2, died = c && c.exact ? sinceLast(m.name, "d", T) : null;
   const dying = pose === 7 || (died !== null && died < 1000);
+  // dead: after the death's 20 ticks the body is gone (LivingEntity.tickDeath: removed in a puff) until they respawn
+  // somewhere (moved from where they died). Owner: "player is still shown after death"
+  let gone = false;
+  if (died !== null && died >= 1000 && c && c.pos) {
+    const at = positionAt(m.name, T - died + 50);
+    gone = !!(at && at.pos) && Math.hypot(c.pos[0] - at.pos[0], c.pos[1] - at.pos[1], c.pos[2] - at.pos[2]) < 1.5;
+  }
+  if (gone) {
+    if (!m.wasGone && died < 2500) { const q = m.group.position;     // the puff (20 poofs round the body)
+      for (let n = 0; n < 20; n++) ambPoof(q.x + (Math.random() - 0.5) * 0.6, q.y + Math.random() * 1.8, q.z + (Math.random() - 0.5) * 0.6, GAUSS() * 0.02, GAUSS() * 0.02, GAUSS() * 0.02); }
+    m.F.fig.visible = false; m.label.style.display = "none"; m.wasGone = true;
+  }
+  else if (m.wasGone) { m.F.fig.visible = !(SPEC.name === m.name && $("#specMode").value === "first"); m.wasGone = false; }
   m.F.fig.rotation.order = "YXZ";
   if (m.extraRot) { m.F.fig.quaternion.copy(m.extraRot); m.extraRot = null; }   // (last frame's spin or roll taken off)
   // PlayerRenderer.setupRotations: gliding, the body leans in over the first 10 ticks until it lies along their look
@@ -9270,8 +9283,8 @@ function frame(now) {
       }
       // through a player's eyes (Relive, first-person Spectate): the game's own name plates in the world instead
       const plates = SHOW.names && (RELIVE.on || (SPEC.name && $("#specMode").value === "first"));
-      namePlate(m, plates && name !== (RELIVE.on ? RELIVE.name : SPEC.name) && m.group.visible && m.group.position.distanceTo(camera.position) <= 64);
-      if (!SHOW.names || plates) { m.label.style.display = "none"; continue; }
+      namePlate(m, plates && !m.wasGone && name !== (RELIVE.on ? RELIVE.name : SPEC.name) && m.group.visible && m.group.position.distanceTo(camera.position) <= 64);
+      if (!SHOW.names || plates || m.wasGone) { m.label.style.display = "none"; continue; }   // (dead: no name either)
       m.label.style.display = on ? "" : "none";
       m.label.classList.toggle("stale", !!m.cur?.stale);
       if (on) { m.label.style.left = `${(tmp.x + 1) / 2 * innerWidth}px`; m.label.style.top = `${(1 - tmp.y) / 2 * innerHeight}px`; }

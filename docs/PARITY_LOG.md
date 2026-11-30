@@ -4,6 +4,11 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Owner's report, 2026-11-30 (3):** "player is still shown after death". After the death's tilt (1 s) the figure
+stood again where they died until they moved. Now (LivingEntity.tickDeath) the body is gone after 20 ticks, with 20
+poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
+Not seen here (the recordings' detail for that day was being read again).
+
 **Owner's reports, 2026-11-30 (2):** "an arrow shows up in the face here"; "water doesnt get placed by the bucket
 here"; "performance has taken a hit so far and is quite hard to run". Fixed:
 - Changes at once (`livePreviewStep`): a change shows as a stand-in block (water and lava see-through in their colour,

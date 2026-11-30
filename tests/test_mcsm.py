@@ -1317,6 +1317,12 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_dead_players_gone(self):
+        """After the death's 20 ticks a player's body (and name) is gone until they're seen elsewhere."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
+            self.assertIn(bit, page)
+
     def test_changes_at_once_and_lighter(self):
         """Fresh changes shown at once by a stand-in; a just-shot arrow not drawn at the eyes; less building at once."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
