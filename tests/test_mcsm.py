@@ -1317,6 +1317,21 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_sound_packets(self):
+        """A sound at a place and one from an entity read from their packets (the sound a registry number + 1, or
+        written out); every bundled version has the sound registry and the two packets' ids."""
+        import struct
+        from mcsm import paths, protocol
+        for proto in (773, 774, 775, 776, 777):
+            t = protocol.table(proto)
+            self.assertIn("sound", t["packets"]); self.assertIn("sound_entity", t["packets"]); self.assertGreater(len(t["sounds"]), 1500)
+        sounds = ["block.stone.break", "entity.zombie.ambient"]
+        b = _vi(1) + _vi(4) + struct.pack(">iii", 80, 512, -40) + struct.pack(">ff", 1.0, 0.8) + struct.pack(">q", 1234)
+        self.assertEqual(paths.sound_packet("sound", b, 0, sounds), ("snd", ["block.stone.break", "block", 10.0, 64.0, -5.0, 1.0, 0.8, 234]))
+        name = "minecraft:custom.boom"
+        b = _vi(0) + _vi(len(name)) + name.encode() + bytes([0]) + _vi(5) + _vi(42) + struct.pack(">ff", 2.0, 1.0) + struct.pack(">q", 7)
+        self.assertEqual(paths.sound_packet("sound_entity", b, 0, sounds), ("snde", 42, ["custom.boom", "hostile", 2.0, 1.0, 7]))
+
     def test_scoreboard_and_teams(self):
         """The scoreboard and team packets read from a recording (ids from the game's reports): an objective, the
         sidebar slot, a score, a team with its colour, prefix and member; the page's sidebar and team names."""

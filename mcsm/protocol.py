@@ -32,6 +32,7 @@ PACKETS = ("add_entity", "remove_entities", "set_entity_data", "animate", "set_t
            "set_border_size", "set_border_lerp_size",    # resized at once or over time)
            "set_objective", "set_score", "reset_score",  # the scoreboard: objectives, scores,
            "set_display_objective", "set_player_team",   # where they show; teams (colours, prefixes)
+           "sound", "sound_entity",                      # sounds: at a place, from an entity
            "level_particles")                            # particles the server sent
 TABLE_VERSION = 3          # 3: block states and the chunk packets (blocks at the moment); 2: items and components
 BUNDLED = os.path.join(os.path.dirname(__file__), "assets", "protocols.json")
@@ -65,6 +66,7 @@ def from_reports(folder: str, version: str, protocol: int) -> dict:
             "packets": {k: packets[f"minecraft:{k}"]["protocol_id"] for k in PACKETS if f"minecraft:{k}" in packets},
             "entity_types": types, "items": listed("minecraft:item"),
             "components": listed("minecraft:data_component_type"),
+            "sounds": listed("minecraft:sound_event"),         # (sound packets name their sound by this number)
             "blocks": _block_table(os.path.join(folder, "reports", "blocks.json"))}
 
 

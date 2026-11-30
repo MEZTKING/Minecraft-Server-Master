@@ -763,6 +763,33 @@ def _number_format(b, k: int) -> tuple[object, int]:
     return (["fixed", txt] if t == 2 else "styled"), k
 
 
+SOUND_SOURCES = ["master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient", "voice", "ui"]
+
+
+def sound_packet(name: str, b, k: int, sounds: list) -> tuple | None:
+    """A sound the server sent: ``("snd", [sound, source, x, y, z, volume, pitch, seed % 1000])`` at a place, or
+    ``("snde", entity id, [sound, source, volume, pitch, seed % 1000])`` from an entity. The sound is a registry
+    number + 1, or 0 and its name written out (with an optional fixed range)."""
+    h, k = _varint(b, k)
+    if h == 0:
+        snd, k = _string(b, k)
+        k += 5 if b[k] else 1
+    else:
+        snd = sounds[h - 1] if 0 < h <= len(sounds) else ""
+    snd = snd.replace("minecraft:", "")
+    src, k = _varint(b, k)
+    source = SOUND_SOURCES[src] if 0 <= src < len(SOUND_SOURCES) else "master"
+    if name == "sound":
+        x, y, z = struct.unpack_from(">iii", b, k)
+        vol, pitch = struct.unpack_from(">ff", b, k + 12)
+        seed = struct.unpack_from(">q", b, k + 20)[0]
+        return "snd", [snd, source, x / 8, y / 8, z / 8, round(vol, 3), round(pitch, 3), seed % 1000]
+    eid, k = _varint(b, k)
+    vol, pitch = struct.unpack_from(">ff", b, k)
+    seed = struct.unpack_from(">q", b, k + 8)[0]
+    return "snde", eid, [snd, source, round(vol, 3), round(pitch, 3), seed % 1000]
+
+
 def scoreboard_packet(name: str, b, k: int) -> list | None:
     """The scoreboard and team packets (1.21.5+ layouts) as ``[kind, value]`` for the recorded player's events:
     "sbo" [objective, mode 0 add / 1 remove / 2 change, title, 0 numbers / 1 hearts], "sbs" [owner, objective, score,
@@ -1070,6 +1097,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
         # the scoreboard and teams the recorded player's game was told about (their sidebar, names' colours)
         score_ids = {pk[n]: n for n in ("set_objective", "set_score", "reset_score", "set_display_objective", "set_player_team")
                      if ex_on and pk.get(n) is not None}
+        sound_ids = {pk[n]: n for n in ("sound", "sound_entity") if ex_on and pk.get(n) is not None and (tbl or {}).get("sounds")}
         pass_id = pk.get("set_passengers") if ex_on else None
         equip_id = pk.get("set_equipment") if ex_on and (tbl or {}).get("items") else None
         # the recorded player's own hotbar: every slot when the recording starts and when it changes, and which slot
@@ -1110,7 +1138,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
         watch = {x for x in (add_id, remove_id, data_id, anim_id, event_id, stime_id, game_id, pass_id, equip_id,
                              pinv_id, held_id, bev_id, hp_id, swing_id, link_id, bed_id, crack_id, lev_id, take_id,
                              attr_id, info_id, part_id, ab_id, sys_id, ti_id, st_id, ta_id, tc_id, boss_id, xp_id, eff_id, reff_id)
-                 if x is not None} | hurt_ids | set(border_ids) | set(score_ids)
+                 if x is not None} | hurt_ids | set(border_ids) | set(score_ids) | set(sound_ids)
         kinds_of: dict[int, str] = {}        # every entity's type (vehicles: boats, horses, the sit datapack's seat...)
         riders: dict[int, set] = {}          # vehicle -> who rides it
         if ex_on:
@@ -1438,6 +1466,15 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             game_now = (struct.unpack_from(">q", b, k)[0], tick)    # the game time comes first
                             if dt is not None:
                                 extras["world"].append([tick, "time", dt[0], dt[1]])
+                        elif pid in sound_ids:                # sounds (sound_packet): at a place, or from an entity
+                            try:
+                                sp = sound_packet(sound_ids[pid], b, k, tbl["sounds"])
+                                if sp and sp[0] == "snd" and sp[1][0]:
+                                    extras["events"].append([tick, None, "snd", sp[1]])
+                                elif sp and sp[2][0] and (sp[1] == me or sp[1] in others):
+                                    extras["events"].append([tick, None if sp[1] == me else others[sp[1]], "snde", sp[2]])
+                            except (struct.error, IndexError, ValueError):
+                                pass
                         elif pid in score_ids:                # the scoreboard and teams (scoreboard_packet)
                             try:
                                 sb = scoreboard_packet(score_ids[pid], b, k)
@@ -1878,9 +1915,10 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   6: dropped items ("it", "gone")
 #   5: held items and armour
 #   4: riding
+#   50: sounds ("snd" [sound, source, x, y, z, volume, pitch, seed], "snde" from an entity: see sound_packet)
 #   49: the scoreboard and teams ("sbo", "sbs", "sbr", "sbd", "team": see scoreboard_packet)
 #   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
-EXACT_SUFFIX = ".exact49.json.gz"
+EXACT_SUFFIX = ".exact50.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,
