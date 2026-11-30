@@ -1744,7 +1744,53 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
     return files, warns
 
 
-EXACT_SUFFIX = ".exact47.json.gz"    # 47: creakings active ("cac") and crumbling ("ctd"), entity events 64 (armadillo peeking) and 66 (creaking hit); 46: mounts' health ("mh", "mmh" most) and who's ridden ("rv": its label), end gateways used ("gw" [x, y, z]); 45: the world border ("border" in the world rows: [x, z, from, to, ticks, dimension]), blue wither skulls ("wsd"); 44: lingering clouds ("aec" [x, y, z], "aecr" radius, "aecw" waiting, "aecp" [particle, ARGB], "aecx" gone), end crystals' beams ("cbt" [x, y, z] or None); 43: evoker fangs ("fang" [x, y, z], in the order made); 42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs"); 41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1); 40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst"); 39: guardians' beams ("gt": whom, "" none); 38: critical hits ("cr" 4, magic 5, on whom they landed); 37: bells rung ("bl" [x, y, z, direction]; were taken for chests); 36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed; 35: shulkers ("sha" face, "spk" peek, "sco" dye); 34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34); 33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...]); 32: players' air ("air", of 300) and frozen ticks ("fz"); 31: sheep eating grass (entity event 10 in "ee"); 30: bees' flags ("bnf"), bees' anger, jukebox songs ("js"); 29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left); (28 also: entity events with particles, "ee"); 28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm"); 27: potion swirls ("ef" [[particle, ARGB], ...], faint); 26: maps in recorded item frames (their number); 25: particles the server sent ("pt"); 24: game modes ("gm"), sizes ("sc"); 23: enchantment glint and armour trims in items' looks; 22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems; 21: boats' paddles ("pl", "pr"); 20: copper golems' weathering ("weather"); 19: pistons ("pi"); 18: level events with particles ("le"); 17: mining cracks ("mc"), blocks broken ("bb"); 16: paintings and item frames ("hg", "hv", "hi", "hgx"); 15: leads ("lead"), signs written ("sg"); 14: tamed cats and wolves, collar colours; 13: mob variants (cat, wolf, cow...), villagers' type, job, level; 12: mobs' looks (baby, wool, horse variant, slime size, name); 11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths; 10: things thrown or shot, every tick; 9: shields' and banners' patterns in "eq"; 8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp"); 7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs"); 6: dropped items ("it", "gone"); 5: held items and armour; 4: riding
+# What each exact-file version added (newest first); the cache is read again when it changes:
+#   47: creakings active ("cac") and crumbling ("ctd"), entity events 64 (armadillo peeking) and 66 (creaking hit)
+#   46: mounts' health ("mh", "mmh" most) and who's ridden ("rv": its label), end gateways used ("gw" [x, y, z])
+#   45: the world border ("border" in the world rows: [x, z, from, to, ticks, dimension]), blue wither skulls ("wsd")
+#   44: lingering clouds ("aec" [x, y, z], "aecr" radius, "aecw" waiting, "aecp" [particle, ARGB], "aecx" gone), end crystals' beams ("cbt" [x, y, z] or None)
+#   43: evoker fangs ("fang" [x, y, z], in the order made)
+#   42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs")
+#   41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1)
+#   40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst")
+#   39: guardians' beams ("gt": whom, "" none)
+#   38: critical hits ("cr" 4, magic 5, on whom they landed)
+#   37: bells rung ("bl" [x, y, z, direction]; were taken for chests)
+#   36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed
+#   35: shulkers ("sha" face, "spk" peek, "sco" dye)
+#   34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34)
+#   33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...])
+#   32: players' air ("air", of 300) and frozen ticks ("fz")
+#   31: sheep eating grass (entity event 10 in "ee")
+#   30: bees' flags ("bnf"), bees' anger, jukebox songs ("js")
+#   29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left)
+#   (28 also: entity events with particles, "ee")
+#   28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm")
+#   27: potion swirls ("ef" [[particle, ARGB], ...], faint)
+#   26: maps in recorded item frames (their number)
+#   25: particles the server sent ("pt")
+#   24: game modes ("gm"), sizes ("sc")
+#   23: enchantment glint and armour trims in items' looks
+#   22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems
+#   21: boats' paddles ("pl", "pr")
+#   20: copper golems' weathering ("weather")
+#   19: pistons ("pi")
+#   18: level events with particles ("le")
+#   17: mining cracks ("mc"), blocks broken ("bb")
+#   16: paintings and item frames ("hg", "hv", "hi", "hgx")
+#   15: leads ("lead"), signs written ("sg")
+#   14: tamed cats and wolves, collar colours
+#   13: mob variants (cat, wolf, cow...), villagers' type, job, level
+#   12: mobs' looks (baby, wool, horse variant, slime size, name)
+#   11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths
+#   10: things thrown or shot, every tick
+#   9: shields' and banners' patterns in "eq"
+#   8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp")
+#   7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs")
+#   6: dropped items ("it", "gone")
+#   5: held items and armour
+#   4: riding
+EXACT_SUFFIX = ".exact47.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,
