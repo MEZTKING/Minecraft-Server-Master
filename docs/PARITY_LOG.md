@@ -4,6 +4,12 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 57 (2026-11-30, owner: "do next"; gap audit 2: 9).** The block outline through a player's eyes (Relive,
+first-person Spectate): LevelRenderer.renderHitOutline's black lines at 40% round the block they look at within
+reach (4.5 blocks, 5 in creative; fluids not), found by a ray from their eyes through the real blocks, moment
+chunks and caves shown (`outlineStep`). Checked: looking down from the eyes, the grass block in front outlined.
+Not done: each block's own outline shape (a full block's for all), the attack indicator under the crosshair.
+
 **Round 56 (2026-11-30, owner: "go ahead"; gap audit 2: 6 and 12).**
 - Tropical fish: `paths` reads TropicalFish's variant (entity data 17: shape | pattern << 8 | body dye << 16 | pattern
   dye << 24, "variant"; `EXACT_SUFFIX` 48); the page draws the small or large model (tropical_a / tropical_b), the

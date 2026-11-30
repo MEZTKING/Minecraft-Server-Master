@@ -1317,6 +1317,12 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_block_outline(self):
+        """The block looked at within reach outlined through a player's eyes (not fluids; 5 blocks in creative)."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function outlineStep(R, on)", '=== 1 ? 5 : 4.5', 'mm.userData.kind !== "water"', "outlineStep(R, on);"):
+            self.assertIn(bit, page)
+
     def test_tropical_fish_and_name_plates(self):
         """A tropical fish's packed variant read from its entity data; the page's fish colours and the game's name
         plates."""

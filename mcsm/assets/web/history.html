@@ -1504,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -6113,8 +6113,34 @@ function fpEat(M, item, R) {                               // applyEatTransform:
   M.multiply(Q.makeTranslation(k * 0.6, k * -0.5, 0));
   M.multiply(Q.makeRotationY(k * 90 * D)); M.multiply(Q.makeRotationX(k * 10 * D)); M.multiply(Q.makeRotationZ(k * 30 * D));
 }
+// LevelRenderer.renderHitOutline: the block they look at within reach (4.5 blocks, 5 in creative; not fluids) outlined
+// in thin black lines at 40%; the block found by a ray from their eyes through the real blocks shown (a full block's
+// outline: not yet each block's own shape)
+const OUTLINE = { mesh: null, at: 0 };
+function outlineStep(R, on) {
+  if (!OUTLINE.mesh) {
+    OUTLINE.mesh = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)),
+      new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, fog: false }));
+    OUTLINE.mesh.visible = false; scene.add(OUTLINE.mesh);
+  }
+  const m = R && markers[R.name], c = m && m.cur;
+  if (!on || !R.eye || !c || !c.exact || document.body.classList.contains("clean")) { OUTLINE.mesh.visible = false; return; }
+  const now = performance.now(); if (now - OUTLINE.at < 80) return; OUTLINE.at = now;
+  const eye = R.eye, dir = new THREE.Vector3(-Math.sin(R.yaw) * Math.cos(R.pitch), -Math.sin(R.pitch), Math.cos(R.yaw) * Math.cos(R.pitch));
+  const near = [], take = mm => { if (!mm.isPoints && mm.visible && mm.userData.kind !== "water") near.push(mm); };
+  const close = t => eye.x > t.x0 - 8 && eye.x < t.x0 + REAL_TILE + 8 && eye.z > t.z0 - 8 && eye.z < t.z0 + REAL_TILE + 8;
+  for (const t of REAL.tiles.values()) if (close(t)) t.meshes.forEach(take);
+  for (const ch of LIVE.chunks.values()) ch.meshes.forEach(take);
+  for (const t of CAVE.tiles.values()) t.meshes.forEach(take);
+  RL_RAY.set(eye, dir); RL_RAY.far = stateAt(R.name, "gm", T, 0) === 1 ? 5 : 4.5;
+  const hit = near.length ? RL_RAY.intersectObjects(near, false)[0] : null;
+  if (!hit) { OUTLINE.mesh.visible = false; return; }
+  const p = hit.point.clone().addScaledVector(dir, 0.01);
+  OUTLINE.mesh.position.set(Math.floor(p.x) + 0.5, Math.floor(p.y) + 0.5, Math.floor(p.z) + 0.5); OUTLINE.mesh.visible = true;
+}
 function fpStep() {
   const R = RELIVE.on ? RELIVE : SPECFP.on && SPEC.name ? SPECFP : RELIVE, on = R.on && R.view === "first" && R.d < 0.6;
+  outlineStep(R, on);
   if (!camera.parent) scene.add(camera);
   if (FPV.group.parent !== camera) camera.add(FPV.group);
   FPV.group.visible = !!on;
