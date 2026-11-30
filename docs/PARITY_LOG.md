@@ -4,6 +4,14 @@ The round-by-round notes of making the history viewer match the game and Flashba
 `PROJECT_STATUS.md` section 0zh, unchanged, to keep that file short). Add new rounds above the newest
 ("**Round N ..." paragraphs, newest first).
 
+**Round 58 (2026-11-30, owner: "Shelves and campfires"; gap audit 2: 10).** `heads.displays_in_tile` reads the
+backup's campfires (Items, 4 slots), shelves (Items, 3 slots, align_items_to_bottom) and decorated pots (sherds: by
+side since 1.20.5, a list before), with their block's facing; `/api/displays/<layer>/<dim>/<tx>/<tz>`. The page
+(`displaysStep`, `displayMesh`): CampfireRenderer's food flat at a corner each (slot + facing, 0.375 big, 0.449 up,
+0.3125 out), DecoratedPotRenderer's patterns on the pot's back / left / right / front (`<sherd>_pattern`), a
+shelf's items in a row along its front (approximate: the game's exact shelf placing not yet read). Items are their
+flat pictures. Checked: 52 pots with sherds found in the November backup; a test campfire, pot and shelf drawn.
+
 **Round 57 (2026-11-30, owner: "do next"; gap audit 2: 9).** The block outline through a player's eyes (Relive,
 first-person Spectate): LevelRenderer.renderHitOutline's black lines at 40% round the block they look at within
 reach (4.5 blocks, 5 in creative; fluids not), found by a ray from their eyes through the real blocks, moment

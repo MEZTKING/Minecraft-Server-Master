@@ -101,6 +101,52 @@ def spawners_in_tile(root: str, world: str, dim: str, tx: int, tz: int, size: in
     return out
 
 
+DISPLAY_BLOCKS = (b"campfire", b"shelf", b"decorated_pot")
+
+
+def displays_in_tile(root: str, world: str, dim: str, tx: int, tz: int, size: int = 128) -> list[dict]:
+    """Blocks that show what they hold: campfires' food (4 slots), shelves' items (3 slots) and decorated pots' sherds,
+    from the backup's block entities: ``{x, y, z, kind, facing, items: [[slot, item], ...], sherds, lit, bottom}``."""
+    from . import blockmesh as bm
+    from .containers import _chunk, _region
+    out = []
+    c0x, c0z, n = tx * size >> 4, tz * size >> 4, max(1, size >> 4)
+    for cx in range(c0x, c0x + n):
+        for cz in range(c0z, c0z + n):
+            p = _region(root, world, dim, cx << 4, cz << 4)
+            raw = _chunk(p, cx, cz) if p else None
+            if raw is None or not any(k in raw for k in DISPLAY_BLOCKS):
+                continue
+            d = nbt.loads(raw)
+            chunk = None
+            for e in d.get("block_entities") or (d.get("Level") or {}).get("TileEntities") or []:
+                if not isinstance(e, dict):
+                    continue
+                kind = str(e.get("id", "")).lower().replace("minecraft:", "")
+                if kind not in ("campfire", "shelf", "decorated_pot"):
+                    continue
+                x, y, z = e.get("x"), e.get("y"), e.get("z")
+                if not all(isinstance(v, int) for v in (x, y, z)):
+                    continue
+                items = []
+                for it in e.get("Items") or []:
+                    if isinstance(it, dict) and it.get("id"):
+                        items.append([int(it.get("Slot", 0)) & 255, str(it["id"]).replace("minecraft:", "")])
+                sh = e.get("sherds")                    # 1.20.5+: {back, left, right, front}; before: a list in that order
+                if isinstance(sh, dict):
+                    sh = [sh.get(k, "minecraft:brick") for k in ("back", "left", "right", "front")]
+                sherds = [str(s).replace("minecraft:", "") for s in (sh or []) if isinstance(s, str)]
+                if kind != "decorated_pot" and not items or kind == "decorated_pot" and not any(s != "brick" for s in sherds):
+                    continue
+                if chunk is None:
+                    chunk = bm.Chunk(raw)
+                name, props = bm.parse_state(chunk.state(x & 15, y, z & 15) or "")
+                out.append({"x": x, "y": y, "z": z, "kind": kind, "block": name, "facing": props.get("facing", "north"),
+                            "items": items, "sherds": sherds, "lit": props.get("lit") == "true",
+                            "bottom": bool(e.get("align_items_to_bottom"))})
+    return out
+
+
 def heads_in_tile(root: str, world: str, dim: str, tx: int, tz: int, size: int = 128) -> list[dict]:
     """Every player head with a skin in the tile ``[tx*size, ...)``: ``{x, y, z, wall, facing, rotation, skin}``."""
     from . import blockmesh as bm

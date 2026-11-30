@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-11-30:** Campfires' food, shelves' items and decorated pots' sherds shown.
+
 - **2026-11-30:** The block outline through a player's eyes.
 
 - **2026-11-30:** Tropical fish in their colours and patterns; the game's name plates through a player's eyes.

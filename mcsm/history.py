@@ -684,6 +684,20 @@ class HistoryMap(TerrainServer):
                 while len(cache) > 40:
                     cache.pop(next(iter(cache)))
             return {"cells": cache[key], "cell": 16, "available": True}
+        if path.startswith("/api/displays/"):        # campfires' food, shelves' items, pots' sherds: /api/displays/<layer>/<dim>/<tx>/<tz>
+            from . import heads as hd
+            try:
+                layer, dim, tx, tz = path[len("/api/displays/"):].split("/")
+                key = (int(layer), dim, int(tx), int(tz))
+                cache = self.__dict__.setdefault("_displays", {})
+                if key not in cache:
+                    bw = self.layer_world(int(layer))
+                    cache[key] = hd.displays_in_tile(bw.root, bw.world, "minecraft:" + dim, int(tx), int(tz)) if bw else []
+                    while len(cache) > 400:
+                        cache.pop(next(iter(cache)))
+                return {"displays": cache[key]}
+            except (ValueError, OSError) as exc:
+                return {"displays": [], "message": str(exc)}
         if path.startswith("/api/spawners/"):        # spawners and their mob: /api/spawners/<layer>/<dim>/<tx>/<tz>
             from . import heads as hd
             try:

@@ -1504,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -8598,6 +8598,59 @@ function headsStep(now) {
 // From the backup shown (/api/spawners): 0.53 blocks over the mob's largest size (when that's over 1), 0.4 up, turned,
 // 0.2 down, tilted 30 degrees; turning (BaseSpawner: 1000 / (delay + 200) a tick, x 10 degrees; the delay taken as
 // 400) only while a player is within 16 blocks, as the game ticks it
+// ---------- blocks that show what they hold (from the backup shown, /api/displays): campfires' food, shelves' items,
+// decorated pots' sherds ----------
+const DISP = { tiles: new Map(), asking: new Set(), last: 0, group: new THREE.Group() };
+scene.add(DISP.group);
+const FACE_YAW = { south: 0, west: 90, north: 180, east: 270 };            // (Direction.toYRot)
+function itemPlane(item, size) {                          // an item's picture, flat (what it holds, as the game draws it)
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.1, side: THREE.DoubleSide }));
+  itemTexture(item).then(t => { if (t) { m.material.map = t; m.material.needsUpdate = true; } }); return m;
+}
+function displayMesh(d) {
+  const g = new THREE.Group(), D = Math.PI / 180;
+  if (d.kind === "decorated_pot") {                       // DecoratedPotRenderer: a sherd's pattern on its side (back, left, right, front)
+    const turn = { north: 0, east: -Math.PI / 2, south: Math.PI, west: Math.PI / 2 }[d.facing] ?? 0;
+    const sides = [[0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, 0, -1]];                  // (the pot's own back, left, right, front)
+    d.sherds.forEach((sh, i) => {
+      if (!sh || sh === "brick") return;
+      const n = new THREE.Vector3(...sides[i]).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(14 / 16, 1), new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.1, polygonOffset: true, polygonOffsetFactor: -1 }));
+      texOnce(`entity/decorated_pot/${sh.replace(/_sherd$/, "_pattern")}`).then(t => { if (t) { const c = t.clone(); c.repeat.set(14 / 16, 1); c.offset.set(1 / 16, 0); c.needsUpdate = true; m.material.map = c; m.material.needsUpdate = true; } });
+      m.position.set(d.x + 0.5 + n.x * (7 / 16 + 0.002), d.y + 0.5, d.z + 0.5 + n.z * (7 / 16 + 0.002));
+      m.lookAt(m.position.clone().add(n)); g.add(m);
+    });
+  } else if (d.kind === "campfire") {                     // CampfireRenderer: each slot's food flat on its corner, turned with the fire
+    const f2 = { south: 0, west: 1, north: 2, east: 3 }[d.facing] ?? 0;
+    for (const [slot, item] of d.items) {
+      const dir = ["south", "west", "north", "east"][(slot + f2) % 4], h = new THREE.Group();
+      h.position.set(d.x + 0.5, d.y + 0.44921875, d.z + 0.5); h.rotation.y = -FACE_YAW[dir] * D;
+      const it = itemPlane(item, 0.375); it.rotation.x = -Math.PI / 2; it.position.set(-0.3125, 0, -0.3125);   // (a corner each)
+      h.add(it); g.add(h);
+    }
+  } else if (d.kind === "shelf") {                        // a shelf's three items in a row along its front (approximate placing)
+    const h = new THREE.Group(); h.position.set(d.x + 0.5, d.y + (d.bottom ? 0.3 : 0.5), d.z + 0.5); h.rotation.y = (180 - FACE_YAW[d.facing]) * D;
+    for (const [slot, item] of d.items) { if (slot > 2) continue; const it = itemPlane(item, 0.3); it.position.set((slot - 1) * 0.3125, 0, -0.3); h.add(it); }
+    g.add(h);
+  }
+  return g;
+}
+function displaysStep(now) {
+  if (now - DISP.last < 900) return; DISP.last = now;
+  const dim = $("#dim").value, layer = shownLayer[dim] ?? 0, d = dim.replace("minecraft:", "");
+  for (const [k, e] of DISP.tiles) if (!REAL.tiles.has(e.id) || e.layer !== layer || e.dim !== dim) { DISP.group.remove(e.group); DISP.tiles.delete(k); }
+  for (const id of REAL.tiles.keys()) {
+    const k = `${layer}|${dim}|${id}`;
+    if (DISP.tiles.has(k) || DISP.asking.has(k)) continue;
+    DISP.asking.add(k);
+    const [tx, tz] = id.split(",");
+    fetch(`api/displays/${layer}/${d}/${tx}/${tz}`).then(r => r.json()).then(r => {
+      if ((shownLayer[$("#dim").value] ?? 0) !== layer || $("#dim").value !== dim) return;
+      const group = new THREE.Group(); for (const e of r.displays || []) group.add(displayMesh(e));
+      DISP.group.add(group); DISP.tiles.set(k, { id, layer, dim, group });
+    }).catch(() => {}).finally(() => DISP.asking.delete(k));
+  }
+}
 const SPAWN = { tiles: new Map(), asking: new Set(), last: 0, group: new THREE.Group(), list: [] };
 scene.add(SPAWN.group);
 function spawnerMob(sp) {
@@ -8943,7 +8996,8 @@ function frame(now) {
   prof("bannersStep", () => bannersStep(now));// banners' flags where the real blocks are
   prof("signsStep", () => signsStep(now));// signs' text
   prof("headsStep", () => headsStep(now));// player heads in their skins
-  prof("spawnersStep", () => spawnersStep(now));      // the mob turning inside each spawner
+  prof("spawnersStep", () => spawnersStep(now));
+  prof("displaysStep", () => displaysStep(now));        // campfires' food, shelves' items, pots' sherds      // the mob turning inside each spawner
   prof("chestsStep", () => chestsStep(now));// chests' lids opening
   prof("glintStep", () => glintStep());// enchanted things' glint moving
   prof("hangingStep", () => hangingStep(now));// paintings and item frames

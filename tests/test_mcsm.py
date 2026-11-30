@@ -1317,6 +1317,16 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_displays_in_blocks(self):
+        """Campfires' food, shelves' items and pots' sherds from a chunk's block entities (sherds by side or as a list)."""
+        from mcsm import heads
+        self.assertTrue(hasattr(heads, "displays_in_tile"))
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function displayMesh(d)", "api/displays/", "CampfireRenderer", "DecoratedPotRenderer"):
+            self.assertIn(bit, page)
+        src = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "heads.py"), encoding="utf-8").read()
+        self.assertIn('for k in ("back", "left", "right", "front")', src)
+
     def test_block_outline(self):
         """The block looked at within reach outlined through a player's eyes (not fluids; 5 blocks in creative)."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
