@@ -934,6 +934,48 @@ class Look:
         self.infos.append(info)
         return self.index[state]
 
+    def item_model(self, item: str) -> dict | None:
+        """An item drawn in the inventory from block models (block items, beds: the game renders them in 3D at the
+        model's "gui" display): ``{"quads": [[texture, 12 coords (blocks), 8 uv, tinted], ...], "gui": {rotation,
+        translation, scale}}``, or None (a flat picture). Through its item definition (1.21.4+: a model, or a composite
+        of models with their translations; selects and conditions: their fallback)."""
+        item = item.replace("minecraft:", "")
+        if not item or not all(c.isalnum() or c in "_-." for c in item):
+            return None
+        d = self._json(f"assets/minecraft/items/{item}.json") or {}
+        parts: list = []
+
+        def walk(m, depth=0, move=(0.0, 0.0, 0.0)):
+            if not isinstance(m, dict) or depth > 8:
+                return
+            t = str(m.get("type", "")).split(":")[-1]
+            tr = m.get("transformation") if isinstance(m.get("transformation"), dict) else {}
+            off = tuple(move[i] + float((tr.get("translation") or [0, 0, 0])[i]) for i in range(3))
+            if t == "model" and isinstance(m.get("model"), str):
+                parts.append((m["model"].replace("minecraft:", ""), off))
+            elif t == "composite":
+                for c in m.get("models") or []:
+                    walk(c, depth + 1, off)
+            else:
+                walk(m.get("fallback") or m.get("on_false") or m.get("model"), depth + 1, off)
+        walk(d.get("model"))
+        if not parts or not parts[0][0].startswith("block/"):
+            return None                                 # (an item's own picture: drawn flat)
+        quads = []
+        for name, (ox, oy, oz) in parts:
+            m = self._model(name)
+            if not m["elements"]:
+                continue
+            for q in self._element_quads(m["elements"], m["textures"]):
+                if not q:
+                    continue
+                xyz = [q[3 + k] + (ox, oy, oz)[k % 3] for k in range(12)]
+                quads.append([self.textures[q[0]], *[round(v, 5) for v in xyz], *q[15:23], int(bool(q[-1]))])
+        if not quads:
+            return None
+        gui = self._display(parts[0][0], which="gui") or {"rotation": [30, 225, 0], "translation": [0, 0, 0], "scale": [0.625] * 3}
+        return {"quads": quads, "gui": gui}
+
     def item_texture(self, item: str) -> str | None:
         """The hotbar picture of *item* (see :meth:`item_icon`)."""
         icon = self.item_icon(item)

@@ -1317,6 +1317,23 @@ class TestPosesAndMobs(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_item_models_in_the_inventory(self):
+        """Block items and beds drawn in the inventory from their block models (a cube for a block, a bed's head and
+        foot from its composite item definition), at the model's "gui" display; items with their own picture: None."""
+        from mcsm import blockmesh as bm
+        jar = bm.find_client_jar(None)
+        if not jar or "26." not in os.path.basename(jar):
+            self.skipTest("needs a 26.x client jar")
+        lk = bm.Look(jar)
+        cube = lk.item_model("cobbled_deepslate")
+        self.assertEqual((len(cube["quads"]), cube["gui"]["rotation"]), (6, [30, 225, 0]))
+        bed = lk.item_model("white_bed")
+        zs = [q[3 + 3 * k] for q in bed["quads"] for k in range(4)]
+        self.assertEqual((min(zs), max(zs)), (0.0, 2.0))       # the foot a block on from the head
+        self.assertIsNone(lk.item_model("diamond_sword"))
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("function itemModelIcon(item)", page)
+
     def test_fancy_light_and_hand_pass(self):
         """Fancy's lit faces shaded about as the game's (the sky light's ground half the sky's colour at 0.77, not dark
         brown: walls were a fifth of a top); the hand drawn after the world over its cleared depth, on its own layer."""

@@ -775,6 +775,13 @@ class HistoryMap(TerrainServer):
                 return {"uses": self.container_use(unquote(name), int(a), int(b))}
             except (ValueError, OSError):
                 return {"uses": []}
+        if path.startswith("/api/itemmodel/"):       # an item in the inventory in 3D: /api/itemmodel/<layer>/<item>
+            layer, _, item = path[len("/api/itemmodel/"):].partition("/")
+            try:
+                bw = self.layer_world(int(layer))
+                return (bw.look().item_model(item) if bw else None) or {"quads": None}
+            except (ValueError, OSError):
+                return {"quads": None}
         if path.startswith("/api/itemicon/"):        # how an item is drawn held: /api/itemicon/<layer>/<item>
             layer, _, item = path[len("/api/itemicon/"):].partition("/")
             try:

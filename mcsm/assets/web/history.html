@@ -1504,7 +1504,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -6159,7 +6159,47 @@ function iconSrc(item) {
     im.src = "blocktex/0/entity/shield/shield_base_nopattern.png";
   }
   ICON_SRC.set(item, src);
+  if (item !== "shield") itemModelIcon(item).then(url => {   // block items and beds: their 3D model, as the game's
+    if (!url) return; ICON_SRC.set(item, url);
+    for (const e of document.querySelectorAll(`img[data-item="${item}"]`)) e.src = url; });
   return src;
+}
+// An item made of block models drawn as the inventory draws it (ItemRenderer in the GUI): the model at its "gui"
+// display (turned, moved, scaled), seen square-on over its 16 x 16 slot, lit by the game's two inventory lights
+// (Lighting.setupFor3DItems: 0.4 all round, 0.6 from each of two directions)
+const ICON3D = { r: null, scene: null, cam: null };
+function itemModelIcon(item) {
+  return fetch(`api/itemmodel/0/${item}`).then(r => r.json()).then(async info => {
+    if (!info || !info.quads || !info.quads.length) return null;
+    if (!ICON3D.r) {
+      ICON3D.r = new THREE.WebGLRenderer({ alpha: true, antialias: false, preserveDrawingBuffer: true }); ICON3D.r.setSize(64, 64);
+      ICON3D.r.outputColorSpace = THREE.SRGBColorSpace;
+      ICON3D.scene = new THREE.Scene();
+      ICON3D.scene.add(new THREE.AmbientLight(0xffffff, 0.4 * Math.PI));
+      for (const d of [[0.2, 1, -0.7], [-0.2, 1, 0.7]]) { const l = new THREE.DirectionalLight(0xffffff, 0.6 * Math.PI); l.position.set(...d); ICON3D.scene.add(l); }
+      ICON3D.cam = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, -10, 10); ICON3D.cam.position.set(0, 0, 5);
+    }
+    const byTex = new Map();
+    for (const q of info.quads) { if (!byTex.has(q[0])) byTex.set(q[0], []); byTex.get(q[0]).push(q); }
+    const root = new THREE.Group(), model = new THREE.Group(); root.add(model);
+    for (const [tex0, qs] of byTex) for (const [tex, over] of tex0.includes("+")   // (a side with its overlay: grass)
+        ? [[tex0.split("+")[0], false], [tex0.replace("+", "_"), true]] : [[tex0, null]]) {
+      const t = await texOnce(tex); if (!t) continue;
+      const pos = [], uv = [], idx = [];
+      qs.forEach((q, i) => { for (let k = 0; k < 4; k++) { pos.push(q[1 + 3 * k] - 0.5, q[2 + 3 * k] - 0.5, q[3 + 3 * k] - 0.5); uv.push(q[13 + 2 * k], 1 - q[14 + 2 * k]); }
+        idx.push(i * 4, i * 4 + 2, i * 4 + 1, i * 4, i * 4 + 3, i * 4 + 2); });
+      const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+      const tinted = over === null ? qs.some(q => q[21]) : over;   // (the overlay tinted, the side under it not)
+      model.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: t, alphaTest: 0.1, side: THREE.DoubleSide,
+        color: tinted ? 0x7cbd6b : 0xffffff, polygonOffset: !!over, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })));   // (grass-coloured faces: the game's default grass colour)
+    }
+    const D = Math.PI / 180, gui = info.gui || {}, r = gui.rotation || [0, 0, 0], tr = gui.translation || [0, 0, 0], sc = gui.scale || [1, 1, 1];
+    root.position.set(tr[0] / 16, tr[1] / 16, tr[2] / 16); root.rotation.set(r[0] * D, r[1] * D, r[2] * D, "XYZ"); root.scale.set(sc[0], sc[1], sc[2]);
+    ICON3D.scene.add(root); ICON3D.r.render(ICON3D.scene, ICON3D.cam); ICON3D.scene.remove(root);
+    root.traverse(x => { if (x.isMesh) { x.geometry.dispose(); x.material.dispose(); } });
+    return ICON3D.r.domElement.toDataURL();
+  }).catch(() => null);
 }
 function itemImg(item) {                                // the item's icon from the game, or its block's texture
   const box = document.createElement("div"); box.className = "ic"; box.title = item.replace(/_/g, " ");
