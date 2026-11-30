@@ -147,6 +147,7 @@ SER_BYTE, SER_VARINT, SER_VARLONG, SER_FLOAT, SER_BOOL, SER_OPT_BLOCK_POS = 0, 1
 # particle kinds whose options are one int, a colour (ARGB): the rest of a living thing's effect particles have none
 _COLOUR_PARTICLES = {"entity_effect", "flash", "tinted_leaves"}
 SER_PARTICLES = 17                                      # a list of particles (a living thing's effect swirls)
+SER_PARTICLE = 16                                       # one particle (a lingering potion's cloud)
 SER_OPT_UINT = 19                                       # an optional unsigned int (0 none, else value + 1): shoulder parrots
 
 
@@ -179,9 +180,14 @@ def entity_data_all(b, k: int, end: int, holders: bool = False, items: list | No
         elif ser == SER_VARLONG:
             v, k = _varlong(b, k)
             out[idx] = (ser, v - (1 << 64) if v >= 1 << 63 else v)   # (signed: -1 is "none")
-        elif ser == SER_OPT_BLOCK_POS:
-            k += 9 if b[k] else 1
-            out[idx] = (ser, None)
+        elif ser == SER_OPT_BLOCK_POS:                    # (x, y, z) or None: packed in a long (26 / 12 / 26 bits)
+            if b[k]:
+                v = struct.unpack_from(">q", b, k + 1)[0]
+                out[idx] = (ser, (v >> 38, ((v & 0xFFF) ^ 0x800) - 0x800, (((v >> 12) & 0x3FFFFFF) ^ 0x2000000) - 0x2000000))
+                k += 9
+            else:
+                out[idx] = (ser, None)
+                k += 1
         elif ser == 4:                                    # a string: skipped
             n, k = _varint(b, k)
             k += n
@@ -210,6 +216,16 @@ def entity_data_all(b, k: int, end: int, holders: bool = False, items: list | No
         elif ser == 13:                                   # an optional entity (its UUID): an owner
             k += 17 if b[k] else 1
             out[idx] = (ser, None)
+        elif ser == SER_PARTICLE and parts is not None:   # one particle (a lingering cloud's): [name, colour or None]
+            t, k = _varint(b, k)
+            name = parts[t] if 0 <= t < len(parts) else ""
+            col = None
+            if name in _COLOUR_PARTICLES:
+                col = struct.unpack_from(">I", b, k)[0]
+                k += 4
+            out[idx] = (ser, [name, col])
+            if col is None:                               # (other kinds' options aren't read: stop here)
+                break
         elif ser == SER_PARTICLES and parts is not None:  # effect particles: [[name, colour or None], ...]
             n, k = _varint(b, k)
             lst = []
@@ -274,6 +290,9 @@ def mob_anim(kind: str, d: dict, new_ids: bool, block_names, tbl=None) -> list |
                 return [["eb", "?"]]                      # (the caller reads the block names, then asks again)
         if d.get(17, (None,))[0] == SER_BOOL:
             out.append(["ec", int(d[17][1])])
+    elif kind == "end_crystal":                         # its beam's target (healing the dragon): [x, y, z] or None
+        if d.get(8, (None,))[0] == SER_OPT_BLOCK_POS:
+            out.append(["cbt", list(d[8][1]) if d[8][1] else None])
     elif kind == "shulker":                             # the face it's attached to, how far it peeks (0-100), its dye
         if d.get(16, (None,))[0] == 12:
             out.append(["sha", d[16][1]])
@@ -978,6 +997,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
         block_names: list | None = None                           # block state ids -> names (blocks broken)
         knots: dict[int, tuple] = {}                              # leash knots on fences: where they are
         hangs: dict[int, str] = {}                                # paintings and item frames in view
+        clouds: dict[int, str] = {}                               # lingering potions' and dragons' breath clouds
         new_ids = bool(version) and not str(version).startswith("1.")   # 26.x: animals' own data one index on
         items_of, comps_of = (tbl or {}).get("items") or [], (tbl or {}).get("components") or []
         watch = {x for x in (add_id, remove_id, data_id, anim_id, event_id, stime_id, game_id, pass_id, equip_id,
@@ -1074,6 +1094,10 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 if kinds_of[eid] == "evoker_fangs" and _k + 24 <= i + size:     # fangs coming up (in order)
                                     fx_, fy_, fz_ = _XYZ.unpack_from(b, _k)
                                     extras["events"].append([tick, None, "fang", [round(fx_, 2), round(fy_, 2), round(fz_, 2)]])
+                                if kinds_of[eid] == "area_effect_cloud" and _k + 24 <= i + size:   # a lingering cloud
+                                    cx_, cy_, cz_ = _XYZ.unpack_from(b, _k)
+                                    clouds[eid] = f"#aec#{eid}"
+                                    extras["events"].append([tick, clouds[eid], "aec", [round(cx_, 2), round(cy_, 2), round(cz_, 2)]])
                                 if kinds_of[eid] == "lightning_bolt" and _k + 24 <= i + size:   # a strike (seen from afar)
                                     lx, ly, lz = _XYZ.unpack_from(b, _k)
                                     extras["events"].append([tick, None, "lb", [round(lx, 2), round(ly, 2), round(lz, 2)]])
@@ -1119,6 +1143,14 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 last_move[eid] = tick
                         elif pid == data_id and size > 4:     # entity id, then (index, serializer, value)...
                             eid, k = _varint(b, k)
+                            if eid in clouds:                 # a cloud's radius (8), waiting (9), particle (10)
+                                cd = entity_data_all(b, k, i + size, parts=(tbl or {}).get("particles"))
+                                if cd.get(8, (None,))[0] == SER_FLOAT:
+                                    extras["events"].append([tick, clouds[eid], "aecr", round(cd[8][1], 3)])
+                                if cd.get(9, (None,))[0] == SER_BOOL:
+                                    extras["events"].append([tick, clouds[eid], "aecw", int(cd[9][1])])
+                                if cd.get(10, (None,))[0] == SER_PARTICLE:
+                                    extras["events"].append([tick, clouds[eid], "aecp", cd[10][1]])
                             if eid in hangs:                  # a painting's picture; an item frame's item and turn
                                 # (26.x: the facing first, index 8; then the picture, or the item and its turn)
                                 hd = entity_data_all(b, k, i + size, True, items_of, comps_of)
@@ -1405,12 +1437,14 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             for who in before_r - now:            # gets off
                                 extras["events"].append([tick, who, "r", ""])
                             riders[veh] = now
-                        elif pid == remove_id and (others or riders):
+                        elif pid == remove_id and (others or riders or clouds):
                             n, k = _varint(b, k)
                             for _ in range(min(n, 10_000)):
                                 eid, k = _varint(b, k)
                                 if eid in hangs:              # out of sight or taken down
                                     extras["events"].append([tick, hangs.pop(eid), "hgx", 1])
+                                if eid in clouds:             # a cloud gone (run out, or out of sight)
+                                    extras["events"].append([tick, clouds.pop(eid), "aecx", 1])
                                 for who in riders.pop(eid, ()) if extras is not None else ():
                                     extras["events"].append([tick, who, "r", ""])   # the vehicle went away
                                 if eid in others:
@@ -1655,7 +1689,7 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
     return files, warns
 
 
-EXACT_SUFFIX = ".exact43.json.gz"    # 43: evoker fangs ("fang" [x, y, z], in the order made); 42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs"); 41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1); 40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst"); 39: guardians' beams ("gt": whom, "" none); 38: critical hits ("cr" 4, magic 5, on whom they landed); 37: bells rung ("bl" [x, y, z, direction]; were taken for chests); 36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed; 35: shulkers ("sha" face, "spk" peek, "sco" dye); 34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34); 33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...]); 32: players' air ("air", of 300) and frozen ticks ("fz"); 31: sheep eating grass (entity event 10 in "ee"); 30: bees' flags ("bnf"), bees' anger, jukebox songs ("js"); 29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left); (28 also: entity events with particles, "ee"); 28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm"); 27: potion swirls ("ef" [[particle, ARGB], ...], faint); 26: maps in recorded item frames (their number); 25: particles the server sent ("pt"); 24: game modes ("gm"), sizes ("sc"); 23: enchantment glint and armour trims in items' looks; 22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems; 21: boats' paddles ("pl", "pr"); 20: copper golems' weathering ("weather"); 19: pistons ("pi"); 18: level events with particles ("le"); 17: mining cracks ("mc"), blocks broken ("bb"); 16: paintings and item frames ("hg", "hv", "hi", "hgx"); 15: leads ("lead"), signs written ("sg"); 14: tamed cats and wolves, collar colours; 13: mob variants (cat, wolf, cow...), villagers' type, job, level; 12: mobs' looks (baby, wool, horse variant, slime size, name); 11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths; 10: things thrown or shot, every tick; 9: shields' and banners' patterns in "eq"; 8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp"); 7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs"); 6: dropped items ("it", "gone"); 5: held items and armour; 4: riding
+EXACT_SUFFIX = ".exact44.json.gz"    # 44: lingering clouds ("aec" [x, y, z], "aecr" radius, "aecw" waiting, "aecp" [particle, ARGB], "aecx" gone), end crystals' beams ("cbt" [x, y, z] or None); 43: evoker fangs ("fang" [x, y, z], in the order made); 42: items' wear in the hotbar ("hb" [..., [damage, max or None]]), absorption ("abs"); 41: bats resting ("bres"), copper golems' state ("cgs"), rabbits hopping ("ee" 1); 40: parrots on shoulders ("shl", "shr": the parrot's colour, -1 none), parrots' colours ("variant"), armadillos' and sniffers' states ("ast", "sst"); 39: guardians' beams ("gt": whom, "" none); 38: critical hits ("cr" 4, magic 5, on whom they landed); 37: bells rung ("bl" [x, y, z, direction]; were taken for chests); 36: lightning ("lb"), fireworks ("fwx" explosions, "fwb" bursts), bobbers' owners ("fo"), end crystals followed; 35: shulkers ("sha" face, "spk" peek, "sco" dye); 34: mobs' moves ("cs", "cp", "eb", "ec", "gc", "wi", "hf"; "ee" 4 / 8 / 11 / 34); 33: experience ("xp" [bar, level, total]), effects ("eff" [[name, amplifier, duration ticks (-1 for ever), flags, from tick], ...]); 32: players' air ("air", of 300) and frozen ticks ("fz"); 31: sheep eating grass (entity event 10 in "ee"); 30: bees' flags ("bnf"), bees' anger, jukebox songs ("js"); 29: boss bars ("bo", all shown), wolves' anger ("ang", ticks left); (28 also: entity events with particles, "ee"); 28: the action bar ("ab"), titles ("ti", "st", "ta", "tc"), system messages ("sm"); 27: potion swirls ("ef" [[particle, ARGB], ...], faint); 26: maps in recorded item frames (their number); 25: particles the server sent ("pt"); 24: game modes ("gm"), sizes ("sc"); 23: enchantment glint and armour trims in items' looks; 22: falling blocks ("fb"), TNT, experience orbs, pick-ups ("pk"), totems; 21: boats' paddles ("pl", "pr"); 20: copper golems' weathering ("weather"); 19: pistons ("pi"); 18: level events with particles ("le"); 17: mining cracks ("mc"), blocks broken ("bb"); 16: paintings and item frames ("hg", "hv", "hi", "hgx"); 15: leads ("lead"), signs written ("sg"); 14: tamed cats and wolves, collar colours; 13: mob variants (cat, wolf, cow...), villagers' type, job, level; 12: mobs' looks (baby, wool, horse variant, slime size, name); 11: 26.3 swings (swing_animation), named mobs read on, eggs breaking aren't deaths; 10: things thrown or shot, every tick; 9: shields' and banners' patterns in "eq"; 8: chests opening ("ce" [x, y, z, viewers]), health and food ("hp"); 7: mobs' held items and armour, the recorded player's hotbar ("hb", "hs"); 6: dropped items ("it", "gone"); 5: held items and armour; 4: riding
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

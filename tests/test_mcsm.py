@@ -3977,6 +3977,24 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_cloud_and_crystal_beam_data(self):
+        """Entity data: an optional block position (an end crystal's beam target, packed 26 / 12 / 26 bits, signed)
+        and one particle with its colour (a lingering cloud's); mob_anim gives the crystal's "cbt"."""
+        from mcsm import paths
+        def packed(x, y, z):
+            return struct.pack(">Q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+        body = (bytes([8, paths.SER_OPT_BLOCK_POS, 1]) + packed(-1234, -60, 98765) + bytes([9, paths.SER_BOOL, 1])
+                + bytes([10, paths.SER_PARTICLE, 1]) + struct.pack(">I", 0xFF3366CC) + bytes([0xFF]))
+        d = paths.entity_data_all(body, 0, len(body), parts=["dust", "entity_effect"])
+        self.assertEqual(d[8], (paths.SER_OPT_BLOCK_POS, (-1234, -60, 98765)))
+        self.assertEqual(d[10], (paths.SER_PARTICLE, ["entity_effect", 0xFF3366CC]))
+        self.assertEqual(paths.mob_anim("end_crystal", d, True, None), [["cbt", [-1234, -60, 98765]]])
+        none = paths.entity_data_all(bytes([8, paths.SER_OPT_BLOCK_POS, 0, 0xFF]), 0, 4)
+        self.assertEqual(paths.mob_anim("end_crystal", none, True, None), [["cbt", None]])
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function ambClouds()", "function crystalBeamsStep()", '"wither_skull", [0, 35, -4, -8, -4, 8, 8, 8'):
+            self.assertIn(bit, page)
+
     def test_heads_turns_dragon_heads_trial_spawners(self):
         """Heads on the floor take all 16 turns (22.5 degrees), turned as a blockstate's y rotation turns (equal at 90);
         dragon heads go to the page with the way they face; trial spawners with their state."""
