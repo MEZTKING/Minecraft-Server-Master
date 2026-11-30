@@ -1469,7 +1469,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -1943,6 +1943,65 @@ function beamMesh(x, y, z, sections) {                  // BeaconRenderer: a squ
   });
   return g;
 }
+// The end portal's and end gateway's look (rendertype_end_portal: the End sky's picture and the portal's, layered 15
+// times for a portal and 16 for a gateway, each layer turned, scaled and sliding with the time, through the screen)
+const ENDP = { mats: {} };
+const CONDUIT_AXIS = new THREE.Vector3(0.5, 1, 0.5).normalize();
+function endPortalMat(layers) {
+  if (ENDP.mats[layers]) return ENDP.mats[layers];
+  const load = (p, alt) => { const t = new THREE.TextureLoader().load(`blocktex/0/${p}.png`, undefined, undefined,   // (26.3: a folder of its own)
+    () => { if (alt) new THREE.TextureLoader().load(`blocktex/0/${alt}.png`, o => { t.image = o.image; t.needsUpdate = true; }); }); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.colorSpace = THREE.NoColorSpace; return t; };
+  ENDP.sky = ENDP.sky || load("environment/end_sky"); ENDP.portal = ENDP.portal || load("entity/end_portal/end_portal", "entity/end_portal");
+  const m = new THREE.ShaderMaterial({
+    uniforms: { s0: { value: ENDP.sky }, s1: { value: ENDP.portal }, gt: { value: 0 }, layers: { value: layers } },
+    vertexShader: `varying vec4 vProj;
+      void main() { vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p;
+        vProj = vec4((p.x + p.w) * 0.5, (p.y + p.w) * 0.5, p.z, p.w); }`,
+    fragmentShader: `uniform sampler2D s0; uniform sampler2D s1; uniform float gt; uniform int layers; varying vec4 vProj;
+      const vec3 COLORS[16] = vec3[](vec3(0.022087, 0.098399, 0.110818), vec3(0.011892, 0.095924, 0.089485),
+        vec3(0.027636, 0.101689, 0.100326), vec3(0.046564, 0.109883, 0.114838), vec3(0.064901, 0.117696, 0.097189),
+        vec3(0.063761, 0.086895, 0.123646), vec3(0.084817, 0.111994, 0.166380), vec3(0.097489, 0.154120, 0.091064),
+        vec3(0.106152, 0.131144, 0.195191), vec3(0.097721, 0.110188, 0.187229), vec3(0.133516, 0.138278, 0.148582),
+        vec3(0.070006, 0.243332, 0.235792), vec3(0.196766, 0.142899, 0.214696), vec3(0.047281, 0.315338, 0.321970),
+        vec3(0.204675, 0.390010, 0.302066), vec3(0.080955, 0.314821, 0.661491));
+      const mat4 ST = mat4(0.5, 0.0, 0.0, 0.25, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+      mat2 rotZ(float r) { return mat2(cos(r), -sin(r), sin(r), cos(r)); }
+      mat4 layerM(float l) {
+        mat4 tr = mat4(1.0, 0.0, 0.0, 17.0 / l, 0.0, 1.0, 0.0, (2.0 + l / 1.5) * (gt * 1.5), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        mat2 r = rotZ(radians((l * l * 4321.0 + l * 9.0) * 2.0)); mat2 sc = mat2((4.5 - l / 4.0) * 2.0);
+        return mat4(sc * r) * tr * ST; }
+      void main() {
+        vec3 c = textureProj(s0, vProj).rgb * COLORS[0];
+        for (int i = 0; i < 16; i++) { if (i >= layers) break; c += textureProj(s1, vProj * layerM(float(i + 1))).rgb * COLORS[i]; }
+        gl_FragColor = vec4(c, 1.0); }` });
+  m.userData.endPortal = true; ENDP.mats[layers] = m; return m;
+}
+function endPortalMesh(x, y, z, gateway) {              // a portal: its top at 0.75 and bottom at 0.375; a gateway: a cube
+  const m = endPortalMat(gateway ? 16 : 15);
+  if (gateway) { const o = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m); o.position.set(x + 0.5, y + 0.5, z + 0.5); o.userData.kind = "endportal"; return o; }
+  const g = new THREE.Group(); g.userData.kind = "endportal";
+  for (const [h, rx] of [[0.75, -Math.PI / 2], [0.375, Math.PI / 2]]) {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), m); p.rotation.x = rx; p.position.set(x + 0.5, y + h, z + 0.5); g.add(p);
+  }
+  return g;
+}
+// An active conduit (ConduitRenderer): its cage (8 pixels, entity/conduit/cage) bobbing and turning round a slanted
+// axis, and its eye (entity/conduit/open_eye) facing you; the shell (still) is in the block's own mesh
+function conduitBox(tex, tw, th, u, v, x, y, z, w, h, d) {
+  const g = new THREE.Group(); g.rotation.x = Math.PI;  // (cubeGeo's model turned (x, -y, -z): turned back)
+  const mesh = new THREE.Mesh(cubeGeo(`conduit|${tex}`, [u, v, x, y, z, w, h, d, 0, 0, 0, false], tw, th),
+    new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.1, side: THREE.DoubleSide }));
+  texOnce(tex).then(t => { if (t) { mesh.material.map = t; mesh.material.needsUpdate = true; } });
+  g.add(mesh); return g;
+}
+function conduitMesh(x, y, z) {
+  const o = new THREE.Group(), cage = new THREE.Group(), eye = new THREE.Group();
+  cage.add(conduitBox("entity/conduit/cage", 32, 16, 0, 0, -4, -4, -4, 8, 8, 8));
+  const e = conduitBox("entity/conduit/open_eye", 16, 16, 0, 0, -4, -4, 0, 8, 8, 0); e.scale.setScalar(0.5 * 4 / 3); eye.add(e);
+  o.add(cage, eye); o.userData = { kind: "conduit", x, y, z, cage, eye };
+  return o;
+}
 function blockEntitiesStep() {
   if (!MOBM) return;                                    // (the models not here yet)
   // which: every piece's special blocks (a piece redrawn for a moment stands for its chunk)
@@ -1965,6 +2024,8 @@ function blockEntitiesStep() {
       const a = e.code.split(","), D = Math.PI / 180;
       let o = null;
       if (a[0] === "beam") o = beamMesh(e.x, e.y, e.z, a.slice(1).map(v => { const [c, h] = v.split(":"); return [parseInt(c, 16), +h]; }));
+      else if (a[1] === "endportal" || a[1] === "gateway") o = endPortalMesh(e.x, e.y, e.z, a[1] === "gateway");
+      else if (a[1] === "conduit") o = conduitMesh(e.x, e.y, e.z);
       else if (a[1] === "table" || a[1] === "lectern") {
         const book = rawModel("BOOK", "enchantment/enchanting_table_book"); if (!book) continue;
         o = new THREE.Group(); o.add(book); o.userData = { kind: a[1], book, x: e.x, y: e.y, z: e.z, open: 0, rot: 0, tRot: 0, at: null };
@@ -1982,6 +2043,7 @@ function blockEntitiesStep() {
   }
   // each frame: the books turn and open, the bells swing, the beams turn and scroll
   const age = T / 50;
+  for (const m of Object.values(ENDP.mats)) m.uniforms.gt.value = (age % 24000) / 24000;   // (GameTime)
   for (const o of BE.g.children) {
     const u = o.userData;
     if (u.kind === "table") {                           // EnchantTableBlockEntity: open towards a player within 3 blocks
@@ -1996,6 +2058,13 @@ function blockEntitiesStep() {
       const P = u.book.userData.parts, fl = (Math.sin(age * 0.07) + 1) / 2;
       bookPose(P, age, fl, 1 - fl, u.open);
     } else if (u.kind === "lectern") bookPose(u.book.userData.parts, 0, 0.1, 0.9, 1.2);
+    else if (u.kind === "endportal") continue;
+    else if (u.kind === "conduit") {                    // bobbing (sin(t / 10) / 2 + 1/2, squared plus itself), turning
+      let f = Math.sin(age * 0.1) / 2 + 0.5; f = f * f + f;
+      u.cage.position.set(u.x + 0.5, u.y + 0.3 + f * 0.2, u.z + 0.5);
+      u.cage.quaternion.setFromAxisAngle(CONDUIT_AXIS, age * -0.0375);
+      u.eye.position.set(u.x + 0.5, u.y + 0.3 + f * 0.2, u.z + 0.5); u.eye.quaternion.copy(camera.quaternion);
+    }
     else if (u.kind === "bell") {                       // BellRenderer: rung, it swings away from the hit for 50 ticks
       const P = u.bell.userData.parts, body = P.bell_body; if (!body) continue;
       let ring = null;
@@ -7686,6 +7755,14 @@ const AMB_P16 = d => Math.max(0, 16 - Math.abs(d)) / 256, AMB_P32 = d => Math.ma
 function ambGameTick() {
   const cx = Math.floor(camera.position.x), cy = Math.floor(camera.position.y), cz = Math.floor(camera.position.z);
   for (const s of AMB.src) {
+    if (s.c.kind === "spawner") {                        // BaseSpawner.clientTick: a player within 16 blocks
+      let near = false;
+      for (const m of Object.values(markers)) { const p = m.group.position;
+        if (m.group.visible && (p.x - s.x - 0.5) ** 2 + (p.y - s.y - 0.5) ** 2 + (p.z - s.z - 0.5) ** 2 < 256) { near = true; break; } }
+      if (near || AMB.extra.includes(s)) { ambSmoke(s.x + R(), s.y + R(), s.z + R()); ambFlame(s.x + R(), s.y + R(), s.z + R()); }
+      continue;
+    }
+    if (s.c.kind === "be") continue;
     if (s.c.kind === "campfire" && R() < 0.11) {         // CampfireBlockEntity: every tick, wherever it is
       const sig = s.c.n[0] === 1;
       for (let i = Math.floor(R() * 2) + 2; i > 0; i--)

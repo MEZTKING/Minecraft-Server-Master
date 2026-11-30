@@ -3977,6 +3977,50 @@ class TestRealBlocks(unittest.TestCase):
         body = bytes([22, paths.SER_VARLONG]) + bytes([0xFF] * 9) + bytes([1]) + bytes([0xFF])
         self.assertEqual(paths.entity_data_all(body, 0, len(body))[22], (paths.SER_VARLONG, -1))
 
+    def test_end_portals_conduits_spawners(self):
+        """End portals and gateways aren't left out (no model: the page draws them, "be,endportal" / "be,gateway"); a
+        conduit has its shell, and its cage ("be,conduit") only in water with 16 frame blocks; spawners flame."""
+        from mcsm import blockmesh as bm
+        self.assertEqual(bm.ambient_code("end_portal", {}), "be,endportal")
+        self.assertEqual(bm.ambient_code("end_gateway", {}), "be,gateway")
+        self.assertEqual(bm.ambient_code("spawner", {}), "spawner")
+        infos = [{"name": "water", "kind": "water"}, {"name": "conduit", "kind": "model", "water": True},
+                 {"name": "prismarine", "kind": "cube"}]
+        world = {(0, 0, 0): 1}
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    world.setdefault((dx, dy, dz), 0)
+        ring = [(dx, dy, dz) for dx in range(-2, 3) for dy in range(-2, 3) for dz in range(-2, 3)
+                if (abs(dx) > 1 or abs(dy) > 1 or abs(dz) > 1) and ((dx == 0 and 2 in (abs(dy), abs(dz)))
+                    or (dy == 0 and 2 in (abs(dx), abs(dz))) or (dz == 0 and 2 in (abs(dx), abs(dy))))]
+        self.assertEqual(len(ring), 42)                    # the game's three rings
+        for p in ring[:15]:
+            world[p] = 2
+        block = lambda x, y, z: world.get((x, y, z))
+        self.assertFalse(bm.conduit_active(0, 0, 0, block, infos))     # 15 frame blocks: not enough
+        world[ring[15]] = 2
+        self.assertTrue(bm.conduit_active(0, 0, 0, block, infos))
+        world[(1, 1, 1)] = None
+        self.assertFalse(bm.conduit_active(0, 0, 0, block, infos))     # out of the water
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "c.jar")
+            with zipfile.ZipFile(path, "w") as zf:
+                for n in ("end_portal", "conduit"):
+                    zf.writestr(f"assets/minecraft/blockstates/{n}.json", json.dumps({"variants": {"": {"model": f"minecraft:block/{n}"}}}))
+                    zf.writestr(f"assets/minecraft/models/block/{n}.json", json.dumps({"textures": {"particle": "block/obsidian"}}))
+                zf.writestr("assets/minecraft/textures/entity/conduit/base.png", bytes([0x89]) + b"PNG")
+            lk = bm.Look(path)
+            portal = lk.infos[lk.info("minecraft:end_portal")]
+            self.assertEqual((portal["quads"], portal["fx"], portal["opaque"]), ([], "be,endportal", False))
+            shell = [q for q in lk.infos[lk.info("minecraft:conduit[waterlogged=true]")]["quads"] if q]
+            self.assertEqual(len(shell), 6)
+            xs = [q[3 + 3 * k] for q in shell for k in range(4)]
+            self.assertEqual((min(xs), max(xs)), (0.3125, 0.6875))  # 6 pixels in the middle
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_chests_from_chest_model(self):
         """Chests come from the game's chest model: a double chest's half has its own picture and 18 faces (bottom, lid,
         half a latch), turned to face its way; the lid's top is the picture's 28-42 x 0-14 (single chest)."""

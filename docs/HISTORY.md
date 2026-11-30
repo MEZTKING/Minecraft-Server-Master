@@ -220,6 +220,9 @@ map's big flat polygons; each piece of real blocks then rises up out of the grou
 a glowing block grid, in about a second and a half. Pieces updated to another moment just change. Untick it to
 have them simply appear.
 
+**End portals and gateways** show the game's starfield; **conduits** show their shell, and their turning cage and
+eye when built into a prismarine frame under water; **spawners** smoke and flame when a player is near.
+
 **Chests** look like the game's (a double chest has one latch in the middle). **Where you are:** the panel shows
 your coordinates, chunk and facing; type `x y z` (or `x z`) in "Go to" to jump there; F3 shows the game's
 coordinates lines. The area round where you're looking is loaded ahead, so moving a little finds it ready.

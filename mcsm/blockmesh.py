@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 16                    # bump when the output changes (cached tiles are built again); 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 17                    # bump when the output changes (cached tiles are built again); 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -370,7 +370,39 @@ def ambient_code(name: str, props: dict) -> str | None:
         return f"be,lectern,{props.get('facing', 'north')}"
     if name == "bell":
         return f"be,bell,{props.get('facing', 'north')},{props.get('attachment', 'floor')}"
+    if name == "end_portal":                            # TheEndPortalRenderer / the end gateway's: the page's shader
+        return "be,endportal"
+    if name == "end_gateway":
+        return "be,gateway"
+    if name == "spawner":                               # BaseSpawner.clientTick: smoke and a flame each tick near a player
+        return "spawner"
     return None
+
+
+# blocks a conduit's frame is made of (ConduitBlockEntity.VALID_BLOCKS)
+CONDUIT_FRAME = ("prismarine", "prismarine_bricks", "sea_lantern", "dark_prismarine")
+
+
+def conduit_active(x: int, y: int, z: int, block, infos) -> bool:
+    """ConduitBlockEntity.updateShape: water in the 3 x 3 x 3 round it (itself waterlogged) and at least 16 frame
+    blocks on the three rings 2 out (the places with one coordinate 0 and another +-2)."""
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                i = block(x + dx, y + dy, z + dz)
+                if i is None or not (infos[i]["kind"] == "water" or infos[i].get("water")):
+                    return False
+    n = 0
+    for dx in range(-2, 3):
+        for dy in range(-2, 3):
+            for dz in range(-2, 3):
+                ax, ay, az = abs(dx), abs(dy), abs(dz)
+                if (ax > 1 or ay > 1 or az > 1) and ((dx == 0 and (ay == 2 or az == 2)) or (dy == 0 and (ax == 2 or az == 2))
+                                                     or (dz == 0 and (ax == 2 or ay == 2))):
+                    i = block(x + dx, y + dy, z + dz)
+                    if i is not None and infos[i]["name"] in CONDUIT_FRAME:
+                        n += 1
+    return n >= 16
 
 
 # Beds before 26.2 (drawn by the game's BedRenderer from entity/bed/<colour>.png): 26.2's bed block model's shape,
@@ -620,6 +652,21 @@ class Look:
                 quads.append(q)
         return quads
 
+    def _conduit_shell(self) -> list:
+        """ConduitRenderer's SHELL (texOffs 0, 0; a 6-pixel box in the block's middle; entity/conduit/base, 32 x 16)."""
+        if not self.has_texture("entity/conduit/base"):
+            return []
+        tid, quads = self._tid("entity/conduit/base"), []
+        for face in box_faces(0, 0, -3, -3, -3, 6, 6, 6, off=(8, 8, 8)):
+            q = [tid, -1, 1]
+            for (mx, my, mz), _uv in face:
+                q += [round(mx / 16, 5), round(my / 16, 5), round(mz / 16, 5)]
+            for _p, (tu, tv) in face:
+                q += [round(tu / 32, 5), round(tv / 16, 5)]
+            q.append(0)
+            quads.append(q)
+        return quads
+
     def _special(self, name: str, props: dict) -> list | None:
         """Stand-ins for block entities whose look isn't a model in the jar:
         ``[elements, textures, (texture width, height), x rotation, y rotation]``."""
@@ -820,12 +867,14 @@ class Look:
                 if special:
                     els, texs, size, xr, yr = special
                     quads = self._element_quads(els, texs, xr, yr, tex_size=size)
+            if not quads and name == "conduit":           # ConduitRenderer's shell (still: a conduit without its frame)
+                quads = self._conduit_shell()
             if not quads and not applies and not bs:      # no blockstate file (an unknown block): a plain cube
                 tex = f"block/{name}" if self.has_texture(f"block/{name}") else None
                 if tex:
                     quads = self._element_quads([{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
                         k: {"texture": tex, "cullface": k} for k in FACE_NAMES}}], {})
-        if not quads:
+        if not quads and name not in ("end_portal", "end_gateway"):   # (those two: the page draws them)
             self.index[state] = None
             return None
         # a full cube: six whole faces, one on each side of the block (then culled by the neighbour on that side)
@@ -1597,6 +1646,9 @@ def build(root: str, world: str, points: list[tuple[float, float]], look: Look, 
                     add_fx(x, y, z, code, fall(x, y, z) + 64 * (tint(x, y, z, info["tint"]) if info.get("tint") else 0))
             else:
                 add_fx(x, y, z, code)
+        elif info["name"] == "conduit":                # an active conduit: the page draws its cage and eye
+            if conduit_active(x, y, z, block, infos):
+                add_fx(x, y, z, "be,conduit")
         elif info["name"] == "beacon":                 # an active beacon's beam (BeaconBlockEntity.tick)
             beam = beacon_beam(x, y, z, block, infos)
             if beam:
