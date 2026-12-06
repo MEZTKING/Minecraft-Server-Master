@@ -51,6 +51,7 @@ import json
 import os
 import re
 import struct
+import threading
 import zipfile
 from datetime import datetime
 from typing import Callable, Iterator
@@ -728,7 +729,40 @@ _VARINT_COMPONENTS = {"max_stack_size", "max_damage", "damage", "rarity", "repai
 DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
         "blue", "brown", "green", "red", "black")
 # the recording's own registries (from its configuration packets), for components that name entries by number
-REGISTRIES: dict = {}
+class _PerThread:
+    """A dict of its own for each thread (recordings are decoded three at a time: one's registries mustn't be read
+    as another's)."""
+    _l = threading.local()
+
+    def _d(self) -> dict:
+        d = getattr(self._l, "d", None)
+        if d is None:
+            d = self._l.d = {}
+        return d
+
+    def get(self, k, default=None):
+        return self._d().get(k, default)
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def __setitem__(self, k, v):
+        self._d()[k] = v
+
+    def __contains__(self, k):
+        return k in self._d()
+
+    def update(self, *a, **kw):
+        self._d().update(*a, **kw)
+
+    def keys(self):
+        return self._d().keys()
+
+    def clear(self):
+        self._d().clear()
+
+
+REGISTRIES = _PerThread()
 
 
 def registry_names(packet: bytes, registry: str) -> list[str] | None:
@@ -1079,6 +1113,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
     Flashback replays.
     """
     from . import protocol as proto_mod
+    REGISTRIES.clear()                   # (this recording's own registries: none carried from the last one read here)
     players = players or {}
     probe: dict[int, list] = {}          # packet id -> [(tick, first i64)] while looking for the world clock
     time_pid: int | None = None
@@ -1569,8 +1604,9 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             elif bname == "decorated_pot":               # hit or filled (action 1): its wobble, not a lid
                                 if b[k + 8] == 1:
                                     extras["events"].append([tick, None, "pw", list(block_pos(pos)) + [b[k + 9]]])
-                            elif b[k + 8] == 1:
-                                extras["events"].append([tick, None, "ce", list(block_pos(pos)) + [b[k + 9]]])
+                            elif b[k + 8] == 1:                          # (which: ender chests and shulker boxes sound their own)
+                                extras["events"].append([tick, None, "ce", list(block_pos(pos)) + [b[k + 9]]
+                                                         + ([bname] if bname in ("ender_chest",) or bname.endswith("shulker_box") else [])])
                         elif pid == link_id and size >= 9:    # a lead: the tied mob and who (or which knot) holds it
                             tied, holder = struct.unpack_from(">ii", b, k)
                             if tied in others and others[tied].startswith("#"):
@@ -1950,7 +1986,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   52: level events that are only a sound ("le": LEVEL_SOUNDS)
 #   53: what hurt them ("hurt": the damage type's name from damage_event, 1 when not known)
 #   54: wolves', cats', cows', pigs' and chickens' voices ("sv": their sound variant, e.g. puglin, moody, big)
-EXACT_SUFFIX = ".exact54.json.gz"
+#   55: 1.21 wolves' voices by slot; ender chests' and shulker boxes' lids named ("ce" [x, y, z, viewers, name])
+EXACT_SUFFIX = ".exact55.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

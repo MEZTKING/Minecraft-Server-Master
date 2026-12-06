@@ -1427,6 +1427,8 @@ function livePreviewStep(now) {
     for (const [k, c] of latest) {
       const ch = LIVE.chunks.get(`${c[1] >> 4},${c[3] >> 4}`);
       if (ch && ch.t >= c[0]) continue;                    // (its chunk already shows it)
+      const pc = REAL.tiles.get(`${Math.floor(c[1] / REAL_TILE)},${Math.floor(c[3] / REAL_TILE)}`);
+      if (pc && pc.moment && pc.mt != null && pc.mt >= c[0]) continue;   // (its piece, rebuilt since, shows it)
       if (!c[4] || /^(air|cave_air|void_air)$/.test(c[4])) continue;
       // (a door opening, a torch or slab placed: no whole-block stand-in, which would flash as a cube; it shows when
       // its chunk is rebuilt)
@@ -1435,7 +1437,7 @@ function livePreviewStep(now) {
       want.set(`${k}|${c[4]}`, c);
     }
   }
-  for (const [k, o] of LIVEPRE.shown) if (!want.has(k)) { LIVEPRE.group.remove(o); o.geometry.dispose(); LIVEPRE.shown.delete(k); }
+  for (const [k, o] of LIVEPRE.shown) if (!want.has(k)) { LIVEPRE.group.remove(o); o.geometry.dispose(); o.material.dispose(); LIVEPRE.shown.delete(k); }
   for (const [k, c] of want) {
     if (LIVEPRE.shown.has(k)) continue;
     const fluid = /^(water|lava)$/.test(c[4]);
@@ -1450,8 +1452,9 @@ async function liveStep(now) {
   const mt = momentTime(), dim = $("#dim").value;
   if (mt === null) { for (const k of [...LIVE.chunks.keys()]) liveDrop(k); return; }
   const wkey = `${dim}|${EXACT.lo}|${EXACT.hi}`;
-  if (wkey !== LIVE.key && !LIVE.loading) {               // the changes in this playback window
+  if (wkey !== LIVE.key && !LIVE.loading && !(LIVE.failAt > performance.now() - 5000)) {   // the changes in this window
     LIVE.loading = true;
+    if (LIVE.key && LIVE.key.split("|")[0] !== dim) { LIVE.list = []; LIVE.byChunk = new Map(); }   // (another dimension's: gone)
     try {
       const r = await (await fetch(`api/momentchanges/${dim.replace("minecraft:", "")}/${EXACT.lo}/${EXACT.hi}`)).json();
       LIVE.byChunk = new Map(); LIVE.list = r.changes || [];
@@ -1461,7 +1464,7 @@ async function liveStep(now) {
         LIVE.byChunk.get(k).push(t);
       }
       LIVE.key = wkey;
-    } catch (e) { /* try again next time */ }
+    } catch (e) { LIVE.failAt = performance.now(); }      // (tried again in 5 s)
     finally { LIVE.loading = false; }
     return;
   }
@@ -8592,7 +8595,8 @@ function toggleSound(c) {
   for (let i = Math.min(i0 + 64, L.length - 1); i >= Math.max(0, i0 - 4000); i--)
     if (L[i] !== c && L[i][0] < c[0] && L[i][1] === c[1] && L[i][2] === c[2] && L[i][3] === c[3]) { before = L[i]; break; }
   if (before && before[4] === c[4] && before[5] === c[5]) return true;   // (the same again: another recording, an update)
-  if (before ? before[4] !== c[4] : c[5] !== 1) return false;   // (newly placed: its place sound)
+  if (before && before[4] !== c[4]) return false;          // (newly placed where something else was: its place sound)
+  // (nothing earlier in reach: most often opened or shut long before, so taken as used rather than placed)
   const n = c[4], on = c[5] === 1;
   if (!sndOnce(`t|${c[1]},${c[3]}|${Math.round(c[0] / 150)}`)) return true;
   const mat = /^iron_/.test(n) ? "iron" : /copper/.test(n) ? "copper" : /^bamboo/.test(n) ? "bamboo_wood"
@@ -8657,15 +8661,18 @@ function jukeboxStep(playing) {
   }
   for (const [k, m] of MUSIC) { const w = want.get(k);
     if (!w || !w.v[3] || m.key !== `${w.t}|${w.v[3]}`) { try { m.src && m.src.stop(); } catch (e) {}
-      m.gain.disconnect(); m.pan.disconnect(); if (m.file) SND.bufs.delete(m.file); MUSIC.delete(k); } }
+      m.gain.disconnect(); m.pan.disconnect(); MUSIC.delete(k); } }
+  for (const f of [...SND.bufs.keys()]) if (f.startsWith("records/") && ![...MUSIC.values()].some(m => m.file === f) && f !== SND.lastDisc) SND.bufs.delete(f);
   for (const [k, { t, v }] of want) {
     if (!v[3]) continue;
     const cam = camera.position, d = Math.hypot(v[0] + 0.5 - cam.x, v[1] + 0.5 - cam.y, v[2] + 0.5 - cam.z);
+    if (d > 64 && !MUSIC.has(k)) continue;                 // (out of hearing: not loaded)
     let gain = Math.max(0, 1 - d / 64);
     let m = MUSIC.get(k);
     if (!m) {
       const list = SND.table[`music_disc.${v[3]}`]; if (!list || !list.length) continue;
       m = { key: `${t}|${v[3]}`, src: null, gain: SND.ctx.createGain(), pan: SND.ctx.createStereoPanner(), file: list[0][0], vol: list[0][2] || 1 };
+      SND.lastDisc = list[0][0];                           // (kept through a pause; another disc lets it go)
       m.gain.connect(m.pan); m.pan.connect(SND.master); MUSIC.set(k, m);
       sndBuffer(list[0][0]).then(buf => {
         const off = (T - t) / 1000;
@@ -8833,7 +8840,7 @@ function soundStep(now) {
   musicStep(now, playing);
   jukeboxStep(playing);                                    // (paused or jumping: stopped; picked up again from its place)
   // 5. back in time or a jump: what was heard is forgotten, so it's heard again when played again
-  if (dT < 0 || dT > Math.max(60, real * 4 + 20)) { SND.seen.clear(); SND.placed.clear(); }
+  if (dT < 0 || dT > Math.max(60, real * 4 + 20)) { SND.seen.clear(); SND.placed.clear(); SND.rainAt = -Infinity; SND.chests.clear(); }
   if (!playing) { SND.steps.clear(); return; }
   if (SND.seen.size > 4000) for (const [k, t] of SND.seen) if (Math.abs(T - t) > 10_000) SND.seen.delete(k);
   const ticks = dT / 50, cam = camera.position, near = p => p && Math.abs(p.x - cam.x) < 48 && Math.abs(p.z - cam.z) < 48;
@@ -8871,7 +8878,8 @@ function soundStep(now) {
     span(ev.ce, (t, v) => {                                // a chest's lid: opening when someone looks in, shutting when the last one leaves
       const k = `${v[0]},${v[1]},${v[2]}`, was = SND.chests.get(k) || 0; SND.chests.set(k, v[3]);
       if ((was === 0) !== (v[3] === 0) && sndOnce(`c|${k}|${Math.round(t / 200)}`))
-        sndPlay(v[3] > 0 ? "block.chest.open" : "block.chest.close", v[0] + 0.5, v[1] + 0.5, v[2] + 0.5, 0.5, sndR() * 0.1 + 0.9); });
+        sndPlay(`block.${v[4] === "ender_chest" ? "ender_chest" : /shulker_box$/.test(v[4] || "") ? "shulker_box" : "chest"}.${v[3] > 0 ? "open" : "close"}`,
+          v[0] + 0.5, v[1] + 0.5, v[2] + 0.5, 0.5, sndR() * 0.1 + 0.9); });
     span(ev.lb, (t, v) => { if (sndOnce(`l|${Math.round(t / 500)}`)) {   // LightningBolt: thunder heard everywhere, the strike near
       sndPlay("entity.lightning_bolt.thunder", null, null, null, 1, 0.8 + sndR() * 0.2);
       sndPlay("entity.lightning_bolt.impact", v[0], v[1], v[2], 2, 0.5 + sndR() * 0.2); } });

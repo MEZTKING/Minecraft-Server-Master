@@ -1004,8 +1004,10 @@ class HistoryMap(TerrainServer):
                 if kind in ("eq", "hb"):                  # one state per slot: "eq:mainhand", "hb:0" (hotbar)...
                     kind, value = f"{kind}:{value[0]}", value[1:]
                 slotted = kind.startswith(("eq:", "hb:"))
-                if (kind in ("f", "p", "h", "r", "it", "hs", "hp", "baby", "wool", "variant", "size", "name", "vd", "ar", "ig", "asf", "asp", "tame", "collar", "lead", "hg", "hv", "hi", "hgx", "weather", "pl", "pr", "fb", "gm", "sc", "ef", "ang", "bo", "bnf", "air", "fz", "xp", "eff", "cp", "eb", "ec", "gc", "wi", "hf", "sha", "spk", "sco", "fo", "fwx", "gt", "shl", "shr", "ast", "sst", "bres", "cgs", "abs")
-                        or slotted) and t < t0:                # (mobs' looks: kept from when they were first seen)
+                if kind == "js" and t < t0 and isinstance(value, list) and len(value) >= 3:
+                    kind = ("js",) + tuple(value[:3])           # (a jukebox's song: the last one at each jukebox)
+                if (kind in ("f", "p", "h", "r", "it", "hs", "hp", "baby", "wool", "variant", "size", "name", "vd", "ar", "ig", "asf", "asp", "tame", "collar", "lead", "hg", "hv", "hi", "hgx", "weather", "pl", "pr", "fb", "gm", "sc", "ef", "ang", "bo", "bnf", "air", "fz", "xp", "eff", "cp", "eb", "ec", "gc", "wi", "hf", "sha", "spk", "sco", "fo", "fwx", "gt", "shl", "shr", "ast", "sst", "bres", "cgs", "abs", "sv")
+                        or slotted or isinstance(kind, tuple)) and t < t0:                # (mobs' looks: kept from when they were first seen)
                     if (name, kind) not in state_before or state_before[(name, kind)][0] < t:
                         state_before[(name, kind)] = (t, value)
                 elif (slotted or kind in ("hs", "hp")) and t > t1:
@@ -1016,6 +1018,8 @@ class HistoryMap(TerrainServer):
                     if kind == "sm":                    # several messages in one tick: each its own (1 ms apart)
                         while t in dk and dk[t] != value:
                             t += 1
+                    if kind == "hurt" and isinstance(dk.get(t), str) and not isinstance(value, str):
+                        continue                        # (the damage type kept over hurt_animation's plain 1)
                     dk[t] = value
             for tick, kind, value, rate in data.get("world", []):
                 t = when(tick)
@@ -1040,6 +1044,7 @@ class HistoryMap(TerrainServer):
                 (own if w is None else seen).setdefault(name, []).append(
                     [t, row[3], row[4], row[5], data["dims"][row[2]], row[6], row[7], row[8]])
         for (name, kind), (t, value) in state_before.items():
+            kind = kind[0] if isinstance(kind, tuple) else kind
             events.setdefault(name, {}).setdefault(kind, {}).setdefault(t, value)
         # equipment seen only later in a recording (its own player's is listed every 5 minutes): assume it was worn
         # from the start of the window (armour and tools rarely change without a new listing)
@@ -1202,7 +1207,15 @@ class HistoryMap(TerrainServer):
             out += [change_row(ms, x, y, z, str(new or ""))
                     for ms, x, y, z, new, _old in lg.changes(dim, -far, -far, far, far, t0, t1)]
         out.sort()
-        return {"changes": out}
+        last, kept = {}, []                            # the same change seen twice (two recordings, the Ledger): once
+        for row in out:
+            k = (row[1], row[2], row[3])
+            prev = last.get(k)
+            if prev is not None and prev[4:] == row[4:] and row[0] - prev[0] < 2000:
+                continue
+            last[k] = row
+            kept.append(row)
+        return {"changes": kept}
 
     def _maps_dir(self) -> str:
         return os.path.join(os.path.dirname(self.cache_dir or paths_mod.default_cache_dir()), "maps")

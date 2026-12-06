@@ -1329,6 +1329,22 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round2_fixes(self):
+        """Round 2: registries per thread, voices and jukebox songs carried, changes seen twice once, cache version."""
+        import threading
+        from mcsm import paths
+        paths.REGISTRIES["only_here"] = ["x"]
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(paths.REGISTRIES.get("only_here"))); t.start(); t.join()
+        self.assertEqual(seen, [None])
+        self.assertTrue(paths.EXACT_SUFFIX.startswith(".exact55"))
+        src = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "history.py"), encoding="utf-8").read()
+        for bit in ('"abs", "sv")', 'kind = ("js",) + tuple(value[:3])', "prev[4:] == row[4:] and row[0] - prev[0] < 2000"):
+            self.assertIn(bit, src)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("pc.mt >= c[0]) continue", "SND.rainAt = -Infinity", 'v[4] === "ender_chest"', "LIVE.failAt"):
+            self.assertIn(bit, page)
+
     def test_audit_fixes(self):
         """Fable's audit: whole ticks carried, the same door state silent, slots by version, Automatic not saved."""
         from mcsm import paths
