@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Hurt sounds by what hurt them (burning, drowning, freezing, berry bushes, thorns), a bad fall's thud.
+
 - **2026-12-06:** Blocks with several models varied per block as the game does; swamp grass in two greens; default
   skins by UUID; texture animation once a tick.
 

@@ -1185,14 +1185,15 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                     size = _U32.unpack_from(b, i)[0]
                     i += 4
                     if aid == cf and ex_on and size > 20 and (b"banner_pattern" in b[i:i + 64] or b"_variant" in b[i:i + 64]
-                                                               or b"trim_" in b[i:i + 64] or b"jukebox_song" in b[i:i + 64]):
+                                                               or b"trim_" in b[i:i + 64] or b"jukebox_song" in b[i:i + 64]
+                                                               or b"damage_type" in b[i:i + 64]):
                         try:                         # the registry's name: after the packet id, a string
                             ln, kk = _varint(b, i + 1)
                             reg = bytes(b[kk:kk + ln]).decode("utf-8", "replace")
                         except IndexError:
                             reg = ""
                         if reg.startswith("minecraft:") and (reg.endswith("_variant") or reg.endswith("banner_pattern")
-                                                             or reg.endswith(("trim_material", "trim_pattern", "jukebox_song"))):
+                                                             or reg.endswith(("trim_material", "trim_pattern", "jukebox_song", "damage_type"))):
                             names = registry_names(bytes(b[i:i + size]), reg)
                             if names:
                                 REGISTRIES[reg.split(":", 1)[1]] = names
@@ -1386,7 +1387,15 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                         elif pid in hurt_ids and size > 2:    # damage_event / hurt_animation: entity id first
                             eid, k = _varint(b, k)
                             if eid == me or eid in others:
-                                extras["events"].append([tick, None if eid == me else others[eid], "hurt", 1])
+                                how = 1                             # damage_event: then the damage type's id
+                                if pid == pk.get("damage_event") and k < i + size:
+                                    try:
+                                        types = REGISTRIES.get("damage_type") or []
+                                        tid = _varint(b, k)[0]
+                                        how = types[tid].split(":", 1)[-1] if 0 <= tid < len(types) else 1
+                                    except IndexError:
+                                        pass
+                                extras["events"].append([tick, None if eid == me else others[eid], "hurt", how])
                         elif pid == event_id and size >= 6:   # entity_event: i32 entity id, status (3 = died)
                             eid = struct.unpack_from(">i", b, k)[0]
                             # (status 3 is also an egg or snowball breaking: only players and mobs die)
@@ -1928,7 +1937,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
 #   51: decorated pots wobbling ("pw" [x, y, z, style: 0 positive, 1 negative]; were read as chests opening)
 #   52: level events that are only a sound ("le": LEVEL_SOUNDS)
-EXACT_SUFFIX = ".exact52.json.gz"
+#   53: what hurt them ("hurt": the damage type's name from damage_event, 1 when not known)
+EXACT_SUFFIX = ".exact53.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

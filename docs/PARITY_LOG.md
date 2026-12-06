@@ -15,6 +15,14 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (7):** (keep going)
+- What hurt them: the damage_event's damage type (its registry read from the recording's configuration, like
+  jukebox songs: 51 types) kept as the "hurt" value (`EXACT_SUFFIX` `.exact53`). A player's hurt sound by its
+  effects (DamageEffects): burning (in_fire, on_fire, lava, hot_floor, campfire, fireballs) hurt_on_fire, drown
+  hurt_drown, freeze hurt_freeze, sweet_berry_bush hurt_sweet_berry_bush, thorns enchant.thorns.hit; a fall that
+  hurt also its big_fall thud (the game's, played as they land). Checked on two of the owner's recordings (2026-10-21
+  and 10-24, 900 MB each): 321 and 367 hurts named, mostly fall, hot_floor, drown, lava, on_fire, mob_attack.
+
 **Owner, 2026-12-06 (6):** (keep going) Three of the "still approximate" items, each checked against the game's own
 code run from the 26.3 jar (Java 25 on this PC):
 - Weighted block models (grass, dirt, sand, stone, netherrack... turned or varied): picked per block as the game

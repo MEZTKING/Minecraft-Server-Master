@@ -8835,8 +8835,17 @@ function soundStep(now) {
   for (const [label, ev] of Object.entries(EXACT.ev)) {
     const span = (f, fn) => { if (!f) return; for (let i = lower(f, t0, r => r[0]); i < f.length && f[i][0] <= T; i++) fn(f[i][0], f[i][1]); };
     const kind = sndKind(label), p = sndWhere(label);
-    span(ev.hurt, (t, v) => { if (p && near(p) && sndOnce(`h|${label}|${Math.round(t / 100)}`))
-      sndPlay(SND.table[`entity.${kind}.hurt`] ? `entity.${kind}.hurt` : "entity.generic.hurt", p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1); });
+    span(ev.hurt, (t, v) => { if (!p || !near(p) || !sndOnce(`h|${label}|${Math.round(t / 100)}`)) return;
+      // a player's hurt sound by what hurt them (DamageEffects: burning, drowning, freezing, berry bushes, thorns)
+      if (typeof v !== "string") { const i = lower(ev.hurt, t - 100, r => r[0]); for (let j = i; j < ev.hurt.length && ev.hurt[j][0] <= t + 100; j++) if (typeof ev.hurt[j][1] === "string") { v = ev.hurt[j][1]; break; } }
+      const fx = kind !== "player" || typeof v !== "string" ? null : v === "thorns" ? "enchant.thorns.hit" : v === "drown" ? "entity.player.hurt_drown"
+        : /^(in_fire|on_fire|lava|hot_floor|campfire|fireball|unattributed_fireball)$/.test(v) ? "entity.player.hurt_on_fire"
+        : v === "sweet_berry_bush" ? "entity.player.hurt_sweet_berry_bush" : v === "freeze" ? "entity.player.hurt_freeze" : null;
+      sndPlay(fx || (SND.table[`entity.${kind}.hurt`] ? `entity.${kind}.hurt` : "entity.generic.hurt"), p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1);
+      // a fall that hurt: the thud the game plays as they land (LivingEntity.causeFallDamage; damage only past 3 blocks,
+      // the big one past 4: most falls that hurt)
+      if (v === "fall") sndPlay(kind === "player" ? "entity.player.big_fall" : SND.table[`entity.${kind}.big_fall`] ? `entity.${kind}.big_fall`
+        : "entity.generic.big_fall", p.x, p.y, p.z, 1, 1); });
     span(ev.d, (t, v) => { if (v && p && near(p) && sndOnce(`d|${label}|${Math.round(t / 1000)}`))
       sndPlay(SND.table[`entity.${kind}.death`] ? `entity.${kind}.death` : "entity.generic.death", p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1); });
     span(ev.bb, (t, v) => { if (sndOnce(`b|${v[0]},${v[1]},${v[2]}|${Math.round(t / 200)}`))   // SoundType: (volume + 1) / 2, pitch x 0.8

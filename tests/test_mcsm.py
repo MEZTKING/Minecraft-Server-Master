@@ -1329,6 +1329,14 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_hurt_by_damage_type(self):
+        """A player's hurt sound by the damage type the damage_event names."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('"entity.player.hurt_on_fire"', '"entity.player.hurt_drown"', '"entity.player.hurt_freeze"', '"enchant.thorns.hit"'):
+            self.assertIn(bit, page)
+        src = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "paths.py"), encoding="utf-8").read()
+        self.assertIn('REGISTRIES.get("damage_type")', src)
+
     def test_swamp_grass_and_default_skins(self):
         """Swamp grass by the game's biome info noise (values from the game's own SimplexNoise); default skins by UUID."""
         from mcsm.blockmesh import _Simplex, swamp_grass
