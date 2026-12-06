@@ -1329,6 +1329,13 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_music_and_stand_ins(self):
+        """The game's music while watching as a player (by place, with the game's gaps); no cube stand-ins for doors etc."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('id="musVol"', "function musicSituation(R)", "function musicStep(now)", '"music.under_water"',
+                    "c.length > 5 || PART_BLOCK.test(c[4])"):
+            self.assertIn(bit, page)
+
     def test_client_event_sounds(self):
         """Sounds the game's client makes itself: totems, attacks landing, wolves shaking, fireworks, bells, pistons."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()

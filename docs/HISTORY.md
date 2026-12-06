@@ -228,6 +228,12 @@ their disc (from where the song would be, heard up to 64 blocks away). The sound
 come from your Minecraft launcher's files; set the loudness with the Sound slider next to Graphics. (Your server's
 recordings hold no sounds, so they're made the way the game itself makes them.)
 
+**Music:** while you watch through a player's eyes (Relive or Spectate), the game's music plays as their game would
+have chosen it: the biome's own tracks (forest, meadow, cherry grove, deserts, peaks, caves...), the Nether's by
+biome, the End's, under water in oceans and rivers, creative's, or the general game music; the first song about
+5 seconds in, then the game's long quiet gaps (10 to 20 minutes; 1 to 3 in creative and the Nether). Set its
+loudness with the Music slider next to Sound.
+
 **Relive plays on:** a memory keeps going past its planned end, half a minute at a time, for as long as the player
 was recorded; it ends (fading out, or stopping if you've used the controls) when they log off.
 

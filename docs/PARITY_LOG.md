@@ -15,6 +15,19 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (4):** "Kee goin".
+- The game's music (Minecraft.getSituationalMusic, MusicManager) while watching as a player: the End's (replacing
+  what plays), the Nether biome's, music.under_water with the eyes in water in an ocean or river, creative's
+  (game mode 1), the overworld biome's own (music.overworld.*: badlands, jungles, cherry grove, deep dark, desert,
+  dripstone and lush caves, flower forest, forest (birch, old growth birch, dark forest too), peaks, grove, meadow,
+  old growth taigas, snowy slopes, swamps, sulfur caves) or music.game. First song 100 ticks in, then the gap
+  (game, biomes, under water 12000-24000 ticks; creative and Nether 1200-3600; End 6000-24000). Streamed by an
+  audio element (not decoded whole: a song decoded is ~80 MB). Biome from the backup at the eyes. Checked: "Shores"
+  started 5 s in and stopped when watching ended. The dragon fight's music isn't chosen (the End's plays).
+- Change stand-ins (`livePreviewStep`): not for doors / levers switching (the flagged changes) nor for blocks that
+  aren't whole cubes (`PART_BLOCK`: doors, slabs, stairs, fences, torches, plants, glass, leaves...); those show when
+  their chunk is rebuilt, rather than flashing as a cube.
+
 **Owner, 2026-12-06 (3):** "keep going". Sounds the game's client makes itself from events the recordings keep:
 - Fireworks (FireworkParticles.Starter): the burst's blast or large blast (3+ explosions or a large ball), "_far"
   past 16 blocks, at 20 (heard 320 blocks), pitch 0.95-1.05; the twinkle (an explosion with twinkle) after

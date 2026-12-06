@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** The game's music while watching as a player (by biome, Nether, End, under water, creative), with
+  a Music slider; no cube flashes when doors open or torches and slabs are placed.
+
 - **2026-12-06:** Firework, bell, piston and totem sounds; golems', ravagers' and wardens' blows; wolves shaking dry.
 
 - **2026-12-06:** Jukebox music; sounds of dispensers, anvils, brewing stands, grindstones, zombies at doors, ghasts,

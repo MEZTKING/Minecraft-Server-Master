@@ -465,7 +465,9 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
     <div class="row"><label title="Off: flat light like Minecraft without shaders. Fancy: sun shadows, a real sky, haze, glowing light sources, water that reflects the sky. Ultra: sharper, wider shadows (slower).">Graphics
       <select id="lGfx"><option value="off">Off</option><option value="fancy">Fancy</option><option value="ultra">Ultra</option></select></label>
       <label title="The game's sounds, made as the game does from what the recordings saw (footsteps, blocks, mobs, chests...); they play while it plays">Sound
-      <input type="range" id="sndVol" min="0" max="1" step="0.05" style="width:90px"></label></div>
+      <input type="range" id="sndVol" min="0" max="1" step="0.05" style="width:90px"></label>
+      <label title="The game's music while you watch through a player's eyes (Relive, Spectate): the tracks the game picks for where they are (the biome, the Nether, the End, under water, creative), with the game's long quiet gaps between songs">Music
+      <input type="range" id="musVol" min="0" max="1" step="0.05" style="width:70px"></label></div>
     <label title="Close up at 1x / 10x: the time of day, rain and thunder as they were in the recording (they set Time of day)"><input type="checkbox" id="lFollow" checked> Time and weather from the recording</label>
     <div class="row"><button id="lReset" type="button">Reset</button><span class="meta">Hold Ctrl and scroll over a slider for fine steps.</span></div>
   </details>
@@ -1415,6 +1417,7 @@ function liveDrop(key) {
 // bucket here": a bucket's water was there for 0.15 s, gone before its chunk was rebuilt
 const LIVEPRE = { group: new THREE.Group(), shown: new Map(), last: 0 };
 scene.add(LIVEPRE.group);
+const PART_BLOCK = /(door|fence|gate|wall$|pane|bars|slab|stairs|carpet|button|lever|torch|lantern|sign|banner|rail|plate$|flower|tulip|orchid|allium|bluet|daisy|poppy|dandelion|sapling|short_grass|tall_grass|fern|bush|vine|ladder|candle|head$|skull|_bed$|chain|rod$|pot$|campfire|anvil|bell$|cake|^snow$|scaffolding|cobweb|wheat|carrots|potatoes|beetroots|kelp|seagrass|coral|_bud$|cluster|dripstone|lichen|roots|mushroom$|sugar_cane|^bamboo$|cactus|tripwire|redstone_wire|repeater|comparator|hopper|brewing_stand|lectern|grindstone|stonecutter|chest$|shulker_box|leaves|glass|ice$|_trapdoor|pickle|egg$|frogspawn|petals|vein|sculk_sensor|shrieker|bars$|pointed|azalea$|spore|lily|dead_bush|nether_sprouts|fungus$|crimson_roots|warped_roots|end_rod|lightning_rod|heavy_core|decorated_pot|shelf)/;
 function livePreviewStep(now) {
   if (now - LIVEPRE.last < 50) return; LIVEPRE.last = now;
   const want = new Map(), L = LIVE.list || [];
@@ -1425,6 +1428,9 @@ function livePreviewStep(now) {
       const ch = LIVE.chunks.get(`${c[1] >> 4},${c[3] >> 4}`);
       if (ch && ch.t >= c[0]) continue;                    // (its chunk already shows it)
       if (!c[4] || /^(air|cave_air|void_air)$/.test(c[4])) continue;
+      // (a door opening, a torch or slab placed: no whole-block stand-in, which would flash as a cube; it shows when
+      // its chunk is rebuilt)
+      if (c.length > 5 || PART_BLOCK.test(c[4])) continue;
       if (want.size >= 64) break;
       want.set(`${k}|${c[4]}`, c);
     }
@@ -1562,7 +1568,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get MUS() { return MUS; }, musicSituation: R => musicSituation(R), get PART_BLOCK() { return PART_BLOCK; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -8656,6 +8662,48 @@ function jukeboxStep(playing) {
     m.pan.pan.value = d < 0.5 ? 0 : Math.max(-1, Math.min(1, ((v[0] + 0.5 - cam.x) * right.x + (v[2] + 0.5 - cam.z) * right.z) / d)) * 0.8;
   }
 }
+// The game's music (Minecraft.getSituationalMusic / MusicManager) while watching as a player: the End's, the Nether
+// biome's, under water in an ocean or river, creative's, the overworld biome's own tracks or the general game music.
+// The first song 5 s in (100 ticks), then the situation's gap between songs (game: 10-20 min, creative and Nether:
+// 1-3 min, the End: 5-20 min); the End's replaces what's playing. Streamed (not decoded whole), at Sound x Music.
+const MUS = { vol: 1, el: null, ev: null, next: 0, was: false };
+try { const v = parseFloat(store.get("mcsm-music")); if (v >= 0 && v <= 1) MUS.vol = v; } catch (e) {}
+const MUSIC_OW = { badlands: "badlands", eroded_badlands: "badlands", wooded_badlands: "badlands", bamboo_jungle: "bamboo_jungle",
+  jungle: "jungle", sparse_jungle: "sparse_jungle", cherry_grove: "cherry_grove", deep_dark: "deep_dark", desert: "desert",
+  dripstone_caves: "dripstone_caves", flower_forest: "flower_forest", forest: "forest", birch_forest: "forest",
+  old_growth_birch_forest: "forest", dark_forest: "forest", frozen_peaks: "frozen_peaks", grove: "grove", jagged_peaks: "jagged_peaks",
+  lush_caves: "lush_caves", meadow: "meadow", old_growth_pine_taiga: "old_growth_taiga", old_growth_spruce_taiga: "old_growth_taiga",
+  snowy_slopes: "snowy_slopes", stony_peaks: "stony_peaks", swamp: "swamp", mangrove_swamp: "swamp", sulfur_caves: "sulfur_caves" };
+function musicSituation(R) {
+  const dim = $("#dim").value, biome = String((FPFX.eye && FPFX.eye.biome) || "").replace("minecraft:", "");
+  const has = ev => SND.table && SND.table[ev];
+  if (dim === "minecraft:the_end") return { ev: "music.end", gap: [6000, 24000], replace: true };
+  if (dim === "minecraft:the_nether") return { ev: has(`music.nether.${biome}`) ? `music.nether.${biome}` : "music.nether.nether_wastes", gap: [1200, 3600] };
+  const st = FPFX.eye && FPFX.eye.state || "";
+  if (/^minecraft:(water|bubble_column)|waterlogged=true/.test(st) && /(ocean|river)$/.test(biome)) return { ev: "music.under_water", gap: [12000, 24000] };
+  if (R && stateAt(R.name, "gm", T, 0) === 1) return { ev: "music.creative", gap: [1200, 3600] };
+  return { ev: MUSIC_OW[biome] && has(`music.overworld.${MUSIC_OW[biome]}`) ? `music.overworld.${MUSIC_OW[biome]}` : "music.game", gap: [12000, 24000] };
+}
+function musicStep(now) {
+  const R = RELIVE.on ? RELIVE : SPECFP.on && SPEC.name ? SPECFP : null, on = !!(R && SND.ctx && SND.table && SND.vol > 0 && MUS.vol > 0);
+  const stop = () => { if (MUS.el) { MUS.el.pause(); MUS.el.src = ""; MUS.el = null; MUS.ev = null; } };
+  if (!on) { stop(); MUS.was = false; return; }
+  if (!MUS.was) { MUS.was = true; MUS.next = now + 5000; }
+  const sit = musicSituation(R);
+  if (MUS.el) {
+    if (sit.replace && MUS.ev !== sit.ev) { stop(); MUS.next = now; }
+    else { MUS.el.volume = Math.min(1, SND.vol * MUS.vol * (MUS.gain || 1)); return; }
+  }
+  if (now < MUS.next) return;
+  const list = SND.table[sit.ev]; if (!list || !list.length) { MUS.next = now + 10_000; return; }
+  let w = 0; for (const e of list) w += e[1]; let r = Math.random() * w, pick = list[0];
+  for (const e of list) { r -= e[1]; if (r <= 0) { pick = e; break; } }
+  const el = new Audio(`sound/${pick[0]}.ogg`); MUS.el = el; MUS.ev = sit.ev; MUS.gain = pick[2] || 1;
+  el.volume = Math.min(1, SND.vol * MUS.vol * MUS.gain);
+  const gap = () => { if (MUS.el === el) { MUS.el = null; MUS.ev = null; MUS.next = performance.now() + (sit.gap[0] + Math.random() * (sit.gap[1] - sit.gap[0])) * 50; } };
+  el.onended = gap; el.onerror = gap;
+  el.play().catch(gap);
+}
 function sndPrefetch(ev) { if (SND.ctx && SND.table) for (const e of SND.table[ev] || []) sndBuffer(e[0]); }
 function blockGroup(block) {                               // the block's sound group (mcsm/sounds.py block_group)
   const n = String(block || "").replace("minecraft:", "").split("[")[0], G = SND.groups;
@@ -8698,9 +8746,10 @@ function sndWhere(label) {                                 // a player's or mob'
 const sndKind = label => label && label.startsWith("#") ? label.split("#")[1] : "player";
 function sndOnce(key) { if (SND.seen.has(key)) return false; SND.seen.set(key, T); return true; }   // (several recordings, one sound)
 function soundStep(now) {
-  if (!SND.ctx || !SND.table) { SND.lastT = T; return; }
+  if (!SND.ctx || !SND.table) { SND.lastT = T; musicStep(now); return; }
   const t0 = SND.lastT, dT = t0 === null ? 0 : T - t0; SND.lastT = T;
   const real = now - (SND.lastNow ?? now); SND.lastNow = now;      // (up to 4 x the speed of play: beyond, a jumble)
+  musicStep(now);
   const playing = dT > 0 && dT <= Math.max(60, real * 4 + 20) && EXACT.on;
   jukeboxStep(playing);                                    // (paused or jumping: stopped; picked up again from its place)
   if (!playing) { SND.steps.clear(); return; }
@@ -8846,6 +8895,8 @@ function soundStep(now) {
     if (top !== null) sndPlay(top > cam.y + 1 ? "weather.rain.above" : "weather.rain", x, top, z, top > cam.y + 1 ? 0.1 * rain : 0.2 * rain, top > cam.y + 1 ? 0.5 : 1); }
 }
 $("#sndVol").value = String(SND.vol);
+$("#musVol").value = String(MUS.vol);
+$("#musVol").addEventListener("input", e => { MUS.vol = +e.target.value; store.set("mcsm-music", String(MUS.vol)); sndInit(); });
 $("#sndVol").addEventListener("input", e => { SND.vol = +e.target.value; store.set("mcsm-sound", String(SND.vol)); sndInit();
   if (SND.master) SND.master.gain.value = SND.vol; });
 function ambTop(x, z) {                                  // the open-sky top there (rain), or null
