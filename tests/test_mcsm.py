@@ -1329,6 +1329,21 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_mob_voices(self):
+        """26.x sound variants: read as the registry entry after the look, used for the mob's sounds where it has them."""
+        from mcsm import paths
+        self.assertEqual(paths.SOUND_VARIANTS, {"wolf", "cat", "cow", "pig", "chicken"})
+        paths.REGISTRIES.update({"pig_variant": ["minecraft:cold", "minecraft:temperate", "minecraft:warm"],
+                                 "pig_sound_variant": ["minecraft:big", "minecraft:classic", "minecraft:mini"]})
+        got = paths.mob_details("pig", {20: (30, ("?", 2))}, True)     # only its voice sent: a mini pig, default look
+        self.assertIn(["sv", "mini"], got)
+        self.assertFalse([e for e in got if e[0] == "variant"])
+        got = paths.mob_details("pig", {19: (29, ("?", 0)), 20: (30, ("?", 0))}, True)
+        self.assertIn(["variant", "cold"], got); self.assertIn(["sv", "big"], got)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("function mobEv(label, kind, what)", page)
+        self.assertIn('mobEv(id, kind, "ambient")', page)
+
     def test_hurt_by_damage_type(self):
         """A player's hurt sound by the damage type the damage_event names."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()

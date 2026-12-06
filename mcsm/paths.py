@@ -386,6 +386,10 @@ BABY_KINDS = {"cow", "mooshroom", "pig", "sheep", "chicken", "horse", "donkey", 
 
 # mobs whose variant is an entry of a registry the recording sends at its start (missing: the default, temperate /
 # tabby / pale)
+SOUND_VARIANTS = {"wolf", "cat", "cow", "pig", "chicken"}   # (their voice: the next registry entry after the look)
+# their look's and voice's entity data slots (26.3, read from the game's own classes: DATA_VARIANT_ID,
+# DATA_SOUND_VARIANT_ID); other versions: the first registry entry the look, the second the voice
+SOUND_SLOTS = {"cow": (18, 19), "pig": (19, 20), "chicken": (18, 19), "wolf": (23, 24), "cat": (20, 24)}
 VARIANT_REG = {"cat": "cat_variant", "wolf": "wolf_variant", "frog": "frog_variant", "pig": "pig_variant",
                "chicken": "chicken_variant", "cow": "cow_variant", "zombie_nautilus": "zombie_nautilus_variant"}
 # villagers' types and jobs: built-in registries, in the game's order
@@ -558,13 +562,19 @@ def mob_details(kind: str, d: dict, new_ids: bool) -> list[list]:
     if kind in ("slime", "magma_cube") and d.get(16, (None,))[0] == SER_VARINT:
         out.append(["size", d[16][1]])
     if kind in VARIANT_REG:                            # the first registry entry in its data: its variant
-        for idx in sorted(d):
+        seen = 0                                       # (26.x: the next one its voice, "sv": wolves, cats, cows,
+        slots = SOUND_SLOTS.get(kind)                  # pigs, chickens' sound variants; by the game's own slots,
+        for idx in sorted(d):                          # as only values off their default are sent)
             ser, v = d[idx]
             if idx >= 17 and isinstance(v, tuple) and v[0] == "?":
-                names = REGISTRIES.get(VARIANT_REG[kind]) or []
+                voice = idx == slots[1] if slots and idx in slots else bool(seen)
+                reg = f"{kind}_sound_variant" if voice else VARIANT_REG[kind]
+                names = REGISTRIES.get(reg) or []
                 if 0 <= v[1] < len(names):
-                    out.append(["variant", names[v[1]].split(":", 1)[-1]])
-                break
+                    out.append(["sv" if voice else "variant", names[v[1]].split(":", 1)[-1]])
+                seen += 1
+                if seen > 1 or kind not in SOUND_VARIANTS:
+                    break
     if kind.endswith(("_boat", "_raft")):               # rowing: the left paddle (11), the right one (12)
         for idx, key in ((11, "pl"), (12, "pr")):
             if d.get(idx, (None,))[0] == SER_BOOL:
@@ -1938,7 +1948,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   51: decorated pots wobbling ("pw" [x, y, z, style: 0 positive, 1 negative]; were read as chests opening)
 #   52: level events that are only a sound ("le": LEVEL_SOUNDS)
 #   53: what hurt them ("hurt": the damage type's name from damage_event, 1 when not known)
-EXACT_SUFFIX = ".exact53.json.gz"
+#   54: wolves', cats', cows', pigs' and chickens' voices ("sv": their sound variant, e.g. puglin, moody, big)
+EXACT_SUFFIX = ".exact54.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

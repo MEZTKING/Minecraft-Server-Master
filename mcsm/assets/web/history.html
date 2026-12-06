@@ -8812,6 +8812,13 @@ function sndWhere(label) {                                 // a player's or mob'
   const m = markers[label]; return m && m.group.visible ? m.group.position : null;
 }
 const sndKind = label => label && label.startsWith("#") ? label.split("#")[1] : "player";
+// a mob's own voice (26.x sound variants: a puglin or a big wolf, a moody cow, a big or mini pig, a picky chicken, a
+// royal cat), where its variant has that sound; else the plain one
+function mobEv(label, kind, what) {
+  const sv = label && label.startsWith("#") ? stateAt(label, "sv", T, null) : null;
+  const e = sv && sv !== "classic" ? `entity.${kind}_${sv}.${what}` : null;
+  return e && SND.table && SND.table[e] ? e : `entity.${kind}.${what}`;
+}
 function sndOnce(key) { if (SND.seen.has(key)) return false; SND.seen.set(key, T); return true; }   // (several recordings, one sound)
 function soundStep(now) {
   if (!SND.ctx || !SND.table) { SND.lastT = T; musicStep(now); return; }
@@ -8841,13 +8848,13 @@ function soundStep(now) {
       const fx = kind !== "player" || typeof v !== "string" ? null : v === "thorns" ? "enchant.thorns.hit" : v === "drown" ? "entity.player.hurt_drown"
         : /^(in_fire|on_fire|lava|hot_floor|campfire|fireball|unattributed_fireball)$/.test(v) ? "entity.player.hurt_on_fire"
         : v === "sweet_berry_bush" ? "entity.player.hurt_sweet_berry_bush" : v === "freeze" ? "entity.player.hurt_freeze" : null;
-      sndPlay(fx || (SND.table[`entity.${kind}.hurt`] ? `entity.${kind}.hurt` : "entity.generic.hurt"), p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1);
+      sndPlay(fx || (SND.table[mobEv(label, kind, "hurt")] ? mobEv(label, kind, "hurt") : "entity.generic.hurt"), p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1);
       // a fall that hurt: the thud the game plays as they land (LivingEntity.causeFallDamage; damage only past 3 blocks,
       // the big one past 4: most falls that hurt)
       if (v === "fall") sndPlay(kind === "player" ? "entity.player.big_fall" : SND.table[`entity.${kind}.big_fall`] ? `entity.${kind}.big_fall`
         : "entity.generic.big_fall", p.x, p.y, p.z, 1, 1); });
     span(ev.d, (t, v) => { if (v && p && near(p) && sndOnce(`d|${label}|${Math.round(t / 1000)}`))
-      sndPlay(SND.table[`entity.${kind}.death`] ? `entity.${kind}.death` : "entity.generic.death", p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1); });
+      sndPlay(SND.table[mobEv(label, kind, "death")] ? mobEv(label, kind, "death") : "entity.generic.death", p.x, p.y + 1, p.z, 1, (sndR() - sndR()) * 0.2 + 1); });
     span(ev.bb, (t, v) => { if (sndOnce(`b|${v[0]},${v[1]},${v[2]}|${Math.round(t / 200)}`))   // SoundType: (volume + 1) / 2, pitch x 0.8
       sndPlay(`block.${blockGroup(v[3])}.break`, v[0] + 0.5, v[1] + 0.5, v[2] + 0.5, 1, 0.8); });
     span(ev.pk, (t, v) => { if (p && sndOnce(`p|${label}|${Math.round(t / 100)}`))
@@ -8912,7 +8919,8 @@ function soundStep(now) {
   for (const [id, pos, sneak] of walkers) {
     if (!near(pos)) continue;
     if (!SND.kinds) SND.kinds = new Set();
-    const kd = sndKind(id); if (!SND.kinds.has(kd)) { SND.kinds.add(kd); for (const k of ["ambient", "hurt", "death", "step"]) sndPrefetch(`entity.${kd}.${k}`); }
+    const kd = sndKind(id), kv = mobEv(id, kd, "ambient");
+    if (!SND.kinds.has(kv)) { SND.kinds.add(kv); for (const k of ["ambient", "hurt", "death", "step"]) sndPrefetch(mobEv(id, kd, k)); }
     const st = SND.steps.get(id) || { x: pos.x, z: pos.z, dist: 0, next: 1 };
     const dd = Math.hypot(pos.x - st.x, pos.z - st.z); st.x = pos.x; st.z = pos.z;
     if (dd < 1.5) {
@@ -8921,14 +8929,14 @@ function soundStep(now) {
         st.next = st.dist + 1;
         const gb = !sneak && groundBlock(pos.x, pos.y, pos.z), kind = sndKind(id);
         if (gb && pos.y - gb[1] < 0.2 && pos.y - gb[1] > -0.6) {
-          const own = kind !== "player" && SND.table[`entity.${kind}.step`];
-          sndPlay(own ? `entity.${kind}.step` : `block.${blockGroup(gb[0])}.step`, pos.x, pos.y, pos.z, 0.15, 1, true);
+          const own = kind !== "player" && SND.table[mobEv(id, kind, "step")];
+          sndPlay(own ? mobEv(id, kind, "step") : `block.${blockGroup(gb[0])}.step`, pos.x, pos.y, pos.z, 0.15, 1, true);
         }
       }
     }
     SND.steps.set(id, st);
     if (id.startsWith("#")) {
-      const kind = sndKind(id), ev = `entity.${kind}.ambient`; if (!SND.table[ev]) continue;
+      const kind = sndKind(id), ev = mobEv(id, kind, "ambient"); if (!SND.table[ev]) continue;
       let a = SND.amb.get(id) ?? -Math.floor(sndR() * 80);
       for (let n = 0; n < Math.round(ticks); n++) if (Math.floor(sndR() * 1000) < a++) { a = -80; sndPlay(ev, pos.x, pos.y + 1, pos.z, 1, (sndR() - sndR()) * 0.2 + 1, true); }
       SND.amb.set(id, a);

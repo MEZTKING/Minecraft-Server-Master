@@ -15,6 +15,14 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (8):** (keep going)
+- Sound variants (26.x): wolves, cats, cows, pigs and chickens' voices, their registries from the recording, their
+  entity data slots read from the game's own classes (DATA_VARIANT_ID / DATA_SOUND_VARIANT_ID: cow 18 / 19, pig
+  19 / 20, chicken 18 / 19, wolf 23 / 24, cat 20 / 24) since only values off their defaults are sent ("sv",
+  `EXACT_SUFFIX` `.exact54`). Their ambient, hurt, death and step sounds from the variant where it has them
+  (`mobEv`). Found by it: a default-looking animal with a non-default voice had its voice read as its look (two
+  "mini" pigs drawn as warm pigs in the 2026-11-20 recording); now right.
+
 **Owner, 2026-12-06 (7):** (keep going)
 - What hurt them: the damage_event's damage type (its registry read from the recording's configuration, like
   jukebox songs: 51 types) kept as the "hurt" value (`EXACT_SUFFIX` `.exact53`). A player's hurt sound by its

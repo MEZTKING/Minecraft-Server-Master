@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Mobs' own voices (wolves, pigs, cows, chickens, cats); animals' looks no longer mixed up with
+  their voices.
+
 - **2026-12-06:** Hurt sounds by what hurt them (burning, drowning, freezing, berry bushes, thorns), a bad fall's thud.
 
 - **2026-12-06:** Blocks with several models varied per block as the game does; swamp grass in two greens; default
