@@ -283,6 +283,22 @@ def read_advancements(jar) -> dict:
     return out
 
 
+
+_TOGGLES = ("_door", "_trapdoor", "_fence_gate")
+
+
+def change_row(t: int, x: int, y: int, z: int, state: str) -> list:
+    """A block change for the viewer: ``[t, x, y, z, name]``, and for what opens or switches (doors, trapdoors,
+    gates: ``open``; levers, buttons: ``powered``) that flag as 1 or 0, so a door opening isn't taken for a door
+    placed (its sound)."""
+    name = state.split("[")[0].replace("minecraft:", "")
+    key = "open" if name.endswith(_TOGGLES) else "powered" if name == "lever" or name.endswith("_button") else None
+    if key and "[" in state:
+        props = dict(kv.split("=", 1) for kv in state.split("[", 1)[1].rstrip("]").split(",") if "=" in kv)
+        if key in props:
+            return [t, x, y, z, name, 1 if props[key] == "true" else 0]
+    return [t, x, y, z, name]
+
 class HistoryMap(TerrainServer):
     PAGE = "history.html"
 
@@ -1165,7 +1181,8 @@ class HistoryMap(TerrainServer):
     def moment_changes(self, dim: str, t0: int, t1: int) -> dict:
         """Every block change the recordings saw from *t0* to *t1* (ms, at most 10 minutes), in *dim*:
         ``{"changes": [[t, x, y, z, block], ...]}`` sorted by time (for showing them as they happen; block: the new
-        block's name, without "minecraft:" and its properties, "" when not known)."""
+        block's name, without "minecraft:" and its properties, "" when not known; a door, trapdoor or gate also its
+        open flag, a lever or button its powered flag: ``[t, x, y, z, block, 1 | 0]``)."""
         from . import moment
         t1 = min(t1, t0 + 600_000)
         seen, out = set(), []
@@ -1178,11 +1195,11 @@ class HistoryMap(TerrainServer):
                 t = rec["when"](tick)
                 if d == dim and t0 <= t <= t1:
                     nm = names[sid] if 0 <= sid < len(names) else ""
-                    out.append([int(t), x, y, z, nm.split("[")[0].replace("minecraft:", "")])
+                    out.append(change_row(int(t), x, y, z, nm))
         lg = self.ledger()                             # and every change the Ledger log has (anyone, anywhere)
         if lg:
             far = 30_000_000
-            out += [[ms, x, y, z, str(new or "").split("[")[0].replace("minecraft:", "")]
+            out += [change_row(ms, x, y, z, str(new or ""))
                     for ms, x, y, z, new, _old in lg.changes(dim, -far, -far, far, far, t0, t1)]
         out.sort()
         return {"changes": out}

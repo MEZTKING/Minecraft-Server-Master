@@ -1541,6 +1541,9 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                             elif bname == "bell":                        # rung (action 1): the side it was hit from
                                 if b[k + 8] == 1:
                                     extras["events"].append([tick, None, "bl", list(block_pos(pos)) + [b[k + 9] % 6]])
+                            elif bname == "decorated_pot":               # hit or filled (action 1): its wobble, not a lid
+                                if b[k + 8] == 1:
+                                    extras["events"].append([tick, None, "pw", list(block_pos(pos)) + [b[k + 9]]])
                             elif b[k + 8] == 1:
                                 extras["events"].append([tick, None, "ce", list(block_pos(pos)) + [b[k + 9]]])
                         elif pid == link_id and size >= 9:    # a lead: the tied mob and who (or which knot) holds it
@@ -1918,7 +1921,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   50: sounds ("snd" [sound, source, x, y, z, volume, pitch, seed], "snde" from an entity: see sound_packet)
 #   49: the scoreboard and teams ("sbo", "sbs", "sbr", "sbd", "team": see scoreboard_packet)
 #   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
-EXACT_SUFFIX = ".exact50.json.gz"
+#   51: decorated pots wobbling ("pw" [x, y, z, style: 0 positive, 1 negative]; were read as chests opening)
+EXACT_SUFFIX = ".exact51.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

@@ -1329,6 +1329,19 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_change_rows_carry_open_flags(self):
+        """A door's, trapdoor's or gate's open flag and a lever's or button's powered flag ride with its change."""
+        from mcsm.history import change_row
+        self.assertEqual(change_row(5, 1, 2, 3, "minecraft:oak_door[facing=north,half=lower,hinge=left,open=true,powered=false]"),
+                         [5, 1, 2, 3, "oak_door", 1])
+        self.assertEqual(change_row(5, 1, 2, 3, "minecraft:lever[face=wall,facing=east,powered=false]"), [5, 1, 2, 3, "lever", 0])
+        self.assertEqual(change_row(5, 1, 2, 3, "minecraft:stone[]"), [5, 1, 2, 3, "stone"])
+        self.assertEqual(change_row(5, 1, 2, 3, "minecraft:oak_stairs[facing=east,half=top,shape=straight,waterlogged=false]"),
+                         [5, 1, 2, 3, "oak_stairs"])
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function toggleSound(c)", "cat_baby:", "wolf_baby:", "itemPlane(item, 0.25)"):
+            self.assertIn(bit, page)
+
     def test_stair_outline_boxes(self):
         """Stairs' outline: the slab and the step on the facing side; corners a quarter, or a half and a quarter."""
         from mcsm.world3d import stair_boxes

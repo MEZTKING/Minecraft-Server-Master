@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Door, trapdoor, gate, lever and button sounds (not "placed"); baby cats and wolves sitting; shelf
+  items placed as the game does; pots hit no longer read as chests opening.
+
 - **2026-11-30:** Automatic quality for slower computers (Rendering > Automatic) and a light start without a graphics
   card; stairs outlined in their shape.
 

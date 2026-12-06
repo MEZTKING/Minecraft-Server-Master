@@ -15,6 +15,22 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06:** "lets keep going and fully improve it". Read from the game's own code (26.3 client jar, the
+JDK's javap; nothing downloaded):
+- Doors, trapdoors, fence gates, levers, buttons: the block changes sent to the page dropped the block's properties,
+  so a door opening looked like a door placed (and sounded like one). Each change of these now carries its `open` /
+  `powered` flag (`history.change_row`); the same block at the same place with the flag changed plays the game's
+  sound by material (BlockSetType / WoodType: iron, copper, bamboo, cherry, nether woods, else wooden; stone and
+  polished blackstone buttons stone; the lever's click at 0.3, pitch 0.6 on / 0.5 off), a door's two halves once.
+  Checked with made-up changes: placed (place sound), opened, its upper half (not twice), shut, a lever switched.
+- Baby cats and wolves sitting (they kept standing): BabyFelineModel.setupAnim's sitting moves (body down 1.25 and
+  tipped 25 degrees forward, head 0.75 forward, tail up 4 and turned, hind legs 0.9 back) and
+  WolfModel.setSittingPose at the baby's age scale 0.5 then BabyWolfModel's body turned back 90 degrees.
+- Shelves (ShelfRenderer): items a quarter block, 0.3125 apart, 0.25 in from the middle; centred at half height, or
+  standing 0.25 lower when aligned to the bottom (was 0.3 size and depth, 0.3 high).
+- Decorated pots: their wobble (block event 1) was read as a chest opening ("ce"); now "pw" [x, y, z, style]
+  (`EXACT_SUFFIX` `.exact51`). The wobble itself isn't drawn (the pot is part of the block mesh).
+
 **Owner, 2026-11-30 (6):** "anything else missing lets add it and optimise everything so anyone can run it".
 - Automatic quality (Rendering > Automatic, on): 3 s under ~25 fps (or 80% of the FPS cap), the page visible and past
   its first 15 s, takes one step: resolution 75%, Ultra to Fancy, shadows off, Fancy to Fast, resolution 50%, block

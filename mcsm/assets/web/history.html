@@ -1562,7 +1562,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -1944,7 +1944,7 @@ async function buildMob(o, label, kind) {
     for (const n of ["right_arm", "left_arm"]) if (parts[n]) parts[n].g.visible = !!(look.flags & 4);
     if (parts.base_plate) parts.base_plate.g.visible = !(look.flags & 8);
   }
-  o.box.visible = false; o.mesh.add(model); o.model = model; o.parts = parts; o.extraParts = extraParts; o.state = "n"; o.gearKeys = {}; o.gear = {};
+  o.box.visible = false; o.mesh.add(model); o.model = model; o.parts = parts; o.babyModel = baby; o.extraParts = extraParts; o.state = "n"; o.gearKeys = {}; o.gear = {};
 }
 // the layers drawn over a mob (wool, clothes, markings) are models of their own: their parts take the body's pose
 function syncExtras(o) {
@@ -3029,18 +3029,27 @@ const SIT = {
   wolf: { upper_body: { at: [-1, 16, -3], xr: 1.2566371 }, body: { at: [0, 18, 0], xr: Math.PI / 4 }, tail: { at: [-1, 21, 6] },
     right_hind_leg: { at: [-2.5, 22.7, 2], xr: 3 * Math.PI / 2 }, left_hind_leg: { at: [0.5, 22.7, 2], xr: 3 * Math.PI / 2 },
     right_front_leg: { at: [-2.49, 17, -4], xr: 5.811947 }, left_front_leg: { at: [0.51, 17, -4], xr: 5.811947 } },
+  // the babies' own models (26.x): BabyFelineModel.setupAnim's sitting moves (from where each part rests), and
+  // WolfModel.setSittingPose at the baby's age scale 0.5, then BabyWolfModel's body turned back a further 90 degrees
+  cat_baby: { body: { d: [0, 1.25, 0], dxr: -0.43633232 }, head: { d: [0, 0, 0.75] },
+    tail1: { d: [0, 4, -0.9], dxr: 0.5454154 }, left_hind_leg: { d: [0, 0, -0.9] }, right_hind_leg: { d: [0, 0, -0.9] } },
+  wolf_baby: { body: { d: [0, 2, -1], xr: Math.PI / 4 - Math.PI / 2 }, tail: { d: [0, 4.5, -1] },
+    right_hind_leg: { d: [0, 3.35, -2.5], xr: 3 * Math.PI / 2 }, left_hind_leg: { d: [0, 3.35, -2.5], xr: 3 * Math.PI / 2 },
+    right_front_leg: { d: [0.005, 0.5, 0], xr: 5.811947 }, left_front_leg: { d: [-0.005, 0.5, 0], xr: 5.811947 } },
 };
 function petSit(o, label, kind) {
-  if (!o.parts || (o.look && o.look.baby)) return;
+  if (!o.parts) return;
   const sit = !!(stateAt(label, "tame", T, 0) & 1);
+  const pose = SIT[o.babyModel ? `${kind}_baby` : kind];   // (a baby without its own model: the grown one, half size)
   if (!sit && !o.sitting) return;
   o.sitting = sit;
-  for (const [n, v] of Object.entries(SIT[kind])) {
+  for (const [n, v] of Object.entries(pose)) {
     const q = o.parts[n]; if (!q) continue;
     if (!sit) { q.g.position.copy(q.p); q.g.rotation.x = q.x; continue; }
     const m = v.at ? v.at.map((a, i) => a ?? q.m[i]) : q.m.map((a, i) => a + v.d[i]);
     q.g.position.set(m[0] * MPX, -m[1] * MPX, -m[2] * MPX);
     if (v.xr !== undefined) q.g.rotation.x = v.xr;
+    else if (v.dxr !== undefined) q.g.rotation.x = q.x + v.dxr;
   }
 }
 // a boat's paddles: while one is rowing its phase moves pi/8 a tick, and the game turns it between -60 and -15
@@ -8553,6 +8562,30 @@ function sndInit() {                                       // (a click first: br
       "entity.lightning_bolt.thunder"]) sndPrefetch(ev);
   }).catch(() => {});
 }
+// Doors, trapdoors, gates opening and shutting, levers and buttons switching (the change's open / powered flag):
+// the same block as before at that place, so not placed but used. Their sounds by material, as the game's
+// BlockSetType / WoodType (iron, copper, bamboo, cherry, nether woods, others wood; stone and polished
+// blackstone buttons stone); a door's two halves heard once
+function toggleSound(c) {
+  const L = LIVE.list, i0 = lower(L, c[0] - 1, x => x[0]) - 1;
+  let before = null;
+  for (let i = Math.min(i0 + 64, L.length - 1); i >= Math.max(0, i0 - 4000); i--)
+    if (L[i] !== c && L[i][0] < c[0] && L[i][1] === c[1] && L[i][2] === c[2] && L[i][3] === c[3]) { before = L[i]; break; }
+  if (before ? before[4] !== c[4] || before[5] === c[5] : c[5] !== 1) return false;   // (newly placed: its place sound)
+  const n = c[4], on = c[5] === 1;
+  if (!sndOnce(`t|${c[1]},${c[3]}|${Math.round(c[0] / 150)}`)) return true;
+  const mat = /^iron_/.test(n) ? "iron" : /copper/.test(n) ? "copper" : /^bamboo/.test(n) ? "bamboo_wood"
+    : /^cherry/.test(n) ? "cherry_wood" : /^(crimson|warped)_/.test(n) ? "nether_wood" : "wooden";
+  let ev, vol = 1, pitch = 1;
+  if (n === "lever") { ev = "block.lever.click"; vol = 0.3; pitch = on ? 0.6 : 0.5; }
+  else if (n.endsWith("_button")) { ev = `block.${/^(stone|polished_blackstone)_/.test(n) ? "stone" : mat}_button.click_${on ? "on" : "off"}`; }
+  else if (n.endsWith("_fence_gate")) ev = `block.${mat === "wooden" || mat === "iron" || mat === "copper" ? "fence_gate" : `${mat}_fence_gate`}.${on ? "open" : "close"}`;
+  else if (n.endsWith("_trapdoor")) ev = `block.${mat}_trapdoor.${on ? "open" : "close"}`;
+  else ev = `block.${mat}_door.${on ? "open" : "close"}`;
+  if (!SND.table[ev]) ev = ev.replace(/block\.[a-z_]+?_(door|trapdoor|button|fence_gate)\./, "block.wooden_$1.").replace("wooden_fence_gate", "fence_gate");
+  sndPlay(ev, c[1] + 0.5, c[2] + 0.5, c[3] + 0.5, vol, pitch * (0.9 + sndR() * 0.1));
+  return true;
+}
 function sndPrefetch(ev) { if (SND.ctx && SND.table) for (const e of SND.table[ev] || []) sndBuffer(e[0]); }
 function blockGroup(block) {                               // the block's sound group (mcsm/sounds.py block_group)
   const n = String(block || "").replace("minecraft:", "").split("[")[0], G = SND.groups;
@@ -8635,6 +8668,7 @@ function soundStep(now) {
   for (const c of LIVE.list || []) {                       // blocks placed by someone close by (not crops growing, leaves falling)
     if (!(c[0] > t0 && c[0] <= T) || !c[4] || /^(air|cave_air|water|lava|fire)$/.test(c[4])) continue;
     const k = `${c[1]},${c[2]},${c[3]}|${c[0]}`; if (SND.placed.has(k)) continue; SND.placed.add(k);
+    if (c.length > 5 && toggleSound(c)) continue;          // a door opened, a lever pulled: not a block placed
     let close = false;
     for (const m of Object.values(markers)) { const q = m.group.position; if (m.group.visible && Math.abs(q.x - c[1] - 0.5) < 6 && Math.abs(q.y - c[2]) < 6 && Math.abs(q.z - c[3] - 0.5) < 6) { close = true; break; } }
     if (close) sndPlay(`block.${blockGroup(c[4])}.place`, c[1] + 0.5, c[2] + 0.5, c[3] + 0.5, 1, 0.8);
@@ -9003,9 +9037,10 @@ function displayMesh(d) {
       const it = itemPlane(item, 0.375); it.rotation.x = -Math.PI / 2; it.position.set(-0.3125, 0, -0.3125);   // (a corner each)
       h.add(it); g.add(h);
     }
-  } else if (d.kind === "shelf") {                        // a shelf's three items in a row along its front (approximate placing)
-    const h = new THREE.Group(); h.position.set(d.x + 0.5, d.y + (d.bottom ? 0.3 : 0.5), d.z + 0.5); h.rotation.y = (180 - FACE_YAW[d.facing]) * D;
-    for (const [slot, item] of d.items) { if (slot > 2) continue; const it = itemPlane(item, 0.3); it.position.set((slot - 1) * 0.3125, 0, -0.3); h.add(it); }
+  } else if (d.kind === "shelf") {                        // ShelfRenderer: three items 0.3125 apart, 0.25 in from the middle,
+    // a quarter size; centred on the middle's height, or (aligned to the bottom) standing 0.25 below it
+    const h = new THREE.Group(); h.position.set(d.x + 0.5, d.y + (d.bottom ? 0.375 : 0.5), d.z + 0.5); h.rotation.y = (180 - FACE_YAW[d.facing]) * D;
+    for (const [slot, item] of d.items) { if (slot > 2) continue; const it = itemPlane(item, 0.25); it.position.set((slot - 1) * 0.3125, 0, -0.25); h.add(it); }
     g.add(h);
   }
   return g;
