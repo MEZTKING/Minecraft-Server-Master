@@ -1329,6 +1329,13 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_ambience(self):
+        """Cave mood, the Nether biomes' loops and additions, under water's loop and sounds, the dragon's music."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("function ambientStep(now, R)", '"ambient.cave"', '"ambient.underwater.enter"', "ambient.${nether}.additions",
+                    '"music.dragon"'):
+            self.assertIn(bit, page)
+
     def test_music_and_stand_ins(self):
         """The game's music while watching as a player (by place, with the game's gaps); no cube stand-ins for doors etc."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()

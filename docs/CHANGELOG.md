@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Ambience while watching as a player: cave sounds, Nether loops and additions, under water's
+  sounds; the dragon fight's music.
+
 - **2026-12-06:** The game's music while watching as a player (by biome, Nether, End, under water, creative), with
   a Music slider; no cube flashes when doors open or torches and slabs are placed.
 

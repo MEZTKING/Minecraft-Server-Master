@@ -1568,7 +1568,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get MUS() { return MUS; }, musicSituation: R => musicSituation(R), get PART_BLOCK() { return PART_BLOCK; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get MUS() { return MUS; }, get AMBS() { return AMBS; }, ambientStep: (n, R) => ambientStep(n, R), get FPFX() { return FPFX; }, musicSituation: R => musicSituation(R), get PART_BLOCK() { return PART_BLOCK; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -8677,16 +8677,70 @@ const MUSIC_OW = { badlands: "badlands", eroded_badlands: "badlands", wooded_bad
 function musicSituation(R) {
   const dim = $("#dim").value, biome = String((FPFX.eye && FPFX.eye.biome) || "").replace("minecraft:", "");
   const has = ev => SND.table && SND.table[ev];
-  if (dim === "minecraft:the_end") return { ev: "music.end", gap: [6000, 24000], replace: true };
+  if (dim === "minecraft:the_end") {                     // the dragon's fight (its boss bar shown) has its own music
+    const bars = R ? stateAt(R.name, "bo", T, null) : null;
+    if (bars && JSON.stringify(bars).includes("ender_dragon")) return { ev: "music.dragon", gap: [0, 0], replace: true };
+    return { ev: "music.end", gap: [6000, 24000], replace: true };
+  }
   if (dim === "minecraft:the_nether") return { ev: has(`music.nether.${biome}`) ? `music.nether.${biome}` : "music.nether.nether_wastes", gap: [1200, 3600] };
   const st = FPFX.eye && FPFX.eye.state || "";
   if (/^minecraft:(water|bubble_column)|waterlogged=true/.test(st) && /(ocean|river)$/.test(biome)) return { ev: "music.under_water", gap: [12000, 24000] };
   if (R && stateAt(R.name, "gm", T, 0) === 1) return { ev: "music.creative", gap: [1200, 3600] };
   return { ev: MUSIC_OW[biome] && has(`music.overworld.${MUSIC_OW[biome]}`) ? `music.overworld.${MUSIC_OW[biome]}` : "music.game", gap: [12000, 24000] };
 }
+// The game's ambience round the player (BiomeAmbientSoundsHandler, UnderwaterAmbientSoundHandler), while watching as
+// them: each biome's mood (the overworld's cave sounds; the Nether biomes' own), which builds up while it's dark round
+// them (a tick: + (1 - block light) / 6000 with no sky light, - sky light / 15 x 0.001 with it) and plays at 1;
+// the Nether biomes' loops (faded in and out over 2 s) and their additions (1.11% a tick); under water, its loop,
+// its additions (1%, rare 0.1%, ultra rare 0.01% a tick) and the sounds of going under and coming up. Light and
+// biome: the backup's at their eyes.
+const AMBS = { last: 0, mood: 0, loops: new Map(), wet: null };
+function ambLoop(key, ev, want) {                          // a looping ambience, faded to want (0..1)
+  let L = AMBS.loops.get(key);
+  if (!L && want > 0) {
+    const list = SND.table[ev]; if (!list || !list.length) return;
+    const el = new Audio(`sound/${list[0][0]}.ogg`); el.loop = true; el.volume = 0;
+    L = { el, v: 0, gain: list[0][2] || 1 }; AMBS.loops.set(key, L); el.play().catch(() => {});
+  }
+  if (!L) return;
+  L.v += Math.max(-0.025, Math.min(0.025, want - L.v)) * Math.max(1, (performance.now() - (L.at || performance.now())) / 50); L.at = performance.now();
+  L.v = Math.max(0, Math.min(1, L.v));
+  L.el.volume = Math.min(1, L.v * L.gain * SND.vol);
+  if (L.v <= 0 && want <= 0) { L.el.pause(); L.el.src = ""; AMBS.loops.delete(key); }
+}
+function ambientStep(now, R) {
+  const ticks = Math.min(10, Math.max(0, (now - (AMBS.last || now)) / 50)); AMBS.last = now;
+  const eye = FPFX.eye, dim = $("#dim").value, biome = String((eye && eye.biome) || "").replace("minecraft:", "");
+  const nether = R && eye && dim === "minecraft:the_nether" && SND.table[`ambient.${biome}.loop`] ? biome : null;
+  const wet = !!(R && eye && /^minecraft:(water|bubble_column)|waterlogged=true/.test(eye.state || ""));
+  for (const [k] of AMBS.loops) if (k !== `b|${nether}` && k !== "uw") ambLoop(k, null, 0);
+  if (nether) ambLoop(`b|${nether}`, `ambient.${nether}.loop`, 1);
+  ambLoop("uw", "ambient.underwater.loop", wet ? 1 : 0);
+  if (!R || !eye) { AMBS.wet = null; return; }
+  if (AMBS.wet !== null && wet !== AMBS.wet) sndPlay(wet ? "ambient.underwater.enter" : "ambient.underwater.exit", null, null, null, 1, 1);
+  AMBS.wet = wet;
+  const n = Math.round(ticks), sky = eye.sky_light || 0, blk = eye.block_light || 0;
+  for (let i = 0; i < n; i++) {
+    if (nether && Math.random() < 0.0111) sndPlay(`ambient.${nether}.additions`, null, null, null, 1, 1);
+    if (wet) {
+      const r = Math.random();
+      if (r < 0.0001) sndPlay("ambient.underwater.loop.additions.ultra_rare", null, null, null, 1, 1);
+      else if (r < 0.001) sndPlay("ambient.underwater.loop.additions.rare", null, null, null, 1, 1);
+      else if (r < 0.01) sndPlay("ambient.underwater.loop.additions", null, null, null, 1, 1);
+    }
+    AMBS.mood = Math.max(0, Math.min(1, AMBS.mood - (sky > 0 ? sky / 15 * 0.001 : (blk - 1) / 6000)));
+    if (AMBS.mood >= 1) {
+      AMBS.mood = 0;
+      const mood = dim === "minecraft:the_nether" && SND.table[`ambient.${biome}.mood`] ? `ambient.${biome}.mood` : dim === "minecraft:overworld" ? "ambient.cave" : null;
+      if (mood) { const p = R.eye || camera.position, a = Math.random() * Math.PI * 2;
+        sndPlay(mood, p.x + Math.cos(a) * 2, p.y + (Math.random() - 0.5) * 2, p.z + Math.sin(a) * 2, 1, 1); }
+    }
+  }
+}
 function musicStep(now) {
   const R = RELIVE.on ? RELIVE : SPECFP.on && SPEC.name ? SPECFP : null, on = !!(R && SND.ctx && SND.table && SND.vol > 0 && MUS.vol > 0);
   const stop = () => { if (MUS.el) { MUS.el.pause(); MUS.el.src = ""; MUS.el = null; MUS.ev = null; } };
+  ambientStep(now, R && SND.ctx && SND.table && SND.vol > 0 ? R : null);   // (with Sound, whatever Music is at)
   if (!on) { stop(); MUS.was = false; return; }
   if (!MUS.was) { MUS.was = true; MUS.next = now + 5000; }
   const sit = musicSituation(R);

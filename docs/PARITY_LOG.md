@@ -15,6 +15,16 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (5):** "keep going", "dont ever stop keep going".
+- Ambience while watching as a player (BiomeAmbientSoundsHandler, UnderwaterAmbientSoundHandler): the biome's
+  mood (overworld: ambient.cave; Nether biomes their own .mood) building up a tick by (1 - block light) / 6000 with
+  no sky light and down by sky light / 15 x 0.001 with it, played near them at 1 (the game samples a random block
+  within 8; here the light at the eyes stands in for it); the Nether biomes' loops faded in and out over 40 ticks
+  and their additions at 0.0111 a tick; under water the loop, additions (0.01 / rare 0.001 / ultra rare 0.0001 a
+  tick), ambient.underwater.enter and exit. Checked with a made-up ocean and a dark cave at the eyes: the loop faded
+  in and out, the exit sound and a cave sound played.
+- The dragon fight's music (music.dragon, replacing) while its boss bar shows in the End.
+
 **Owner, 2026-12-06 (4):** "Kee goin".
 - The game's music (Minecraft.getSituationalMusic, MusicManager) while watching as a player: the End's (replacing
   what plays), the Nether biome's, music.under_water with the eyes in water in an ocean or river, creative's

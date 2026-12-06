@@ -232,7 +232,11 @@ recordings hold no sounds, so they're made the way the game itself makes them.)
 have chosen it: the biome's own tracks (forest, meadow, cherry grove, deserts, peaks, caves...), the Nether's by
 biome, the End's, under water in oceans and rivers, creative's, or the general game music; the first song about
 5 seconds in, then the game's long quiet gaps (10 to 20 minutes; 1 to 3 in creative and the Nether). Set its
-loudness with the Music slider next to Sound.
+loudness with the Music slider next to Sound. The fight with the dragon has its own music.
+
+**Ambience:** watching as a player you also hear what their game played round them: the eerie cave sounds that
+come after a while in the dark, each Nether biome's own background loop and odd sounds, and under water its hum,
+its occasional sounds and the sound of going under and coming up.
 
 **Relive plays on:** a memory keeps going past its planned end, half a minute at a time, for as long as the player
 was recorded; it ends (fading out, or stopping if you've used the controls) when they log off.
