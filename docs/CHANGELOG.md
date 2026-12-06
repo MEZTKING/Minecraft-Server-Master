@@ -5,9 +5,140 @@ at the top.
 
 ## What the "Last updated" line listed (every piece of work, newest first, up to 2026-11-30)
 
-inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; heads turned as the game's; caves for the player watched; mobs lit by where they are; watching through a player to the server's render distance; panels see-through while playing; falling rain and snow, lava / powder snow / blindness / darkness fog, night vision, the hand with the attack cooldown; the view's angle from Speed and Slowness, rabbits' hop dust, the chat open in bed; skins: arms as the picture is drawn; glowing eyes, the creaking's hits and crumbling, armadillos peeking; mounts' hearts and the jump bar, end gateways' beams, nausea fading; the world border from recordings, moving; blue wither skulls; the portal's wobble; wither skulls, lingering clouds, end crystals' beams; heads in all 16 turns, dragon heads, trial spawners' flames, the conduit's wind; end portals and gateways, conduits, spawners' flames; chests from the game's chest model; coordinates, Go to and F3; the ring round the view built ahead; beds: real models, and no stray bed halves at a moment; one texture atlas a backup; any world: hardcore and the world border from each backup's own settings; parity round 46: star and creeper fireworks, evoker fangs, shulker bullets, llama spit; parity round 45: durability bars, absorption hearts, spawners' mobs, the nether portal's overlay; Relive played like a video; the game's lettering on screen; signs in the game's own font; the sky in every graphics mode; parity round 44: bats resting, rabbits hopping, copper golems' animations, nautiluses, creakings, idle animations; parity round 43: the game's keyframed mob animations from the jar; parity round 42: parrots on shoulders and in their colours, armadillos rolling up, sniffers digging, horses' hind legs; parity round 41: the game's stars, the End sky, guardian beams, the golem's poppy; speed 2: pieces built in workers and server processes, moving textures uploaded in squares; speed: real blocks built 3.5x faster, frame timer; parity round 40: sprint dust, eating crumbs, crits, death and sleep screens, advancement toasts; parity round 39: books, bells, beacon beams, banners swaying; parity round 38: lightning, fireworks, fishing lines, end crystals; parity round 37: player poses; parity round 36: slimes, bees, phantoms, shulkers; parity round 35: mob moves; parity round 34: the HUD; parity round 33: first-person camera and screen effects; grey blocks fixed; parity round 32: moving textures, clouds; parity round 31: the off hand in first person; gap audit; parity round 30: shields, using items, spears, sheep eating, glow squids; parity round 29: tridents, spyglasses, use poses, villager hats, bees, jukebox; parity round 28: boss bars, angry wolves, first-person motion, dev search; parity round 27: action bar, titles, server messages, mob and biome particles; parity round 26: potion swirls; parity round 25: particles the game makes up; parity round 24: the hand in first person, glint masked; parity round 23: maps as they were at the time; parity round 22: particles the server sent; parity round 21: spectators, sizes from the scale attribute; parity round 20: enchantment glint, armour trims; parity round 19: picking up, experience orbs, falling blocks, lit TNT, totems; parity round 18: blocks sliding with pistons; parity round 17: boats placed and turned as the game does, paddles rowing; parity round 16: copper golems' weathering and their statues; parity round 15: saddles, horse armour, carpets, harnesses; pistons; parity round 14: particles from level events; parity round 13: mining cracks, blocks breaking into bits; parity round 12: capes, invisibility, fire on burning entities; parity round 11: paintings and item frames from the recordings; parity round 10: leads, sign text written during recordings; parity round 9: shulker boxes opening, paintings, item frames with their items; parity round 8: chests opening; parity round 7: light removed with its block, sitting pets, player heads in their skin; parity round 6: sign text, signs shaped as the game's, collars on tamed cats and wolves; parity round 5: smooth lighting, light from blocks placed since the backup; parity round 4: mob variants, villager outfits, armour stands, arrow model, arrows stuck in players; parity round 3: babies, sheep wool, horse coats, slime sizes, name tags, the game's death, item arm poses, body turning, moon phases; parity round 2: items held as the game holds them, bow drawing, water shapes, see-through glass, the game's light map, 26.3 swings, mob head turns, illager arms, shield textures; 3D held and dropped items, shields, thrown things; Watch in Flashback; explosions from Ledger; game HUD in Relive; F1 hide UI and F2 pictures; mipmaps; Relive loading bar and real blocks only; Play follows the moment's player; cherry leaves; fine scrubbing; export progress, short named copies, Open Flashback; rendering settings and FPS cap; patterned shields and held banners; banners with their patterns; containers in Relive; parity check; under water; held blocks; health and food; maps and map art in the viewer; Relive a moment; build-in effect; inventory and hotbar; mob gear and elytra; no light lines between blocks; caves underground; deeper Fancy water; still figures when paused; go to a day and time; activity heatmap from Ledger; griefing and accident finder from Ledger; who built what from Ledger; blocks at any moment from Ledger; water colour fix; Ledger and one-recording ideas; flaky test fix; year in review v2: pictures and export; year in review v1; year-in-review design; chat bubbles; dropped items; live block changes; blocks at the moment; textured mobs; held items and armour; real blocks with real shapes, insides and Minecraft light; Light panel; player figures; biome finds.
+- inventory icons of blocks and beds in 3D
+- Fancy graphics no longer dark
+- water and glass no longer drawn over the hand
+- heads turned as the game's
+- caves for the player watched
+- mobs lit by where they are
+- watching through a player to the server's render distance
+- panels see-through while playing
+- falling rain and snow, lava / powder snow / blindness / darkness fog, night vision, the hand with the attack cooldown
+- the view's angle from Speed and Slowness, rabbits' hop dust, the chat open in bed
+- skins: arms as the picture is drawn
+- glowing eyes, the creaking's hits and crumbling, armadillos peeking
+- mounts' hearts and the jump bar, end gateways' beams, nausea fading
+- the world border from recordings, moving
+- blue wither skulls
+- the portal's wobble
+- wither skulls, lingering clouds, end crystals' beams
+- heads in all 16 turns, dragon heads, trial spawners' flames, the conduit's wind
+- end portals and gateways, conduits, spawners' flames
+- chests from the game's chest model
+- coordinates, Go to and F3
+- the ring round the view built ahead
+- beds: real models, and no stray bed halves at a moment
+- one texture atlas a backup
+- any world: hardcore and the world border from each backup's own settings
+- parity round 46: star and creeper fireworks, evoker fangs, shulker bullets, llama spit
+- parity round 45: durability bars, absorption hearts, spawners' mobs, the nether portal's overlay
+- Relive played like a video
+- the game's lettering on screen
+- signs in the game's own font
+- the sky in every graphics mode
+- parity round 44: bats resting, rabbits hopping, copper golems' animations, nautiluses, creakings, idle animations
+- parity round 43: the game's keyframed mob animations from the jar
+- parity round 42: parrots on shoulders and in their colours, armadillos rolling up, sniffers digging, horses' hind legs
+- parity round 41: the game's stars, the End sky, guardian beams, the golem's poppy
+- speed 2: pieces built in workers and server processes, moving textures uploaded in squares
+- speed: real blocks built 3.5x faster, frame timer
+- parity round 40: sprint dust, eating crumbs, crits, death and sleep screens, advancement toasts
+- parity round 39: books, bells, beacon beams, banners swaying
+- parity round 38: lightning, fireworks, fishing lines, end crystals
+- parity round 37: player poses
+- parity round 36: slimes, bees, phantoms, shulkers
+- parity round 35: mob moves
+- parity round 34: the HUD
+- parity round 33: first-person camera and screen effects
+- grey blocks fixed
+- parity round 32: moving textures, clouds
+- parity round 31: the off hand in first person
+- gap audit
+- parity round 30: shields, using items, spears, sheep eating, glow squids
+- parity round 29: tridents, spyglasses, use poses, villager hats, bees, jukebox
+- parity round 28: boss bars, angry wolves, first-person motion, dev search
+- parity round 27: action bar, titles, server messages, mob and biome particles
+- parity round 26: potion swirls
+- parity round 25: particles the game makes up
+- parity round 24: the hand in first person, glint masked
+- parity round 23: maps as they were at the time
+- parity round 22: particles the server sent
+- parity round 21: spectators, sizes from the scale attribute
+- parity round 20: enchantment glint, armour trims
+- parity round 19: picking up, experience orbs, falling blocks, lit TNT, totems
+- parity round 18: blocks sliding with pistons
+- parity round 17: boats placed and turned as the game does, paddles rowing
+- parity round 16: copper golems' weathering and their statues
+- parity round 15: saddles, horse armour, carpets, harnesses
+- pistons
+- parity round 14: particles from level events
+- parity round 13: mining cracks, blocks breaking into bits
+- parity round 12: capes, invisibility, fire on burning entities
+- parity round 11: paintings and item frames from the recordings
+- parity round 10: leads, sign text written during recordings
+- parity round 9: shulker boxes opening, paintings, item frames with their items
+- parity round 8: chests opening
+- parity round 7: light removed with its block, sitting pets, player heads in their skin
+- parity round 6: sign text, signs shaped as the game's, collars on tamed cats and wolves
+- parity round 5: smooth lighting, light from blocks placed since the backup
+- parity round 4: mob variants, villager outfits, armour stands, arrow model, arrows stuck in players
+- parity round 3: babies, sheep wool, horse coats, slime sizes, name tags, the game's death, item arm poses, body turning, moon phases
+- parity round 2: items held as the game holds them, bow drawing, water shapes, see-through glass, the game's light map, 26.3 swings, mob head turns, illager arms, shield textures
+- 3D held and dropped items, shields, thrown things
+- Watch in Flashback
+- explosions from Ledger
+- game HUD in Relive
+- F1 hide UI and F2 pictures
+- mipmaps
+- Relive loading bar and real blocks only
+- Play follows the moment's player
+- cherry leaves
+- fine scrubbing
+- export progress, short named copies, Open Flashback
+- rendering settings and FPS cap
+- patterned shields and held banners
+- banners with their patterns
+- containers in Relive
+- parity check
+- under water
+- held blocks
+- health and food
+- maps and map art in the viewer
+- Relive a moment
+- build-in effect
+- inventory and hotbar
+- mob gear and elytra
+- no light lines between blocks
+- caves underground
+- deeper Fancy water
+- still figures when paused
+- go to a day and time
+- activity heatmap from Ledger
+- griefing and accident finder from Ledger
+- who built what from Ledger
+- blocks at any moment from Ledger
+- water colour fix
+- Ledger and one-recording ideas
+- flaky test fix
+- year in review v2: pictures and export
+- year in review v1
+- year-in-review design
+- chat bubbles
+- dropped items
+- live block changes
+- blocks at the moment
+- textured mobs
+- held items and armour
+- real blocks with real shapes, insides and Minecraft light
+- Light panel
+- player figures
+- biome finds.
 
 ## Entries
+
+- **2026-12-06:** Audit round 2: jukebox songs to their end, voices kept, no stand-in cubes after rebuilds, doors
+  shut, rain after rewinding, own lid sounds for ender chests and shulker boxes, registries per decoding thread.
+  Documents audited and shortened (PROJECT_STATUS halved; built backlog in `docs/BACKLOG_DONE.md`).
 
 - **2026-12-06:** Fable's audit fixed: cave sounds and mob calls at 60 fps, doors, rewinding, jukebox loudness, third
   person ambience, Automatic's saving, 1.21 wolves; decorated pots' neck.

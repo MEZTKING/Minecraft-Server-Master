@@ -281,8 +281,12 @@ The HTML report always shows times in **your** browser's time zone.
 | [docs/VIDEO_TEXT.md](docs/VIDEO_TEXT.md) | In-game texts on finished Flashback videos without editing skills |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | The library: importing backups (.tgz/.zip/folders) and recordings into one place, link/copy/move |
 | [docs/HISTORY.md](docs/HISTORY.md) | History viewer: the whole history as one recording, timeline, where positions come from |
-| [HANDOFF.md](HANDOFF.md) | Everything needed to continue development in a new session or account |
-| [PROJECT_STATUS.md](PROJECT_STATUS.md) | What's done, what's planned (incl. timelapse design), decisions – the hand-off doc |
+| [docs/WORKFLOW.md](docs/WORKFLOW.md) | The quickest way from a year of recordings to a finished video |
+| [HANDOFF.md](HANDOFF.md) | Development notes: the owner's context, their server, file-format research, pitfalls |
+| [PROJECT_STATUS.md](PROJECT_STATUS.md) | What's done, what's planned, decisions, what still needs testing – the hand-off doc |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Every change, newest first |
+| [docs/PARITY_LOG.md](docs/PARITY_LOG.md) | The history viewer's round-by-round notes on matching the game |
+| [docs/BACKLOG_DONE.md](docs/BACKLOG_DONE.md) | Built features: the original requests, designs and results |
 | [docs/INSTALLER.md](docs/INSTALLER.md) | Installing and using the Windows app; how the installer is built and released |
 | [docs/PEBBLEHOST.md](docs/PEBBLEHOST.md) | Downloading the right files from PebbleHost (and other hosts) |
 | [docs/VIDEO_SYNC.md](docs/VIDEO_SYNC.md) | How replay ↔ log syncing works, all options, editor import steps, troubleshooting |

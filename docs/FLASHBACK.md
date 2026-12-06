@@ -106,6 +106,6 @@ Source files: `state/EditorState.java`, `EditorScene.java`, `EditorSceneHistory.
 
 ## Not yet verified
 
-Nobody has opened these files in a real Flashback yet. Everything is based on reading the
-source. If Flashback shows an empty timeline for a timelapse copy, its log (`logs/latest.log`
+The owner's first timelapse copy opened in their Flashback (2026-11-22); copies with event markers
+are not confirmed yet. The formats come from reading the source. If Flashback shows an empty timeline for a timelapse copy, its log (`logs/latest.log`
 in `.minecraft`) contains `Error loading editor state` with the reason. Please report it.

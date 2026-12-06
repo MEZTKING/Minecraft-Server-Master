@@ -15,6 +15,28 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (11):** "repeat this process until we have everything working covered and bug free". Fable's
+second audit (47fc834, the whole sound system, live block changes, the decoder's mob and event branches): no
+crashes or decode failures; its findings, fixed (8cbe195):
+1. Jukebox songs and 2. mobs' voices ("js", "sv") weren't carried from before the playback window, so a song stopped
+   when the window moved (~40 s) and a voice fell back to the plain one: carried now (a song per jukebox).
+3. Change stand-ins came back over real blocks after each 2-minute piece rebuild: skipped once the piece has it.
+4. A door shut with nothing earlier in reach sounded "placed": taken as used unless something else was there.
+5. A change seen twice (two recordings, a recording and the Ledger) within 2 s: once (`moment_changes`).
+6. Rain stayed silent after rewinding (and lids could be missed): reset on a jump.
+7. `EXACT_SUFFIX` `.exact55` (the 1.21 wolf fix changed the output).
+8. Registries were one dict shared by the three decoding threads: one per thread, cleared per recording.
+9. The recorded player's damage type could be overwritten by hurt_animation's plain 1 in the same tick: kept.
+10. Jukebox discs decoded even out of hearing and again after every pause: not loaded past 64 blocks; the last disc
+    kept through a pause.
+11. Smaller: a failed changes fetch retried every frame (now after 5 s); another dimension's changes kept while
+    the new ones loaded (cleared); stand-ins' materials disposed; ender chests and shulker boxes' lids their own
+    sounds ("ce" carries the block's name).
+Documents audited by Fable too: PROJECT_STATUS 168 KB to 83 KB (built backlog items moved verbatim to
+`docs/BACKLOG_DONE.md`; the test list and decisions log unchanged, checked byte for byte), CLAUDE.md pointing
+at PROJECT_STATUS first, HANDOFF.md's stale parts removed, wrong statements fixed (Flashback and timelapse now
+confirmed by the owner).
+
 **Owner, 2026-12-06 (10):** "keep going and use fable to audit everything". Fable audited fb3d55d..e1fbc37 (read
 only); its ten findings, all fixed:
 1. Ambience and mobs' idle calls rounded each frame's time to whole ticks: at 60 fps 0 a frame, so cave mood never
