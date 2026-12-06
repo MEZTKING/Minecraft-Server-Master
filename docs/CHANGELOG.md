@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Fable's audit fixed: cave sounds and mob calls at 60 fps, doors, rewinding, jukebox loudness, third
+  person ambience, Automatic's saving, 1.21 wolves; decorated pots' neck.
+
 - **2026-12-06:** Shulker boxes drawn from the game's shulker model.
 
 - **2026-12-06:** Mobs' own voices (wolves, pigs, cows, chickens, cats); animals' looks no longer mixed up with

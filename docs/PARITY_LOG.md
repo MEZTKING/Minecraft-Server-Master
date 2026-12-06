@@ -15,6 +15,28 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (10):** "keep going and use fable to audit everything". Fable audited fb3d55d..e1fbc37 (read
+only); its ten findings, all fixed:
+1. Ambience and mobs' idle calls rounded each frame's time to whole ticks: at 60 fps 0 a frame, so cave mood never
+   built and additions and mob calls never rolled. The fraction is carried now; checked: 600 frames at 60 fps give
+   exactly 200 ticks of mood (0.0333).
+2. A door seen by two recordings (or a neighbour's update) played "open" and then "placed": the same state again is
+   now silent.
+3. 26.x sound slots were used for 1.21.x recordings too (a 1.21 wolf's voice read as its look): 26.x slots only for
+   26.x (the same in 26.1.2, 26.2 and 26.3, read from each jar); 1.21 wolves 22 / 23; otherwise by order.
+4. Music and ambience read the eyes only in first person: now sampled in any view while watching as a player.
+5. Sounds heard once weren't heard again after rewinding (and a firework's launch never again): forgotten on a jump
+   back or a seek.
+6. Jukeboxes were at Sound x Sound (the master already has it) and kept their nodes: once now, with the entry's
+   volume, nodes and the decoded disc let go when it stops.
+7. Cave mood and additions counted on while paused: only while it plays now (music runs on, as the game's does).
+8. Every level event was scanned every frame: only this frame's span (binary search).
+9. Automatic's lowered settings could be saved with the next manual change: the person's own values are kept apart
+   and saved instead.
+10. A swamp's first grass sample ignored the noise: by place from the first.
+Also: decorated pots with the game's neck (an 8 x 3 x 8 rim over a 6 x 1 x 6 collar) and their top and bottom as
+the base picture's 14 x 14 squares (they stretched the whole 32 x 32), `blockmesh.VERSION` 21.
+
 **Owner, 2026-12-06 (9):** (keep going)
 - Shulker boxes (ShulkerBoxRenderer): the shulker model's base (texOffs 0, 28; 16 x 8 x 16) and lid (texOffs 0, 0;
   16 x 12 x 16 from 4 up), shut, in entity/shulker/shulker[_colour], the lid turned to the facing (`Look._shulker_quads`,

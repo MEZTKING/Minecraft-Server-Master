@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 20                    # bump when the output changes (cached tiles are built again); 20: shulker boxes from the game's shulker model; 19: weighted variants by place (grass, dirt, stone... turned as the game turns them); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 21                    # bump when the output changes (cached tiles are built again); 21: decorated pots' neck and base squares; 20: shulker boxes from the game's shulker model; 19: weighted variants by place (grass, dirt, stone... turned as the game turns them); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -254,6 +254,9 @@ class Biomes:
             if mod == "swamp":
                 c = (106, 112, 57)                         # (by place: swamp_grass, when asked with x and z)
                 self._cache[(biome, "swamp")] = True
+                if x is not None:
+                    self._cache[key] = c
+                    return swamp_grass(x, z)
             elif mod == "dark_forest":
                 c = tuple(((v & 0xFE) + b) >> 1 for v, b in zip(c, (0x28, 0x34, 0x0A)))
         self._cache[key] = c
@@ -911,9 +914,19 @@ class Look:
                         (16, 16), 0, 0]
             body = {"from": [1, 0, 1], "to": [15, 16, 15], "faces": {k: {"texture": "#s", "uv": [1, 0, 15, 16]}
                                                                       for k in ("north", "south", "west", "east")}}
-            body["faces"]["up"] = {"texture": "#b", "uv": [0, 0, 16, 16]}
-            body["faces"]["down"] = {"texture": "#b", "uv": [0, 0, 16, 16]}
-            return [[body], {"s": side, "b": "entity/decorated_pot/decorated_pot_base"}, (16, 16), 0, facing_y]
+            # DecoratedPotRenderer: the top and bottom (texOffs -14, 13: 14 x 14 squares of the 32 x 32 base picture;
+            # uv here in 16ths of it) and the neck turned over on top: an 8 x 3 x 8 rim (texOffs 0, 0; 0.1 in) from 17
+            # to 20 over a 6 x 1 x 6 collar (texOffs 0, 5; 0.2 out) from 16 to 17
+            body["faces"]["up"] = {"texture": "#b", "uv": [0, 6.5, 7, 13.5]}
+            body["faces"]["down"] = {"texture": "#b", "uv": [7, 6.5, 14, 13.5]}
+            rim = {"from": [4.1, 17.1, 4.1], "to": [11.9, 19.9, 11.9], "faces": {
+                "north": {"texture": "#b", "uv": [4, 4, 8, 5.5]}, "south": {"texture": "#b", "uv": [12, 4, 16, 5.5]},
+                "west": {"texture": "#b", "uv": [0, 4, 4, 5.5]}, "east": {"texture": "#b", "uv": [8, 4, 12, 5.5]},
+                "up": {"texture": "#b", "uv": [8, 0, 12, 4]}, "down": {"texture": "#b", "uv": [4, 0, 8, 4]}}}
+            collar = {"from": [4.8, 15.8, 4.8], "to": [11.2, 17.2, 11.2], "faces": {
+                "north": {"texture": "#b", "uv": [3, 5.5, 6, 6]}, "south": {"texture": "#b", "uv": [9, 5.5, 12, 6]},
+                "west": {"texture": "#b", "uv": [0, 5.5, 3, 6]}, "east": {"texture": "#b", "uv": [6, 5.5, 9, 6]}}}
+            return [[body, collar, rim], {"s": side, "b": "entity/decorated_pot/decorated_pot_base"}, (16, 16), 0, facing_y]
         if name.endswith("_bed") and self.has_texture(f"entity/bed/{name[:-4]}"):
             els = []
             for f, t, faces in BED_OLD["head" if props.get("part") == "head" else "foot"]:

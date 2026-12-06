@@ -1329,12 +1329,25 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_fixes(self):
+        """Fable's audit: whole ticks carried, the same door state silent, slots by version, Automatic not saved."""
+        from mcsm import paths
+        paths.REGISTRIES.update({"wolf_variant": ["minecraft:ashen", "minecraft:black"], "wolf_sound_variant": ["minecraft:angry", "minecraft:big"]})
+        self.assertEqual(paths.mob_details("wolf", {23: (25, ("?", 1))}, False), [["sv", "big"]])      # 1.21: its voice
+        self.assertEqual(paths.mob_details("wolf", {23: (25, ("?", 1))}, True), [["variant", "black"]])  # 26.x: its look
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("AMBS.acc = (AMBS.acc || 0)", "SND.tickAcc = (SND.tickAcc || 0)", "before[5] === c[5]) return true",
+                    "SND.seen.clear(); SND.placed.clear();", "...(AUTOQ_KEEP || {})", "m.gain.disconnect()"):
+            self.assertIn(bit, page)
+
     def test_shulker_box_model(self):
         """Shulker boxes from the shulker model: 12 faces (base and lid), in the block, the lid turned to its facing."""
         from mcsm import blockmesh
         src = open(blockmesh.__file__, encoding="utf-8").read()
         self.assertIn("def _shulker_quads(self, name: str, props: dict)", src)
         self.assertIn("self._shulker_quads(name, props)", src)
+        self.assertIn('"uv": [0, 6.5, 7, 13.5]', src)            # the pot's top: its 14 x 14 square of the base picture
+        self.assertIn("rim = {", src); self.assertIn("collar = {", src)
 
     def test_mob_voices(self):
         """26.x sound variants: read as the registry entry after the look, used for the mob's sounds where it has them."""
@@ -1383,14 +1396,14 @@ class TestPosesAndMobs(unittest.TestCase):
     def test_ambience(self):
         """Cave mood, the Nether biomes' loops and additions, under water's loop and sounds, the dragon's music."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
-        for bit in ("function ambientStep(now, R)", '"ambient.cave"', '"ambient.underwater.enter"', "ambient.${nether}.additions",
+        for bit in ("function ambientStep(now, R, playing = true)", '"ambient.cave"', '"ambient.underwater.enter"', "ambient.${nether}.additions",
                     '"music.dragon"'):
             self.assertIn(bit, page)
 
     def test_music_and_stand_ins(self):
         """The game's music while watching as a player (by place, with the game's gaps); no cube stand-ins for doors etc."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
-        for bit in ('id="musVol"', "function musicSituation(R)", "function musicStep(now)", '"music.under_water"',
+        for bit in ('id="musVol"', "function musicSituation(R)", "function musicStep(now, playing = false)", '"music.under_water"',
                     "c.length > 5 || PART_BLOCK.test(c[4])"):
             self.assertIn(bit, page)
 

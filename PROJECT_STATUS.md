@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-06 (shulker boxes as the game draws them; mobs' own voices; pigs with a mini or big voice no longer drawn as warm pigs; hurt sounds by what hurt them, the thud of a bad fall; grass, dirt, stone turned per block as the game does, swamp grass in its two greens, default skins by UUID; cave sounds, Nether and underwater ambience, the dragon's music; the game's music while watching as a player, no cube flashes for doors and torches; fireworks, bells, pistons, totems, golems' blows heard; jukebox music, dispenser / anvil / brewing / zombie-at-the-door and other event sounds; door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-12-06 (Fable's audit: ten fixes (cave sounds and mob calls at 60 fps, doors, rewinding, jukebox loudness...); decorated pots' neck; shulker boxes as the game draws them; mobs' own voices; pigs with a mini or big voice no longer drawn as warm pigs; hurt sounds by what hurt them, the thud of a bad fall; grass, dirt, stone turned per block as the game does, swamp grass in its two greens, default skins by UUID; cave sounds, Nether and underwater ambience, the dragon's music; the game's music while watching as a player, no cube flashes for doors and torches; fireworks, bells, pistons, totems, golems' blows heard; jukebox music, dispenser / anvil / brewing / zombie-at-the-door and other event sounds; door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -1624,6 +1624,10 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **After the audit:** cave sounds, the Nether's and under water's odd sounds and mobs' idle calls now happen at
+  60 fps (they never did); a door seen by two recordings no longer also sounds "placed"; sounds heard again after
+  rewinding; jukeboxes at the same loudness as other sounds; music and ambience follow the player in third person
+  too; Automatic never saves its lowered settings. Decorated pots with their neck.
 - **Shulker boxes:** drawn as the game draws them (the shulker's base and lid, in each colour's own texture, the lid
   turned the way the box faces) instead of a plain cube. Terrain is built again once (block version 20).
 - **Mobs' voices:** wolves (puglin, big, cute, grumpy, sad, angry), pigs (big, mini), cows (moody), chickens
@@ -1928,8 +1932,7 @@ Confirmed by the owner:
 - **Real blocks: what's still approximate:**
   - Block entities are drawn from the game's own models (chests, beds, signs with their text, banners with their
     patterns, heads in their owner's skin, dragon heads, copper golem statues, shulker boxes); still approximate:
-    decorated pots (a box with the pot's textures and its sherds' patterns, not the pot's shape) and shulker boxes
-    always shut.
+    shulker boxes always shut, decorated pots never wobbling.
   - Caves are followed only to 40 blocks below the surface.
   - Players' real skins come from Mojang (`mcsm/skins.py`; only UUIDs are sent). Without one, the game's default
     skin for their UUID.

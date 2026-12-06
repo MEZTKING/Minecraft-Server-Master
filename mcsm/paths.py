@@ -390,6 +390,7 @@ SOUND_VARIANTS = {"wolf", "cat", "cow", "pig", "chicken"}   # (their voice: the 
 # their look's and voice's entity data slots (26.3, read from the game's own classes: DATA_VARIANT_ID,
 # DATA_SOUND_VARIANT_ID); other versions: the first registry entry the look, the second the voice
 SOUND_SLOTS = {"cow": (18, 19), "pig": (19, 20), "chicken": (18, 19), "wolf": (23, 24), "cat": (20, 24)}
+SOUND_SLOTS_121 = {"wolf": (22, 23)}    # 1.21.5-1.21.11 (26.x put animals' own data one slot on); the rest by order
 VARIANT_REG = {"cat": "cat_variant", "wolf": "wolf_variant", "frog": "frog_variant", "pig": "pig_variant",
                "chicken": "chicken_variant", "cow": "cow_variant", "zombie_nautilus": "zombie_nautilus_variant"}
 # villagers' types and jobs: built-in registries, in the game's order
@@ -563,7 +564,7 @@ def mob_details(kind: str, d: dict, new_ids: bool) -> list[list]:
         out.append(["size", d[16][1]])
     if kind in VARIANT_REG:                            # the first registry entry in its data: its variant
         seen = 0                                       # (26.x: the next one its voice, "sv": wolves, cats, cows,
-        slots = SOUND_SLOTS.get(kind)                  # pigs, chickens' sound variants; by the game's own slots,
+        slots = (SOUND_SLOTS if new_ids else SOUND_SLOTS_121).get(kind)   # pigs, chickens' voices; the game's own slots,
         for idx in sorted(d):                          # as only values off their default are sent)
             ser, v = d[idx]
             if idx >= 17 and isinstance(v, tuple) and v[0] == "?":
