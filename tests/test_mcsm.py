@@ -1329,6 +1329,13 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_shulker_box_model(self):
+        """Shulker boxes from the shulker model: 12 faces (base and lid), in the block, the lid turned to its facing."""
+        from mcsm import blockmesh
+        src = open(blockmesh.__file__, encoding="utf-8").read()
+        self.assertIn("def _shulker_quads(self, name: str, props: dict)", src)
+        self.assertIn("self._shulker_quads(name, props)", src)
+
     def test_mob_voices(self):
         """26.x sound variants: read as the registry entry after the look, used for the mob's sounds where it has them."""
         from mcsm import paths

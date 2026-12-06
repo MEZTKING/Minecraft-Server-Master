@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Shulker boxes drawn from the game's shulker model.
+
 - **2026-12-06:** Mobs' own voices (wolves, pigs, cows, chickens, cats); animals' looks no longer mixed up with
   their voices.
 

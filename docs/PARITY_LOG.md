@@ -15,6 +15,12 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (9):** (keep going)
+- Shulker boxes (ShulkerBoxRenderer): the shulker model's base (texOffs 0, 28; 16 x 8 x 16) and lid (texOffs 0, 0;
+  16 x 12 x 16 from 4 up), shut, in entity/shulker/shulker[_colour], the lid turned to the facing (`Look._shulker_quads`,
+  `blockmesh.VERSION` 20); was a cube in the particle texture. The "still approximate" list in PROJECT_STATUS
+  brought up to date (chests, beds, signs, banners, heads, dragon heads, statues were done since).
+
 **Owner, 2026-12-06 (8):** (keep going)
 - Sound variants (26.x): wolves, cats, cows, pigs and chickens' voices, their registries from the recording, their
   entity data slots read from the game's own classes (DATA_VARIANT_ID / DATA_SOUND_VARIANT_ID: cow 18 / 19, pig

@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 19                    # bump when the output changes (cached tiles are built again); 19: weighted variants by place (grass, dirt, stone... turned as the game turns them); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 20                    # bump when the output changes (cached tiles are built again); 20: shulker boxes from the game's shulker model; 19: weighted variants by place (grass, dirt, stone... turned as the game turns them); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -792,6 +792,32 @@ class Look:
                 quads.append(q)
         return quads
 
+    def _shulker_quads(self, name: str, props: dict) -> list | None:
+        """A shulker box as ShulkerBoxRenderer draws it: the shulker model's base (texOffs 0, 28; 16 x 8 x 16) and lid
+        (texOffs 0, 0; 16 x 12 x 16, from 4 up), shut, in entity/shulker/shulker[_colour] (64 x 64), turned so the
+        lid faces the block's facing."""
+        if not name.endswith("shulker_box"):
+            return None
+        colour = name[:-len("_shulker_box")] if name != "shulker_box" else ""
+        tex = f"entity/shulker/shulker_{colour}" if colour else "entity/shulker/shulker"
+        if not self.has_texture(tex):
+            return None
+        turn = {"up": lambda x, y, z: (x, y, z), "down": lambda x, y, z: (x, -y, -z),
+                "north": lambda x, y, z: (x, z, -y), "south": lambda x, y, z: (x, -z, y),
+                "east": lambda x, y, z: (y, -x, z), "west": lambda x, y, z: (-y, x, z)}.get(props.get("facing", "up"))
+        tid, quads = self._tid(tex), []
+        for box in ((0, 28, 0, 0, 0, 16, 8, 16), (0, 0, 0, 4, 0, 16, 12, 16)):
+            for face in box_faces(*box):
+                q = [tid, -1, 1]
+                for (mx, my, mz), _uv in face:          # about the block's middle, turned to its facing
+                    px, py, pz = turn(mx / 16 - 0.5, my / 16 - 0.5, mz / 16 - 0.5)
+                    q += [round(px + 0.5, 5), round(py + 0.5, 5), round(pz + 0.5, 5)]
+                for _p, (tu, tv) in face:
+                    q += [round(tu / 64, 5), round(tv / 64, 5)]
+                q.append(0)
+                quads.append(q)
+        return quads
+
     def _conduit_shell(self) -> list:
         """ConduitRenderer's SHELL (texOffs 0, 0; a 6-pixel box in the block's middle; entity/conduit/base, 32 x 16)."""
         if not self.has_texture("entity/conduit/base"):
@@ -1005,7 +1031,7 @@ class Look:
                     quads += self._element_quads(m["elements"], m["textures"], int(a.get("x") or 0),
                                                  int(a.get("y") or 0), uvlock=bool(a.get("uvlock")))
             if not quads:
-                quads = self._chest_quads(name, props) or []
+                quads = self._chest_quads(name, props) or self._shulker_quads(name, props) or []
             if not quads:
                 special = self._special(name, props)
                 if special:
