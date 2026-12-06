@@ -222,7 +222,8 @@ have them simply appear.
 
 **Sound:** press Play at 1x (or relive a moment) to hear the game's own sounds where things happen: footsteps,
 blocks breaking and being placed, hurt and death, mobs, chests, pick-ups, explosions, thunder and rain, doors and
-levers, dispensers, anvils, brewing stands, grindstones, zombies at doors, ghasts and blazes, and jukeboxes playing
+levers, dispensers, anvils, brewing stands, grindstones, zombies at doors, ghasts and blazes, fireworks, bells,
+pistons, totems, iron golems' and ravagers' blows, and jukeboxes playing
 their disc (from where the song would be, heard up to 64 blocks away). The sounds
 come from your Minecraft launcher's files; set the loudness with the Sound slider next to Graphics. (Your server's
 recordings hold no sounds, so they're made the way the game itself makes them.)

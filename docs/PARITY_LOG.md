@@ -15,6 +15,15 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (3):** "keep going". Sounds the game's client makes itself from events the recordings keep:
+- Fireworks (FireworkParticles.Starter): the burst's blast or large blast (3+ explosions or a large ball), "_far"
+  past 16 blocks, at 20 (heard 320 blocks), pitch 0.95-1.05; the twinkle (an explosion with twinkle) after
+  (explosions x 2 - 1) ticks; the launch (3) at its first moment.
+- Bells ("bl") rung at 2; pistons ("pi") pushing (0.5, pitch 0.6-0.85) and pulling (0.5, 0.6-0.75); a totem of
+  undying (item.totem.use); entity event 4 (an attack landing) for iron golems, ravagers, hoglins, zoglins, wardens
+  (10) and evoker fangs; 8 for a wolf shaking itself dry (0.4).
+- Checked with made-up events while playing: the bell, the piston, a firework's blast and twinkle.
+
 **Owner, 2026-12-06 (2):** "keep going".
 - Level events that are only a sound (LevelEventHandler.levelEvent, 26.3, read with javap): kept by the decoder
   (`paths.LEVEL_SOUNDS`, `EXACT_SUFFIX` `.exact52`) and played as the game does (`LE_SOUND`: dispensers 1 / 1.2,

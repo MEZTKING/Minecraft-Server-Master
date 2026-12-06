@@ -1329,6 +1329,13 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_client_event_sounds(self):
+        """Sounds the game's client makes itself: totems, attacks landing, wolves shaking, fireworks, bells, pistons."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ('"item.totem.use"', '"entity.iron_golem.attack"', '"entity.wolf.shake"', "entity.firework_rocket.${large",
+                    '"block.bell.use"', '"block.piston.extend"'):
+            self.assertIn(bit, page)
+
     def test_level_event_sounds_and_jukebox(self):
         """Sound-only level events kept by the decoder and played by the page; jukebox music from its place in the song."""
         from mcsm import paths

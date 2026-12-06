@@ -9,6 +9,8 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Firework, bell, piston and totem sounds; golems', ravagers' and wardens' blows; wolves shaking dry.
+
 - **2026-12-06:** Jukebox music; sounds of dispensers, anvils, brewing stands, grindstones, zombies at doors, ghasts,
   blazes and the game's other level events.
 
