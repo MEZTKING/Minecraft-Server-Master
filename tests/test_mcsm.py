@@ -1329,6 +1329,15 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_level_event_sounds_and_jukebox(self):
+        """Sound-only level events kept by the decoder and played by the page; jukebox music from its place in the song."""
+        from mcsm import paths
+        self.assertTrue({1000, 1030, 1019, 1015, 3007} <= paths.LEVEL_SOUNDS)
+        self.assertFalse(paths.LEVEL_SOUNDS & {2001, 1010, 1011, 1032})
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("const LE_SOUND = ", "function jukeboxStep(playing)", "music_disc.${v[3]}", "m.src.start(0, Math.max(0, off))"):
+            self.assertIn(bit, page)
+
     def test_change_rows_carry_open_flags(self):
         """A door's, trapdoor's or gate's open flag and a lever's or button's powered flag ride with its change."""
         from mcsm.history import change_row

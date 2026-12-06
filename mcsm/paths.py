@@ -371,6 +371,11 @@ def boss_event(b, k: int, end: int, bars: dict) -> bool:
 # breaking 2003, spawner 2004, dragon breath 2006, explosion 2008, steam 2009, wax on / off 3003 / 3004, scrape 3005,
 # trial spawner 3011 / 3012 / 3013 ... (None: every one, for looking)
 LEVEL_FX = {1009, 1500, 1501, 1502, 1503, 1505, 2000, 2002, 2003, 2004, 2006, 2007, 2008, 2009, 2010, 3003, 3004, 3005}
+# Level events that are only a sound (LevelEventHandler.levelEvent): dispensers, crafters, anvils, brewing stands,
+# grindstones, zombies at doors, ghasts, blazes, withers, conversions, trial spawners, vaults, dripstone...
+LEVEL_SOUNDS = {1000, 1001, 1002, 1004, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1024, 1025, 1026, 1027, 1029,
+                1030, 1031, 1033, 1034, 1035, 1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1050,
+                1051, 1052, 1053, 1054, 3000, 3001, 3006, 3007, 3012, 3013, 3014, 3015, 3016, 3018, 3019, 3020, 3021}
 # Mobs that can be babies (index 16, a boolean: ageable animals and villagers, the zombie family)
 BABY_KINDS = {"cow", "mooshroom", "pig", "sheep", "chicken", "horse", "donkey", "mule", "llama", "trader_llama",
               "skeleton_horse", "zombie_horse", "camel", "villager", "wolf", "cat", "ocelot", "fox", "rabbit", "panda",
@@ -1584,7 +1589,7 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 sid = struct.unpack_from(">i", b, k + 12)[0]
                                 song = (songs[sid].split(":", 1)[-1] if 0 <= sid < len(songs) else None) if ev == 1010 else None
                                 extras["events"].append([tick, None, "js", list(block_pos(struct.unpack_from(">q", b, k + 4)[0])) + [song]])
-                            elif LEVEL_FX is None or ev in LEVEL_FX:   # other effects the game shows with particles
+                            elif ev in LEVEL_FX or ev in LEVEL_SOUNDS:   # other effects: particles and / or a sound
                                 from .moment import block_pos
                                 extras["events"].append([tick, None, "le", list(block_pos(struct.unpack_from(">q", b, k + 4)[0]))
                                                          + [ev, struct.unpack_from(">i", b, k + 12)[0]]])
@@ -1922,7 +1927,8 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   49: the scoreboard and teams ("sbo", "sbs", "sbr", "sbd", "team": see scoreboard_packet)
 #   48: tropical fish variants ("variant": shape | pattern << 8 | body dye << 16 | pattern dye << 24)
 #   51: decorated pots wobbling ("pw" [x, y, z, style: 0 positive, 1 negative]; were read as chests opening)
-EXACT_SUFFIX = ".exact51.json.gz"
+#   52: level events that are only a sound ("le": LEVEL_SOUNDS)
+EXACT_SUFFIX = ".exact52.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

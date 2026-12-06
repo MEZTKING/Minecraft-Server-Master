@@ -1562,7 +1562,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -8586,6 +8586,76 @@ function toggleSound(c) {
   sndPlay(ev, c[1] + 0.5, c[2] + 0.5, c[3] + 0.5, vol, pitch * (0.9 + sndR() * 0.1));
   return true;
 }
+// Level events' sounds (LevelEventHandler.levelEvent, 26.3): [sound, volume, pitch: a number, or "r" r*0.1+0.9,
+// "rr" (r-r)*0.2+1, or a function of the data]
+const LE_SOUND = (() => {
+  const r = () => sndR() * 0.1 + 0.9, rr = () => (sndR() - sndR()) * 0.2 + 1, hiss = () => 2.6 + (sndR() - sndR()) * 0.8;
+  const one = (s, v = 1, p = 1) => [s, v, p];
+  return {
+    1000: one("block.dispenser.dispense"), 1001: one("block.dispenser.fail", 1, 1.2), 1002: one("block.dispenser.launch", 1, 1.2),
+    1004: one("entity.firework_rocket.shoot", 1, 1.2), 1049: one("block.crafter.craft"), 1050: one("block.crafter.fail"),
+    1051: one("entity.wind_charge.throw", 0.5, () => 0.4 / (sndR() * 0.4 + 0.8)),
+    1053: one("entity.splash_potion.break", 1, r), 1054: one("entity.splash_potion.break", 1, r),
+    1033: one("block.chorus_flower.grow"), 1034: one("block.chorus_flower.death"), 1035: one("block.brewing_stand.brew"),
+    1009: [d => d === 1 ? "entity.generic.extinguish_fire" : "block.fire.extinguish", d => d === 1 ? 0.7 : 0.5,
+      d => d === 1 ? 1.6 + (sndR() - sndR()) * 0.4 : hiss()],
+    1500: [d => d > 0 ? "block.composter.fill_success" : "block.composter.fill", 1, 1],
+    1501: one("block.lava.extinguish", 0.5, hiss), 1502: one("block.redstone_torch.burnout", 0.5, hiss),
+    1503: one("block.end_portal_frame.fill"), 1505: one("item.bone_meal.use"),
+    1029: one("block.anvil.destroy", 1, r), 1030: one("block.anvil.use", 1, r), 1031: one("block.anvil.land", 0.3, r),
+    1044: one("block.smithing_table.use", 1, r), 1039: one("entity.phantom.bite", 0.3, r), 1042: one("block.grindstone.use", 1, r),
+    1043: one("item.book.page_turn", 1, r),
+    1015: one("entity.ghast.warn", 10, rr), 1016: one("entity.ghast.shoot", 10, rr), 1017: one("entity.ender_dragon.shoot", 10, rr),
+    1018: one("entity.blaze.shoot", 2, rr), 1019: one("entity.zombie.attack_wooden_door", 2, rr),
+    1020: one("entity.zombie.attack_iron_door", 2, rr), 1021: one("entity.zombie.break_wooden_door", 2, rr),
+    1022: one("entity.wither.break_block", 2, rr), 1024: one("entity.wither.shoot", 2, rr), 1026: one("entity.zombie.infect", 2, rr),
+    1027: one("entity.zombie_villager.converted", 2, rr), 1040: one("entity.zombie.converted_to_drowned", 2, rr),
+    1041: one("entity.husk.converted_to_zombie", 2, rr), 1048: one("entity.skeleton.converted_to_stray", 2, rr),
+    1025: one("entity.bat.takeoff", 0.05, rr),
+    1045: one("block.pointed_dripstone.land", 2, r), 1046: one("block.pointed_dripstone.drip_lava_into_cauldron", 2, r),
+    1047: one("block.pointed_dripstone.drip_water_into_cauldron", 2, r), 1052: one("block.sulfur_spike.land", 2, r),
+    3000: one("block.end_gateway.spawn", 10, () => rr() * 0.7), 3001: one("entity.ender_dragon.growl", 64, () => 0.8 + sndR() * 0.3),
+    3006: one("block.sculk.charge", 1, 1), 3007: one("block.sculk_shrieker.shriek", 2, () => 0.6 + sndR() * 0.4),
+    2006: one("entity.dragon_fireball.explode", 1, r),
+    3012: one("block.trial_spawner.spawn_mob", 1, rr), 3021: one("block.trial_spawner.spawn_item", 1, rr),
+    3013: one("block.trial_spawner.detect_player", 1, rr), 3019: one("block.trial_spawner.detect_player", 1, rr),
+    3020: one("block.trial_spawner.ominous_activate", 0.3, rr), 3014: one("block.trial_spawner.eject_item", 1, rr),
+    3015: one("block.vault.activate", 1, rr), 3016: one("block.vault.deactivate", 1, rr), 3018: one("block.cobweb.place", 1, rr),
+  };
+})();
+const leVal = (f, d) => typeof f === "function" ? f(d) : f;
+// Jukeboxes ("js" [x, y, z, song]: started, or stopped with no song): the disc's music from where it would be now,
+// heard up to 64 blocks away (a jukebox song plays at volume 4), stopped when it's taken out or play stops
+const MUSIC = new Map();                                   // "x,y,z" -> { src, gain, pan, key }
+function jukeboxStep(playing) {
+  const want = new Map();
+  if (playing) for (const ev of Object.values(EXACT.ev)) for (const [t, v] of ev.js || []) {
+    if (t > T) continue;
+    const k = `${v[0]},${v[1]},${v[2]}`, w = want.get(k);
+    if (!w || w.t < t) want.set(k, { t, v });
+  }
+  for (const [k, m] of MUSIC) { const w = want.get(k);
+    if (!w || !w.v[3] || m.key !== `${w.t}|${w.v[3]}`) { try { m.src.stop(); } catch (e) {} MUSIC.delete(k); } }
+  for (const [k, { t, v }] of want) {
+    if (!v[3]) continue;
+    const cam = camera.position, d = Math.hypot(v[0] + 0.5 - cam.x, v[1] + 0.5 - cam.y, v[2] + 0.5 - cam.z);
+    const gain = Math.max(0, 1 - d / 64) * SND.vol;
+    let m = MUSIC.get(k);
+    if (!m) {
+      const list = SND.table[`music_disc.${v[3]}`]; if (!list || !list.length) continue;
+      m = { key: `${t}|${v[3]}`, src: null, gain: SND.ctx.createGain(), pan: SND.ctx.createStereoPanner() };
+      m.gain.connect(m.pan); m.pan.connect(SND.master); MUSIC.set(k, m);
+      sndBuffer(list[0][0]).then(buf => {
+        const off = (T - t) / 1000;
+        if (!buf || MUSIC.get(k) !== m || off >= buf.duration) return;
+        m.src = SND.ctx.createBufferSource(); m.src.buffer = buf; m.src.connect(m.gain); m.src.start(0, Math.max(0, off));
+      });
+    }
+    m.gain.gain.value = gain;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    m.pan.pan.value = d < 0.5 ? 0 : Math.max(-1, Math.min(1, ((v[0] + 0.5 - cam.x) * right.x + (v[2] + 0.5 - cam.z) * right.z) / d)) * 0.8;
+  }
+}
 function sndPrefetch(ev) { if (SND.ctx && SND.table) for (const e of SND.table[ev] || []) sndBuffer(e[0]); }
 function blockGroup(block) {                               // the block's sound group (mcsm/sounds.py block_group)
   const n = String(block || "").replace("minecraft:", "").split("[")[0], G = SND.groups;
@@ -8631,13 +8701,20 @@ function soundStep(now) {
   if (!SND.ctx || !SND.table) { SND.lastT = T; return; }
   const t0 = SND.lastT, dT = t0 === null ? 0 : T - t0; SND.lastT = T;
   const real = now - (SND.lastNow ?? now); SND.lastNow = now;      // (up to 4 x the speed of play: beyond, a jumble)
-  if (!(dT > 0 && dT <= Math.max(60, real * 4 + 20)) || !EXACT.on) { SND.steps.clear(); return; }
+  const playing = dT > 0 && dT <= Math.max(60, real * 4 + 20) && EXACT.on;
+  jukeboxStep(playing);                                    // (paused or jumping: stopped; picked up again from its place)
+  if (!playing) { SND.steps.clear(); return; }
   if (SND.seen.size > 4000) for (const [k, t] of SND.seen) if (Math.abs(T - t) > 10_000) SND.seen.delete(k);
   const ticks = dT / 50, cam = camera.position, near = p => p && Math.abs(p.x - cam.x) < 48 && Math.abs(p.z - cam.z) < 48;
   // what happened in (t0, T]  (and what's coming in the next 3 s: its blocks' sounds loaded ahead)
   if (now - (SND.aheadAt || 0) > 1000) { SND.aheadAt = now;
     for (const ev of Object.values(EXACT.ev)) for (const [t, v] of ev.bb || []) if (t > T && t < T + 3000) sndPrefetch(`block.${blockGroup(v[3])}.break`);
     const L = LIVE.list || []; for (let i = lower(L, T, c => c[0]); i < L.length && L[i][0] < T + 3000; i++) if (L[i][4]) sndPrefetch(`block.${blockGroup(L[i][4])}.place`); }
+  for (const ev of Object.values(EXACT.ev)) for (const [t, v] of ev.le || []) {   // level events' sounds
+    if (!(t > t0 && t <= T)) continue;
+    const S = LE_SOUND[v[3]]; if (!S || !sndOnce(`le|${v[0]},${v[1]},${v[2]}|${v[3]}|${Math.round(t / 100)}`)) continue;
+    sndPlay(leVal(S[0], v[4]), v[0] + 0.5, v[1] + 0.5, v[2] + 0.5, leVal(S[1], v[4]), leVal(S[2], v[4]));
+  }
   for (const [label, ev] of Object.entries(EXACT.ev)) {
     const span = (f, fn) => { if (!f) return; for (let i = lower(f, t0, r => r[0]); i < f.length && f[i][0] <= T; i++) fn(f[i][0], f[i][1]); };
     const kind = sndKind(label), p = sndWhere(label);

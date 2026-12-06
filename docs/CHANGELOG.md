@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Jukebox music; sounds of dispensers, anvils, brewing stands, grindstones, zombies at doors, ghasts,
+  blazes and the game's other level events.
+
 - **2026-12-06:** Door, trapdoor, gate, lever and button sounds (not "placed"); baby cats and wolves sitting; shelf
   items placed as the game does; pots hit no longer read as chests opening.
 

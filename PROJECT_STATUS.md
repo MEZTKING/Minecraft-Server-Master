@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-06 (door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-12-06 (jukebox music, dispenser / anvil / brewing / zombie-at-the-door and other event sounds; door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -1624,6 +1624,9 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **Jukeboxes and event sounds:** at 1x, a jukebox playing its disc (picked up mid-song if you jump in, stopped when
+  the disc comes out or you pause); dispensers, crafters, anvils, smithing tables, grindstones, brewing stands,
+  composters, zombies banging on doors, ghasts, blazes, withers, mobs converting, trial spawners, vaults, dripstone.
 - **Doors, levers, pets, shelves:** at 1x, doors, trapdoors and gates opening and shutting (wood, iron, copper,
   bamboo, cherry, nether wood sounds), levers and buttons clicking, instead of a "block placed" sound; baby cats and
   wolves sitting in the game's baby pose; items on shelves at the game's size and place.

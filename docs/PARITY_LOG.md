@@ -15,6 +15,17 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (2):** "keep going".
+- Level events that are only a sound (LevelEventHandler.levelEvent, 26.3, read with javap): kept by the decoder
+  (`paths.LEVEL_SOUNDS`, `EXACT_SUFFIX` `.exact52`) and played as the game does (`LE_SOUND`: dispensers 1 / 1.2,
+  crafters, anvils and smithing table at pitch 0.9-1.0, zombies at doors / blazes / withers / conversions at 2,
+  ghasts and the dragon's shot at 10, the dragon's growl at 64, fire, lava and redstone torches hissing, composter
+  fill or success, trial spawners and vaults, dripstone landing and dripping into cauldrons). Not the portal
+  travel sound (the game plays it only for the one travelling, on their screen).
+- Jukeboxes ("js"): the disc's music (music_disc.<song>) at volume 4 (64 blocks), started from the song's place at
+  that moment, stopped when the disc is taken out, when play pauses or jumps. Checked: the cat disc (185 s) from
+  30 s in, an anvil's use heard, the music stopped once its event was gone.
+
 **Owner, 2026-12-06:** "lets keep going and fully improve it". Read from the game's own code (26.3 client jar, the
 JDK's javap; nothing downloaded):
 - Doors, trapdoors, fence gates, levers, buttons: the block changes sent to the page dropped the block's properties,
