@@ -15,6 +15,19 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-06 (6):** (keep going) Three of the "still approximate" items, each checked against the game's own
+code run from the 26.3 jar (Java 25 on this PC):
+- Weighted block models (grass, dirt, sand, stone, netherrack... turned or varied): picked per block as the game
+  does: Mth.getSeed(x, y, z), a LegacyRandomSource seeded with it, WeightedList's nextInt(total weight)
+  (`blockmesh.variant_pick`; each variant its own look, "state#vN"). Same picks as Java at six places for 3, 4 and
+  13 models. `blockmesh.VERSION` 19 (terrain built again once).
+- Swamp grass (GrassColorModifier.SWAMP): 0x4C763C where Biome.BIOME_INFO_NOISE (SimplexNoise from
+  WorldgenRandom(LegacyRandomSource(2345))) at x, z x 0.0225 is under -0.1, else 0x6A7039; sampled at each tint
+  cell's nine points (`blockmesh.swamp_grass`). Same values as the game's class at six places.
+- Default skins (DefaultPlayerSkin.get): the 18 (slim alex..zuri, then wide) by floorMod(uuid.hashCode(), 18), slim
+  arms for the slim ones; same as Java for three UUIDs. By name only without a UUID.
+- Texture animation once a game tick (it ran every frame for the same picture): about 0.7 ms a frame less.
+
 **Owner, 2026-12-06 (5):** "keep going", "dont ever stop keep going".
 - Ambience while watching as a player (BiomeAmbientSoundsHandler, UnderwaterAmbientSoundHandler): the biome's
   mood (overworld: ambient.cave; Nether biomes their own .mood) building up a tick by (1 - block light) / 6000 with

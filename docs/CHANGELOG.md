@@ -9,6 +9,9 @@ inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water a
 
 ## Entries
 
+- **2026-12-06:** Blocks with several models varied per block as the game does; swamp grass in two greens; default
+  skins by UUID; texture animation once a tick.
+
 - **2026-12-06:** Ambience while watching as a player: cave sounds, Nether loops and additions, under water's
   sounds; the dragon fight's music.
 

@@ -1329,6 +1329,27 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_swamp_grass_and_default_skins(self):
+        """Swamp grass by the game's biome info noise (values from the game's own SimplexNoise); default skins by UUID."""
+        from mcsm.blockmesh import _Simplex, swamp_grass
+        n = _Simplex(2345)
+        for (x, z), want in (((100, 37), -0.819504), ((-250, 912), 0.44138262), ((77, -31), -0.18851577)):
+            self.assertAlmostEqual(n.value(x * 0.0225, z * 0.0225), want, places=5)
+        self.assertEqual(swamp_grass(100, 37), (76, 118, 60))
+        self.assertEqual(swamp_grass(-250, 912), (106, 112, 57))
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("function defaultSkin(name)", page)
+        self.assertIn('const SKINS_ABC = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"]', page)
+
+    def test_weighted_variants_by_place(self):
+        """The game's block seed and its LCG pick of a weighted model (values worked out from Java's own maths)."""
+        from mcsm.blockmesh import block_seed, variant_pick
+        self.assertEqual(block_seed(0, 0, 0), 0)
+        self.assertEqual(block_seed(1, 0, 0), ((3129871 * 3129871 * 42317861 + 3129871 * 11) & ((1 << 64) - 1)) >> 16)
+        picks = {variant_pick(x, 64, z, [1, 1, 1, 1]) for x in range(8) for z in range(8)}
+        self.assertEqual(picks, {0, 1, 2, 3})               # all four turns of grass occur
+        self.assertEqual(variant_pick(5, 64, 7, [1, 1, 1, 1]), variant_pick(5, 64, 7, [1, 1, 1, 1]))   # always the same there
+
     def test_ambience(self):
         """Cave mood, the Nether biomes' loops and additions, under water's loop and sounds, the dragon's music."""
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()

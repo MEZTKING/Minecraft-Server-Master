@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-06 (cave sounds, Nether and underwater ambience, the dragon's music; the game's music while watching as a player, no cube flashes for doors and torches; fireworks, bells, pistons, totems, golems' blows heard; jukebox music, dispenser / anvil / brewing / zombie-at-the-door and other event sounds; door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
+`CLAUDE.md`). Last updated: 2026-12-06 (grass, dirt, stone turned per block as the game does, swamp grass in its two greens, default skins by UUID; cave sounds, Nether and underwater ambience, the dragon's music; the game's music while watching as a player, no cube flashes for doors and torches; fireworks, bells, pistons, totems, golems' blows heard; jukebox music, dispenser / anvil / brewing / zombie-at-the-door and other event sounds; door, lever and button sounds, baby pets sitting, shelves placed as the game does; Automatic quality for slower computers, stairs outlined in their shape; sounds on time and not drowned out; the panels fade away when untouched while playing; the creeper's hiss; dead players gone until they respawn; block changes shown at once, no arrow in your face, lighter on the machine; smooth distant textures, Play on the first press, no flashing loading grid; the outline in each block's shape, the attack indicator, eating and bow sounds; sound: the game's sounds made from what was recorded; the scoreboard sidebar and team colours; campfires' food, shelves' items, pots' sherds; the block outline through a player's eyes; tropical fish in their colours, the game's name plates through a player's eyes; swimming as the game's, the hand when spectating, arrows' flight; Relive plays on past the end; inventory icons of blocks and beds in 3D; Fancy graphics no longer dark; water and glass no longer drawn over the hand; the full list: `docs/CHANGELOG.md`).
 
 ## What this project is
 
@@ -1624,6 +1624,10 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **Blocks and skins as the game picks them:** grass, dirt, sand, stone, netherrack and other blocks with several
+  models turned or varied per block exactly as the game does (no more uniform fields); swamp grass in the game's two
+  greens in patches; players without their own skin in the same default skin (and arm width) the game gives them.
+  Terrain is built again once (block version 19).
 - **Ambience:** Relive or Spectate someone: cave sounds after a few minutes in the dark, the Nether biomes'
   background loops and odd sounds, under water's hum and its going-under / coming-up sounds; the dragon's own music
   in the fight.
@@ -1915,7 +1919,6 @@ Confirmed by the owner:
   `REMOVE_ENTITIES` (find them as described in `paths.py`).
 
 - **Real blocks: what's still approximate:**
-  - Weighted variants always use the first model.
   - Block entities without a model in the jar are stand-ins:
     - chests: the entity texture on boxes; each half of a double chest reaches the other, using the single-chest
       texture;
@@ -1926,10 +1929,9 @@ Confirmed by the owner:
     - skulls and heads: a box with the mob's head texture, the player head as Steve;
     - decorated pots: a box with the pot textures.
   - Not drawn: copper golem statues, dragon heads.
-  - Swamp grass uses one of the game's two swamp colours (the game picks by noise).
   - Caves are followed only to 40 blocks below the surface.
-  - Players' real skins come from Mojang (`mcsm/skins.py`; only UUIDs are sent). Without one, the default skin is
-    picked by name, not by the game's UUID rule.
+  - Players' real skins come from Mojang (`mcsm/skins.py`; only UUIDs are sent). Without one, the game's default
+    skin for their UUID.
   - The world shown is the backup saved after that time.
 - **Flashback link not yet tried with a replay open.** Status/seek/camera use Flashback's names (checked in
   its 0.40 jar and source); the captured picture is the game's main framebuffer, which per Flashback's

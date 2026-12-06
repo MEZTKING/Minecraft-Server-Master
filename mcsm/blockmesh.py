@@ -35,7 +35,7 @@ from collections import deque
 
 from . import terrain
 
-VERSION = 18                    # bump when the output changes (cached tiles are built again); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
+VERSION = 19                    # bump when the output changes (cached tiles are built again); 19: weighted variants by place (grass, dirt, stone... turned as the game turns them); 18: heads in 16 turns, dragon heads, trial spawners; 17: end portals, gateways, conduits, spawners' flames; 16: chests from the game's chest model; 15: the jar's own bed and sign models (26.3) before our stand-ins; 14: block entities' places (books, bells, beacon beams); 13: particle sources; 12: dark where a light block was taken away; 11: signs shaped as the game's; 10: smooth light per corner, light from blocks placed since the backup; 9: translucent glass; 8: water shaped by level; 7: cherry leaves untinted; 6: banners' poles only; 5: under water
 DEPTH = 40                      # how far under a spot's surface open space is followed (caves, cellars)
 MAX_OPEN = 1_500_000            # safety limit on the open cells followed per build
 # x, y, z, dir, look, light/shading, tint (RGB565), then the smooth light of the face's 4 corners: 12 bits each
@@ -141,6 +141,74 @@ def _colour(v) -> tuple[int, int, int] | None:
     return None
 
 
+class _Simplex:
+    """The game's SimplexNoise (2D), built from a LegacyRandomSource as Biome.BIOME_INFO_NOISE is (seed 2345, the
+    one octave 0 of a PerlinSimplexNoise: its value unscaled)."""
+    G = ((1, 1, 0), (-1, 1, 0), (1, -1, 0), (-1, -1, 0), (1, 0, 1), (-1, 0, 1), (1, 0, -1), (-1, 0, -1),
+         (0, 1, 1), (0, -1, 1), (0, 1, -1), (0, -1, -1), (1, 1, 0), (0, -1, 1), (-1, 1, 0), (0, -1, -1))
+
+    def __init__(self, seed: int):
+        self.s = (seed ^ 0x5DEECE66D) & ((1 << 48) - 1)
+        self.xo, self.yo, self.zo = self._double() * 256, self._double() * 256, self._double() * 256
+        p = list(range(256))
+        for i in range(256):
+            j = self._int(256 - i)
+            p[i], p[i + j] = p[i + j], p[i]
+        self.p = p
+
+    def _next(self, bits):
+        self.s = (self.s * 0x5DEECE66D + 0xB) & ((1 << 48) - 1)
+        return self.s >> (48 - bits)
+
+    def _double(self):
+        return ((self._next(26) << 27) + self._next(27)) * (1.0 / (1 << 53))
+
+    def _int(self, n):
+        if n & -n == n:
+            return (n * self._next(31)) >> 31
+        while True:
+            j = self._next(31)
+            r = j % n
+            if j - r + (n - 1) < (1 << 31):
+                return r
+
+    def value(self, x: float, y: float) -> float:
+        import math
+        s3 = math.sqrt(3.0)
+        f2, g2 = 0.5 * (s3 - 1.0), (3.0 - s3) / 6.0
+        f = (x + y) * f2
+        i, j = math.floor(x + f), math.floor(y + f)
+        g = (i + j) * g2
+        l_, m = x - (i - g), y - (j - g)
+        n, o = (1, 0) if l_ > m else (0, 1)
+        pp, q = l_ - n + g2, m - o + g2
+        r, s = l_ - 1.0 + 2.0 * g2, m - 1.0 + 2.0 * g2
+        P = self.p
+        t, u = i & 255, j & 255
+        gi = (P[(t + P[u & 255]) & 255] % 12, P[(t + n + P[(u + o) & 255]) & 255] % 12,
+              P[(t + 1 + P[(u + 1) & 255]) & 255] % 12)
+
+        def corner(k, a, b):
+            h = 0.5 - a * a - b * b
+            if h < 0:
+                return 0.0
+            h *= h
+            gr = self.G[k]
+            return h * h * (gr[0] * a + gr[1] * b)
+        return 70.0 * (corner(gi[0], l_, m) + corner(gi[1], pp, q) + corner(gi[2], r, s))
+
+
+_INFO_NOISE: list = []
+
+
+def swamp_grass(x: int, z: int) -> tuple[int, int, int]:
+    """A swamp's grass at (x, z) (BiomeSpecialEffects.GrassColorModifier.SWAMP): the darker 0x4C763C where the biome
+    info noise at x, z x 0.0225 is under -0.1, else 0x6A7039."""
+    if not _INFO_NOISE:
+        _INFO_NOISE.append(_Simplex(2345))
+    return (76, 118, 60) if _INFO_NOISE[0].value(x * 0.0225, z * 0.0225) < -0.1 else (106, 112, 57)
+
+
 class Biomes:
     """Grass, foliage and water colours per biome, from the game's own biome files and colour maps (in the jar)."""
 
@@ -157,9 +225,11 @@ class Biomes:
                 self._maps[name] = None
         return self._maps[name]
 
-    def colour(self, biome: str | None, kind: str) -> tuple[int, int, int]:
+    def colour(self, biome: str | None, kind: str, x: int | None = None, z: int | None = None) -> tuple[int, int, int]:
         biome = (biome or "minecraft:plains").split(":", 1)[-1]
         key = (biome, kind)
+        if kind == "grass" and x is not None and self._cache.get((biome, "swamp")):
+            return swamp_grass(x, z)                       # (by place: two greens in patches)
         if key in self._cache:
             return self._cache[key]
         d = self.look._json(f"data/minecraft/worldgen/biome/{biome}.json") or {}
@@ -182,7 +252,8 @@ class Biomes:
             c = _colour(eff.get("grass_color")) or from_map("grass", GRASS)
             mod = eff.get("grass_color_modifier")
             if mod == "swamp":
-                c = (106, 112, 57)                         # the game's swamp grass (it also mixes in a darker one)
+                c = (106, 112, 57)                         # (by place: swamp_grass, when asked with x and z)
+                self._cache[(biome, "swamp")] = True
             elif mod == "dark_forest":
                 c = tuple(((v & 0xFE) + b) >> 1 for v, b in zip(c, (0x28, 0x34, 0x0A)))
         self._cache[key] = c
@@ -273,6 +344,51 @@ def find_client_jar(mc_version: str | None) -> str | None:
             return exact[0]
     cands.sort(key=os.path.getmtime)
     return cands[-1] if cands else None
+
+
+_M64 = (1 << 64) - 1
+
+
+def _s64(v: int) -> int:
+    v &= _M64
+    return v - (1 << 64) if v >> 63 else v
+
+
+def block_seed(x: int, y: int, z: int) -> int:
+    """Mth.getSeed: the number a block's place gives its random model choice (x * 3129871 in 32 bits, as Java)."""
+    xi = (x * 3129871) & 0xFFFFFFFF
+    xi = xi - (1 << 32) if xi >> 31 else xi
+    l_ = _s64(xi ^ _s64(z * 116129781) ^ y)
+    l_ = _s64(l_ * l_ * 42317861 + l_ * 11)
+    return l_ >> 16
+
+
+def variant_pick(x: int, y: int, z: int, weights: list[int]) -> int:
+    """Which of a block's weighted models the game draws at (x, y, z): its random (Java's LCG, LegacyRandomSource)
+    seeded with :func:`block_seed`, then WeightedList.getRandom (nextInt(total weight), walked through the list)."""
+    total = sum(weights)
+    if total <= 0:
+        return 0
+    seed = (block_seed(x, y, z) ^ 0x5DEECE66D) & ((1 << 48) - 1)
+
+    def nxt(bits):
+        nonlocal seed
+        seed = (seed * 0x5DEECE66D + 0xB) & ((1 << 48) - 1)
+        v = seed >> (48 - bits)
+        return v - (1 << bits) if v >> (bits - 1) and bits == 32 else v
+    if total & -total == total:
+        r = (total * nxt(31)) >> 31
+    else:
+        while True:
+            j = nxt(31)
+            r = j % total
+            if j - r + (total - 1) < (1 << 31):
+                break
+    for k, w in enumerate(weights):
+        r -= w
+        if r < 0:
+            return k
+    return 0
 
 
 def parse_state(state: str) -> tuple[str, dict]:
@@ -850,8 +966,11 @@ class Look:
         """Index of the look of *state* (``minecraft:name[props]``) in :attr:`infos`; None = draw nothing."""
         if state in self.index:
             return self.index[state]
-        name, props = parse_state(state)
+        base, _, vk = state.partition("#v")              # "...#v2": the state's third weighted model
+        vk = int(vk) if vk.isdigit() else 0
+        name, props = parse_state(base)
         kind, quads = "model", []
+        weights = None
         if name in ("water", "bubble_column", "lava"):
             tex = "block/lava_still" if name == "lava" else "block/water_still"
             tint = {} if name == "lava" else {"tintindex": 0}
@@ -868,7 +987,9 @@ class Look:
                 for key, v in bs["variants"].items():
                     want = dict(kv.split("=", 1) for kv in key.split(",") if "=" in kv)
                     if all(props.get(k) == val for k, val in want.items()):
-                        applies.append(v[0] if isinstance(v, list) else v)
+                        if isinstance(v, list) and len(v) > 1:   # weighted models: one look each, picked by place
+                            weights = [int(e.get("weight", 1)) if isinstance(e, dict) else 1 for e in v]
+                        applies.append(v[min(vk, len(v) - 1)] if isinstance(v, list) else v)
                         break
                 if not applies:
                     v = next(iter(bs["variants"].values()))
@@ -930,6 +1051,8 @@ class Look:
                 "fx": ambient_code(name, props)}
         if kind in ("water", "lava"):
             info["level"] = int(props.get("level", "0") or 0)
+        if weights and not vk:
+            info["variants"] = weights; info["vstate"] = base
         self.index[state] = len(self.infos)
         self.infos.append(info)
         return self.index[state]
@@ -1568,7 +1691,7 @@ def build(root: str, world: str, points: list[tuple[float, float]], look: Look, 
                     b = biome_at((x & ~3) + dx, y, (z & ~3) + dz)
                     if b is None and (dx or dz):
                         continue
-                    c = biomes.colour(b, kind)
+                    c = biomes.colour(b, kind, (x & ~3) + dx, (z & ~3) + dz)
                     acc = [acc[0] + c[0], acc[1] + c[1], acc[2] + c[2]]
                     n += 1
             v = tint_cache[key] = rgb565(tuple(a // max(1, n) for a in acc))
@@ -1706,6 +1829,15 @@ def build(root: str, world: str, points: list[tuple[float, float]], look: Look, 
             continue
         info = infos[i]
         kind = info["kind"]
+        vi = i                                          # the model drawn here (a weighted one: by its place)
+        if info.get("variants"):
+            k = variant_pick(x, y, z, info["variants"])
+            if k:
+                vi = look.info(f"{info['vstate']}#v{k}")
+                if vi is None:
+                    vi = i
+                if len(infos) < len(look.infos):
+                    infos = look.infos
         code = info.get("fx")
         if code:
             if code.startswith("leaves,") or code == "spore":   # leaves: from their underside, into air
@@ -1737,7 +1869,7 @@ def build(root: str, world: str, points: list[tuple[float, float]], look: Look, 
                 if opaque(x + dx, y + dy, z + dz):
                     mask |= 1 << d
             lt = max(light(x, y, z), light(x, y + 1, z), key=lambda v: (v >> 4) + (v & 15))
-            faces += pack(x - x0, y, z - z0, 7, i, mask | (lt << 8), tint(x, y, z, info["tint"]), *_flat4(lt))
+            faces += pack(x - x0, y, z - z0, 7, vi, mask | (lt << 8), tint(x, y, z, info["tint"]), *_flat4(lt))
             if info["water"]:                               # waterlogged: the water around it too
                 w = look.info("minecraft:water")
                 for d, (dx, dy, dz) in enumerate(DIRS):
@@ -1750,7 +1882,7 @@ def build(root: str, world: str, points: list[tuple[float, float]], look: Look, 
                     lw = light(nx, ny, nz)
                     faces += pack(x - x0, y, z - z0, d, w, lw << 8, tint(x, y, z, "water"), *_flat4(lw))
             continue
-        draw = i
+        draw = vi
         if kind in ("water", "lava"):                       # the game's fluid shape: corner heights from the cells round it
             hs = {}
 

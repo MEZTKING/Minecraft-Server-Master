@@ -1568,7 +1568,7 @@ $("#realOn").onchange = () => { store.set("mcsm-real", $("#realOn").checked ? "1
 $("#realOn").checked = store.get("mcsm-real") !== "0";
 $("#momentOn").checked = store.get("mcsm-moment") !== "0";
 $("#momentOn").onchange = () => store.set("mcsm-moment", $("#momentOn").checked ? "1" : "0");
-window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get MUS() { return MUS; }, get AMBS() { return AMBS; }, ambientStep: (n, R) => ambientStep(n, R), get FPFX() { return FPFX; }, musicSituation: R => musicSituation(R), get PART_BLOCK() { return PART_BLOCK; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
+window.__history = { renderer, get AUTOQ() { return AUTOQ; }, outlineEdges: b => outlineEdges(b), toggleSound: c => toggleSound(c), jukeboxStep: p => jukeboxStep(p), get MUSIC() { return MUSIC; }, get LE_SOUND() { return LE_SOUND; }, get MUS() { return MUS; }, get AMBS() { return AMBS; }, ambientStep: (n, R) => ambientStep(n, R), get FPFX() { return FPFX; }, defaultSkin: n => defaultSkin(n), musicSituation: R => musicSituation(R), get PART_BLOCK() { return PART_BLOCK; }, get T() { return T; }, autoQuality: (n, f) => autoQuality(n, f), get RSET() { return RSET; }, GPU_NAME: () => GPU_NAME, LIGHT, hemi, sun, get DEV() { return DEV; }, devState: () => devState(), viewLink: () => viewLink(), camera, controls, scene, REAL, focusOn: (...a) => focusOn(...a), THREE, seek: t => seek(t, false), get markers() { return markers; }, LIGHTS, applyLight: () => applyLight(false), get EXACT() { return EXACT; }, get MAPS() { return MAPS; }, get EXPL() { return EXPL; }, get LIVEMAP() { return LIVEMAP; }, get AMB() { return AMB; }, get BE() { return BE; }, beStep: () => blockEntitiesStep(), beamsStep: () => guardianBeamsStep(), get WARM() { return WARM; }, endPortalMesh: (...a) => endPortalMesh(...a), get LIVE() { return LIVE; }, get LIVEPRE() { return LIVEPRE; }, momentTime: () => momentTime(), get SND() { return SND; }, sndInit: () => sndInit(), sndPlay: (...a) => sndPlay(...a), blockGroup: b => blockGroup(b), scoreboardAt: w => scoreboardAt(w), scoreSidebar: w => scoreSidebar(w), displayMesh: d => displayMesh(d), outlineStep: (R, on) => outlineStep(R, on), get OUTLINE() { return OUTLINE; }, namePlate: (m, s) => namePlate(m, s), reliveGoesOn: (R, n) => reliveGoesOn(R, n), itemModelIcon: i => itemModelIcon(i), renderFrame: () => renderFrame(), viewBlocks: () => viewBlocks(), get VIEWD() { return VIEWD; }, get WEATHER() { return WEATHER; }, effectNow: (w, n) => effectNow(w, n), attackSpeed: i => attackSpeed(i), skinDrawnWide: img => skinDrawnWide(img), skinFromHash: h => skinFromHash(h), crystalBeamsStep: () => crystalBeamsStep(), gatewayBeamsStep: () => gatewayBeamsStep(), ambClouds: () => ambClouds(), dragonHeadMesh: (...a) => dragonHeadMesh(...a), conduitMesh: (...a) => conduitMesh(...a), gotoXYZ: v => { $("#gotoXYZ").value = v; return gotoXYZ(); }, chestModel: st => chestModel(st), worldSet: () => worldSet(), borderStep: () => borderStep(), fangsStep: () => fangsStep(), spawnerMob: sp => spawnerMob(sp), spawnersStep: () => spawnersStep(performance.now()), signMesh: sg => signMesh(sg), shoulderStep: () => shoulderStep(), prof: start => { if (start) { PROF.on = true; PROF.t = {}; PROF.max = {}; PROF.frames = 0; return "on"; }
     const n = Math.max(1, PROF.frames); return Object.fromEntries([["frames", PROF.frames], ["meshes", { ...BMT }], ["worst", Object.fromEntries(Object.entries(PROF.max).filter(e => e[1] > 8).map(([k, v]) => [k, Math.round(v)]))], ...Object.entries(PROF.t).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, typeof v === "number" && k !== "frames" ? +(v / n).toFixed(2) : v])]); }, relive: (...a) => relive(...a), groundBlock: (...a) => groundBlock(...a), ambPlayers: () => ambPlayers(), ambCrits: (...a) => ambCrits(...a), screensStep: w => screensStep(w), beamMesh: (...a) => beamMesh(...a), get mobMeshes() { return mobMeshes; }, get FPV() { return FPV; }, get FPB() { return FPB; }, get RELIVE() { return RELIVE; }, mobMesh: (...a) => mobMesh(...a), mobLook: (...a) => mobLook(...a), mobMoves: (...a) => { mobMoves(...a); syncExtras(a[0]); mobTint(a[0], a[1]); }, ambTick: (s, n = 1) => { for (let i = 0; i < n; i++) ambTick(s); }, ambCode: c => ambCode(c), get T() { return T; },
   mobGallery: (...a) => mobGallery(...a) };   // for checking the view
 
@@ -3346,9 +3346,23 @@ const markers = {};
 // The game's default skins (in the Minecraft jar on this PC); each player gets one, always the same for them.
 const SKINS = ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"];
 const skinTextures = {};
+// DefaultPlayerSkin.get(uuid): the 18 skins (the nine slim, then the nine wide) by floorMod(uuid.hashCode(), 18)
+// (Java's UUID.hashCode: the high and low 64 bits XORed, then the two halves of that); without a UUID, by name
+function defaultSkin(name) {
+  const u = String((H && H.uuids && H.uuids[name]) || "").replace(/-/g, "");
+  if (/^[0-9a-f]{32}$/i.test(u)) {
+    const w = [0, 8, 16, 24].map(i => parseInt(u.slice(i, i + 8), 16) | 0);   // most: w0 w1, least: w2 w3
+    const h = ((w[0] ^ w[2]) ^ (w[1] ^ w[3])) | 0, k = ((h % 18) + 18) % 18;
+    return { skin: `${k < 9 ? "slim" : "wide"}/${SKINS_ABC[k % 9]}`, slim: k < 9 };
+  }
+  let hsh = 0; for (const ch of name) hsh = (hsh * 31 + ch.charCodeAt(0)) | 0;
+  return { skin: `wide/${SKINS[Math.abs(hsh) % SKINS.length]}`, slim: false };
+}
+const SKINS_ABC = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"];
 function skinTexture(skin) {
+  if (!skin.includes("/")) skin = `wide/${skin}`;
   if (!skinTextures[skin]) {
-    const t = new THREE.TextureLoader().load(`blocktex/0/entity/player/wide/${skin}.png`);
+    const t = new THREE.TextureLoader().load(`blocktex/0/entity/player/${skin}.png`);
     t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace;
     skinTextures[skin] = t;
   }
@@ -3372,13 +3386,13 @@ function skinBox(w, h, d, u, v, grow = 0) {
 }
 function playerFigure(name, colour, real = null) {
   // real: {tex, slim, legacy} a player's own skin (legacy: an old 64 x 32 one, whose left arm and leg copy the right)
-  let hsh = 0; for (const ch of name) hsh = (hsh * 31 + ch.charCodeAt(0)) | 0;
-  const tex = real ? real.tex : skinTexture(SKINS[Math.abs(hsh) % SKINS.length]);
+  const def = real ? null : defaultSkin(name);
+  const tex = real ? real.tex : skinTexture(def.skin);
   const mat = new THREE.MeshLambertMaterial({ map: tex, transparent: true, alphaTest: 0.1 });
   const legacy = real && real.legacy, outer = !legacy;
   // thin arms (the account's "slim" model) only when the picture is drawn for them: a skin drawn for wide arms gets
   // wide arms even if the account says slim (owner's choice; the game would cut its sleeves to 3 pixels)
-  const slim = !!(real && real.slim) && !(real.tex && !legacy && skinDrawnWide(real.tex.image)), aw = slim ? 3 : 4;
+  const slim = def ? def.slim : !!(real && real.slim) && !(real.tex && !legacy && skinDrawnWide(real.tex.image)), aw = slim ? 3 : 4;
   const fig = new THREE.Group(), parts = {};
   const part = (key, geo, x, y, z, pivotY) => {       // limbs swing about their top
     const pivot = new THREE.Group(); pivot.position.set(x * PX, pivotY * PX, z * PX);

@@ -212,7 +212,10 @@ function addToAtlas(atlas, textures, tints, texUrl, animUrl) {
 // The game's TextureAtlasSprite animation: each tick a strip's frame by its timing; "interpolate" ones (magma,
 // prismarine, sea lanterns' kin) blend into the next frame across each frame's time. Drawn into the atlas only
 // when the frame shown changes.
+let ANIM_TICK = null;
 function animateAtlases(tick, rend = null) {
+  if (tick === ANIM_TICK) return;                          // (once a game tick: the frames between show the same)
+  ANIM_TICK = tick;
   // Only the squares that changed go to the graphics card (copyTextureToTexture: a few KB each), mipmaps made once
   // an atlas; re-uploading whole atlases (4-16 MB each, dozens of them) every tick was most of a frame's cost.
   for (const at of ATLASES) {
