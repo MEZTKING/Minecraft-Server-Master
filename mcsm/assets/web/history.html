@@ -5787,7 +5787,8 @@ function specStep() {
   const fwd = new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
   const first = $("#specMode").value === "first";
   m.F.fig.visible = !first; m.label.style.display = first ? "none" : m.label.style.display;
-  if (first) Object.assign(SPECFP, { on: !!c.exact, name: SPEC.name, yaw, pitch }), SPECFP.eye.copy(eye);
+  Object.assign(SPECFP, { on: true, view: (first && c.exact) ? "first" : "behind", d: first ? 0 : 4, name: SPEC.name, yaw, pitch });
+  SPECFP.eye.copy(eye);
   if (first) camera.position.copy(eye).addScaledVector(fwd, 0.05);
   else camera.position.copy(eye).addScaledVector(fwd, -4).add(new THREE.Vector3(0, 0.6, 0));
   camera.lookAt(eye.clone().addScaledVector(fwd, first ? 10 : 2));

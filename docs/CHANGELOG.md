@@ -41,7 +41,8 @@ at the top.
   (`ResizeObserver` on `#timeline`) so bottom text is never covered; added **Year filter (`all years` / `2026` / `2025`)**,
   **oldest first / newest first** sorting, and a sticky **Now Playing / Active moment** banner (`Show card`,
   `Next moment ▶`), highlighted active card (`▶ playing` / `● reliving`), card numbering (`#1`, `#2`, …), and `seen`
-  badges in the **Important moments** panel.
+  badges in the **Important moments** panel; fixed spectate camera switching (`First person` <-> `Behind`) stopping
+  in-game background music.
 
 ## 2026-12-07 — Native Flashback add-on (`mcsm-link 0.3.0`), fixed in-world captions, gatherings & triage
 
