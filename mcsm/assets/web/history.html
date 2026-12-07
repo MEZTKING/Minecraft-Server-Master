@@ -4958,12 +4958,31 @@ function showCopies(r) {
 try { const last = JSON.parse(store.get("mcsm-last-export") || "null"); if (last) setTimeout(() => showCopies(last), 0); } catch (e) {}
 
 // ---------- important moments (mcsm/moments.py) ----------
-// who a moment is about: the player its title names first, else the one whose recording covers it
+// who a moment is about: the player its title names first (normalized via canon & existing in markers), else the recorder
 function momentPlayer(m) {
-  const named = (m.players || []).map(n => [n, (m.title || "").indexOf(n)]).filter(([, i]) => i >= 0).sort((a, b) => a[1] - b[1]);
-  if (named.length) return named[0][0];
+  const recNames = [...new Set((m.recordings || []).map(r => canon(r.player)).filter(Boolean))];
+  const named = (m.players || []).map(n => [canon(n), (m.title || "").indexOf(n)]).filter(([n, i]) => i >= 0 && n).sort((a, b) => a[1] - b[1]);
+  // Prefer a named player who has a marker (and ideally their own recording or track)
+  const namedKnown = named.find(([n]) => markers[n] && (recNames.includes(n) || (P[n] && P[n].length)));
+  if (namedKnown) return namedKnown[0];
+  if (named.length && markers[named[0][0]]) return named[0][0];
   const rec = (m.recordings || []).find(r => r.player && (m.players || []).includes(r.player)) || (m.recordings || [])[0];
-  return (rec && rec.player) || (m.players || [])[0] || null;
+  return (rec && canon(rec.player)) || canon((m.players || [])[0]) || null;
+}
+// Earliest recorded position timestamp for player `name` in [lo, hi] (from exact rows or coarse tracks)
+function firstPosTime(name, lo, hi) {
+  let best = null;
+  const er = EXACT.on && EXACT.rows && EXACT.rows[name];
+  if (er && er.length) {
+    const i = lower(er, lo, r => r[0]);
+    if (i < er.length && er[i][0] <= hi) best = er[i][0];
+  }
+  const tr = P[name];
+  if (tr && tr.length) {
+    const i = lower(tr, lo, p => p[0]);
+    if (i < tr.length && tr[i][0] <= hi && (best === null || tr[i][0] < best)) best = tr[i][0];
+  }
+  return best;
 }
 let MOM = [], momShown = 20, momFinal = false;
 let TRIAGE = {};
@@ -4978,7 +4997,8 @@ async function loadMoments() {
   try { res = await (await fetch("api/moments")).json(); } catch (e) { return; }
   await loadTriage();
   MOM = res.moments || []; momFinal = !!res.positions_final;
-  $("#mPlayer").replaceChildren(new Option("everyone", ""));
+  const sel = $("#mPlayer"), keepP = sel.value;
+  sel.replaceChildren(new Option("everyone", ""));
   const vs = $("#mVersion"), keepV = vs.value; vs.replaceChildren(new Option("any version", ""));
   for (const v of [...new Set(MOM.map(m => m.mc).filter(Boolean))].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))
     vs.appendChild(new Option(`Minecraft ${v}`, v));
@@ -4990,15 +5010,22 @@ async function loadMoments() {
     for (const y of years) ys.appendChild(new Option(y, y));
     ys.value = keepY;
   }
-  const sel = $("#mPlayer"), names = [...new Set(MOM.flatMap(m => m.players))].sort((a, b) => a.localeCompare(b));
+  const names = [...new Set(MOM.flatMap(m => m.players))].sort((a, b) => a.localeCompare(b));
   for (const n of names) { const o = document.createElement("option"); o.value = o.textContent = n; sel.appendChild(o); }
+  sel.value = keepP;
   renderMoments();
 }
 let activeMomentId = null, activeMomentMode = "", viewedMoments = new Set(), lastMomentList = [];
 function playMomentItem(m) {
   setActiveMoment(m, "Playing");
-  showArea(m); seek(m.start); playUntil = m.end; setPlaying(true);
-  const who = momentPlayer(m); if (who && markers[who]) setSpec(who);
+  const who = momentPlayer(m);
+  const startT = (m.kinds && m.kinds.first_join && who) ? (firstPosTime(who, m.start, m.end + 15000) ?? m.start) : m.start;
+  showArea(m); seek(startT); playUntil = m.end; setPlaying(true);
+  if (who && markers[who]) {
+    setSpec(who);
+    const c = markers[who].cur;
+    if (c && c.dim && $("#dim").value !== c.dim) setDim(c.dim);
+  }
 }
 function setActiveMoment(m, mode) {
   if (!m) return;
@@ -5080,8 +5107,12 @@ function renderMoments() {
     if (m.recordings.length) {
       const who = momentPlayer(m);
       const key = (m.events.find(e => /death|died|killed|advancement|first/i.test(e.kind || e.text || "")) || m.events[0] || {}).t ?? m.start;
+      const isJoin = !!(m.kinds && m.kinds.first_join);
+      const rlStart = isJoin ? m.start : Math.max(m.start - 8000, key - 12000);
+      const rlEnd = Math.min(Math.max(key + 20000, Math.min(m.end, key + 45000)), key + 60000);
+      const fallbacks = [...new Set(m.recordings.map(r => canon(r.player)).filter(Boolean))];
       btn("Relive", `Relive this moment through ${who}'s eyes, like a memory (Esc leaves)`,
-          () => { setActiveMoment(m, "Reliving"); relive(who, Math.max(m.start - 8000, key - 12000), Math.min(Math.max(key + 20000, Math.min(m.end, key + 45000)), key + 60000), key); });
+          () => { setActiveMoment(m, "Reliving"); relive(who, rlStart, Math.max(rlStart + 15000, rlEnd), key, fallbacks); });
     }
     if (m.mode === "building" || m.mode === "map_art") {
       btn("Timelapse", "A timelapse of this build for Flashback: look around the build in 3D, preview it and choose the camera",
@@ -5805,20 +5836,35 @@ function fillSpec() {
 // White while the recording and blocks load, then a slow push-in from behind and above to over the shoulder (or
 // their eyes, with Spectate's First person), a smoothed handheld camera, slow motion around the key moment, and a
 // fade back to white with when, where and who. No panels; chat as subtitles. Esc leaves and puts everything back.
-function relive(name, start, end, key = null) {
+function relive(name, start, end, key = null, fallbacks = []) {
   sndInit();                                             // (opened with a click: sound may start)
-  if (!name || !markers[name]) { toastStatus("Pick a player to relive (Spectate)."); return; }
+  name = canon(name);
+  const fbList = (fallbacks || []).map(canon).filter(n => n && n !== name && markers[n]);
+  if (!name || !markers[name]) {
+    if (fbList.length) name = fbList.shift();
+    else { toastStatus("Pick a player to relive (Spectate)."); return; }
+  }
   if (RELIVE.on) reliveExit();
+  playUntil = null;
+  // On first-join or pre-spawn moments, jump straight to their first real position in [start, end]
+  const firstT = firstPosTime(name, start, Math.max(end, start + 30000));
+  if (firstT !== null && firstT > start && !positionAt(name, start)) {
+    start = firstT;
+    if (end < start + 12000) end = start + 25000;
+  }
   RELIVE.prev = { speed: $("#speed").value, spec: SPEC.name, free: FREE.on, dev: DEV.on,
     cam: camera.position.clone(), target: controls.target.clone(), near: camera.near };
   if (SPEC.name) setSpec(""); if (FREE.on) setFree(false); if (DEV.on) setDev(false);
-  Object.assign(RELIVE, { on: true, name, start, end, key, phase: "load", since: performance.now(), e: 0, waitAt: null,
+  Object.assign(RELIVE, { on: true, name, origName: name, fallbacks: fbList, start, end, key, phase: "load",
+    since: performance.now(), e: 0, waitAt: null, noPosAt: null,
     paused: false, rate: 1, touched: false, ctlAt: performance.now(), uiAt: 0,
     eye: null, fogObj: null, fog0: null, wall: Infinity, wallS: undefined, rayT: 0, maxPending: 0 });
   $("#rlLoad").hidden = false; $("#rlLoadFill").style.width = "0%";
   CLIP.nLoad = 0; if (CLIP.uniforms) CLIP.uniforms.uLoadN.value = 0;   // never the loading grid in a memory
   reliveView($("#specMode").value === "first" ? "first" : "behind");
   setPlaying(false); $("#speed").value = "1"; seek(start, false);
+  const cur0 = markers[name] && markers[name].cur;
+  if (cur0 && cur0.dim && $("#dim").value !== cur0.dim) setDim(cur0.dim);
   controls.enabled = false; camera.near = 0.05; camera.updateProjectionMatrix();
   document.body.classList.add("relive"); $("#relive").hidden = false;
   $("#rlWhite").style.opacity = 1; $("#rlCap").style.opacity = 1; $("#rlSub").replaceChildren();
@@ -5884,6 +5930,7 @@ $("#rlRate").onchange = e => { RELIVE.rate = +e.target.value; RELIVE.touched = t
 addEventListener("mousemove", () => { if (RELIVE.on) RELIVE.ctlAt = performance.now(); });
 function reliveExit() {
   const p = RELIVE.prev || {};
+  playUntil = null;
   RELIVE.on = false; document.body.classList.remove("relive"); $("#relive").hidden = true;
   renderer.domElement.style.filter = "";
   setPlaying(false); $("#speed").value = p.speed || "1";
@@ -5909,7 +5956,36 @@ function reliveProgress() {                            // how far loading is (0.
     msg = EXACT.pending ? `Reading ${EXACT.pending} recording${EXACT.pending > 1 ? "s" : ""} of this moment (the first time takes a while)…`
       : "Reading the recording…";
   }
-  if (!c) return { p: 0.6 * rec, msg: msg || "Finding them…", ready: false };
+  if (!c) {
+    // Once exact recording data is loaded, check if the player appears a few seconds later (e.g. first join)
+    if (rec >= 1) {
+      const later = firstPosTime(R.name, T, R.end + 20_000);
+      if (later !== null && later > T) {
+        T = R.start = later;
+        if (R.end < T + 12_000) R.end = T + 25_000;
+        update(performance.now(), true);
+        return { p: 0.65, msg: `Found ${R.name} at join…`, ready: false };
+      }
+      // If this player wasn't in render distance of any recording, fall back to the recorder's POV cleanly
+      if (R.fallbacks && R.fallbacks.length) {
+        const fb = R.fallbacks.shift();
+        R.name = fb;
+        const fbT = firstPosTime(fb, R.start, R.end + 10_000);
+        if (fbT !== null && !positionAt(fb, T)) { T = R.start = fbT; }
+        update(performance.now(), true);
+        reliveCaption(R.key ?? T);
+        return { p: 0.65, msg: `${R.origName} not in recording range — watching via ${fb}…`, ready: false };
+      }
+      if (!R.noPosAt) R.noPosAt = performance.now();
+      if (performance.now() - R.noPosAt > 3500) {
+        toastStatus(`No recorded position found for ${R.origName} at this moment.`);
+        reliveExit();
+        return { p: 1, msg: "", ready: false };
+      }
+    }
+    return { p: 0.6 * rec, msg: msg || "Finding them…", ready: false };
+  }
+  if (c.dim && $("#dim").value !== c.dim) setDim(c.dim);
   const tx = Math.floor(c.pos[0] / REAL_TILE), tz = Math.floor(c.pos[2] / REAL_TILE);
   const need = [];                                      // their piece and the eight round it: all they can see
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) need.push([tx + i, tz + j]);
@@ -5927,7 +6003,7 @@ function reliveTick(now, dt) {
     $("#rlLoadFill").style.width = `${Math.round(100 * Math.max(pr.p, Math.min(0.95, age / 60)))}%`;
     $("#rlLoadMsg").textContent = pr.msg || "Remembering…";
     // waits for their recording and blocks; a first reading can take a while (it carries on after 2 minutes)
-    if (pr.ready || age > 120) { R.phase = "in"; R.since = now; $("#rlLoad").hidden = true; }
+    if (pr.ready || age > 120) { R.phase = "in"; R.since = now; $("#rlLoad").hidden = true; reliveCaption(R.key ?? T); }
     update(now, false); return;
   }
   if (R.phase === "in" || R.phase === "play") {
@@ -6007,6 +6083,7 @@ function reliveStep(dt) {
   for (const o of Object.values(markers)) { o.trail.visible = false; o.F.ring.visible = false; }
   for (const o of [pinGroup, chgGroup, grid, HEAT.group, typeof areaLine !== "undefined" ? areaLine : null, ...allPathObjs]) if (o) o.visible = false;
   if (!c) return;
+  if (c.dim && $("#dim").value !== c.dim) setDim(c.dim);
   const rad = d => d * Math.PI / 180;
   const yaw = c.exact ? rad(c.head ?? c.yaw) : -m.F.fig.rotation.y, pitch = c.exact ? rad(c.pitch) : 0;
   const sneak = c.exact && (flagsAt(R.name, T) & 0x02), swimEye = c.exact && stateAt(R.name, "p", T, -1) === 3;

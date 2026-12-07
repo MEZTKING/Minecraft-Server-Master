@@ -42,7 +42,10 @@ at the top.
   **oldest first / newest first** sorting, and a sticky **Now Playing / Active moment** banner (`Show card`,
   `Next moment ▶`), highlighted active card (`▶ playing` / `● reliving`), card numbering (`#1`, `#2`, …), and `seen`
   badges in the **Important moments** panel; fixed spectate camera switching (`First person` <-> `Behind`) stopping
-  in-game background music.
+  in-game background music; fixed first-join Relive hanging on "Finding them…" (advances to first real spawn position
+  and falls back cleanly to recorder POV if out of range), auto-switches dimension (`#dim`) for Nether/End moments in
+  Play & Relive, preserves `#mPlayer` filter on reload, refreshes Relive caption once loaded, and clears stale
+  `playUntil`.
 
 ## 2026-12-07 — Native Flashback add-on (`mcsm-link 0.3.0`), fixed in-world captions, gatherings & triage
 
