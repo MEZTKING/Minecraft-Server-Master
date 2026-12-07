@@ -1329,6 +1329,21 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round7_fixes(self):
+        """Round 7: a negative time zone as one argument; originals guarded by any spelling; 20-byte face records."""
+        import tempfile
+        from mcsm import cli, flashback
+        self.assertEqual(cli.parse_args(["report", "x", "--tz=-05:00"]).tz, "-05:00")
+        self.assertEqual(cli.parse_args(["report", "x", "--tz", "-05:00"]).tz, "-05:00")
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "Rec.zip")
+        open(f, "w").write("x")
+        self.assertTrue(flashback._same_file(f, os.path.join(d, "Rec.zip")))
+        js = open(os.path.join(os.path.dirname(cli.__file__), "assets", "web", "map3d.js"), encoding="utf-8").read()
+        self.assertIn("Math.floor(buf.byteLength / 20)", js)
+        gui = open(os.path.join(os.path.dirname(cli.__file__), "gui.py"), encoding="utf-8").read()
+        self.assertIn("finally:\n            self.after(100, self._poll)", gui)
+
     def test_audit_round6_fixes(self):
         """Round 6: one safe writer, parts read one way, the newest readable game's jar, the Ledger reopened."""
         import tempfile

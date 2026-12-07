@@ -233,7 +233,7 @@ def export(data: m.ServerData, items: list[dict], replay_file: Callable[[m.Repla
         try:
             meta = fbm.write_replay_copy(replay_file(r), dst, markers, " (highlights)", trim=trim,
                                          display_name=shown, progress=wrote)
-        except (OSError, ValueError, KeyError) as exc:
+        except Exception as exc:                          # (a damaged recording: skipped, the others still copied)
             result["skipped"].append(f"{r.path}: {exc}")
             continue
         off = meta.get("_trim_offset") or 0                # the copy starts at that tick: the scenes move with it

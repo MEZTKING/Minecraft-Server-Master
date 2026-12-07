@@ -1844,10 +1844,16 @@ class App(ttk.Frame):
                     if exclusive:
                         self._set_busy(False)
                     if callable(then):
-                        then()
+                        try:
+                            then()
+                        except Exception as exc:   # (a window closed meanwhile...: noted, the app goes on)
+                            import traceback
+                            self.log(f"(after a job: {type(exc).__name__}: {exc})")
+                            traceback.print_exc()
         except queue.Empty:
             pass
-        self.after(100, self._poll)
+        finally:
+            self.after(100, self._poll)
 
     def _run(self, title: str, work, after=None, cancelled=None, quiet: bool = False,
              exclusive: bool = True) -> None:
@@ -1899,7 +1905,7 @@ class App(ttk.Frame):
     def _common_argv(self) -> list[str]:
         argv = ["server-already-loaded"]
         if self.tz_var.get().strip():
-            argv += ["--tz", self.tz_var.get().strip()]
+            argv += [f"--tz={self.tz_var.get().strip()}"]  # (one argument: "-05:00" isn't taken for an option)
         return argv
 
     # ----------------------------------------------------------------- pickers
@@ -2010,6 +2016,9 @@ class App(ttk.Frame):
 
         def after(result):
             data, live_cfg = result
+            if self.history is not None:       # (it reads the old server's extracted files: stopped before they go)
+                self._history_stop()
+                self.log("The history viewer was stopped: another server was loaded.")
             self.server_stack.close()          # release the previously loaded backup(s)
             self.server_stack = stack
             self.data = data

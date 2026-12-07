@@ -136,6 +136,10 @@ at the top.
 
 ## Entries
 
+- **2026-12-07:** Audit round 7: the desktop app keeps working after a job's error and with negative time zones,
+  the viewer stopped before another server loads, no holes in the timelapse ground, no leftover Flashback part files,
+  originals guarded by any spelling, `world-text -o` safe.
+
 - **2026-12-07:** Audit round 6: moment pieces survive damaged recordings, cache files written safely, effects and
   animations from the newest game, the Ledger reopened when it changes, HUD by game mode completed.
 

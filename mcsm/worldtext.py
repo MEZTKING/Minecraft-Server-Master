@@ -646,7 +646,8 @@ def write_world_text_copy(src: str, dst: str, texts: list[WorldText], name_suffi
     that is complete. *keep_uuid* gives the copy that id (so Flashback keeps its edit for it);
     *video* is remembered in the copy (``mcsm_video``) to find it again. *markers* ``{tick: {colour,
     description}}`` are added to the copy's timeline markers (the recording's own ones are kept)."""
-    if os.path.abspath(src) == os.path.abspath(dst):
+    from .flashback import _same_file
+    if _same_file(src, dst):
         raise ValueError("refusing to overwrite the original recording")
     with zipfile.ZipFile(src) as zin:
         meta = json.loads(zin.read("metadata.json").decode("utf-8"))

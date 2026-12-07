@@ -493,9 +493,9 @@ async function loadBlocks(say, urls = {}) {
   if (!info.faces) { if (info.message) say(info.message); return; }
   say(`loading ${info.faces.toLocaleString()} block faces and their textures…`);
   const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), buildAtlas(info.textures, info.tints)]);
-  const f = new Int16Array(buf), n = f.length / 7, [ox, oz] = info.origin;
+  const dv = new DataView(buf), n = Math.floor(buf.byteLength / 20), [ox, oz] = info.origin;   // (20-byte records)
   const covered = new Set();
-  for (let k = 0; k < n; k++) covered.add(`${(f[k * 7] + ox) >> 4},${(f[k * 7 + 2] + oz) >> 4}`);
+  for (let k = 0; k < n; k++) covered.add(`${(dv.getInt16(k * 20, true) + ox) >> 4},${(dv.getInt16(k * 20 + 4, true) + oz) >> 4}`);
   for (const T of TILES) {                             // rebuild the smooth terrain without the block area
     scene.remove(T.mesh); T.mesh.geometry.dispose(); T.mesh = tileMesh(T.t, T.buf, covered); scene.add(T.mesh);
   }
@@ -505,7 +505,11 @@ async function loadBlocks(say, urls = {}) {
 // --- looking around freely (the history viewer's timelapse view) ---------------------------------------
 function clearWorld() {                               // another place: drop the terrain and blocks
   for (const T of TILES.splice(0)) { scene.remove(T.mesh); T.mesh.geometry.dispose(); }
-  for (const b of BLOCKS.splice(0)) { scene.remove(b); b.geometry.dispose(); b.material.map && b.material.map.dispose(); b.material.dispose(); }
+  for (const b of BLOCKS.splice(0)) {
+    const map = b.material.map;
+    scene.remove(b); b.geometry.dispose(); map && map.dispose(); b.material.dispose();
+    for (let i = ATLASES.length - 1; i >= 0; i--) if (map && ATLASES[i].tex === map) ATLASES.splice(i, 1);   // (not animated on)
+  }
   for (const [n, b] of Object.entries(boxes)) { scene.remove(b); delete boxes[n]; }
 }
 function lookFrom(pos, target, fov = 70) {           // put the free camera somewhere, looking at a point

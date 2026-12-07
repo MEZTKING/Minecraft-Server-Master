@@ -965,6 +965,14 @@ def cmd_world_text(args) -> int:
     fb_dir = None
     if args.output:
         dst = args.output
+        if os.path.exists(dst):                          # (only one of its own text copies may be replaced)
+            try:
+                with zipfile.ZipFile(dst) as zo:
+                    own = "mcsm_world_text" in json.loads(zo.read("metadata.json"))
+            except Exception:
+                own = False
+            if not own:
+                raise SystemExit(f"{dst} already exists and isn't a text copy made here: choose another output file")
     else:
         fb_dir = fbm.find_flashback_dir(args.flashback_dir, str(meta.get("version_string") or "") or None)
         if not fb_dir:
@@ -1420,7 +1428,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 # Options whose values often start with "-" (negative coordinates / times). argparse
 # would otherwise mistake "--area -100,20,..." for a new option.
-_NEGATIVE_OK = ("--area", "--camera", "--music-start", "--music-align", "--video-start")
+_NEGATIVE_OK = ("--area", "--camera", "--music-start", "--music-align", "--video-start", "--tz")
 
 
 def normalise_argv(argv: list[str]) -> list[str]:

@@ -403,7 +403,8 @@ def _part(zip_path: str, meta: dict, part: str, start: int) -> dict | None:
     error, a file gone, tried again)."""
     key = (zip_path, part)
     data = _PARTS.get(key)
-    if data is not None or key in _BAD_PARTS:
+    import time
+    if data is not None or (key in _BAD_PARTS and time.time() - _BAD_PARTS[key] < 300):
         return data
     try:
         data = _read_part(zip_path, meta, part, start)
@@ -412,7 +413,7 @@ def _part(zip_path: str, meta: dict, part: str, start: int) -> dict | None:
     if data is not None:
         _remember(_PARTS, key, data, 48)
     elif os.path.isfile(zip_path):
-        _remember(_BAD_PARTS, key, True, 256)
+        _remember(_BAD_PARTS, key, time.time(), 256)
     return data
 
 

@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (audit round 6: damaged recording parts no longer break moment pieces, cache files written
-safely, effects and animations from the newest game, the Ledger reopened; round 5: server, skins, HUD by game mode). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (audit round 7: the app no longer freezes or closes on a job's error or a "-05:00" time
+zone, no holes in the timelapse terrain, originals guarded; round 6: moment pieces, safe cache writes). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
@@ -461,6 +461,11 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **After the seventh audit:** the app keeps working after something goes wrong when a job finishes (it used to
+  stay busy); a time zone like -05:00 works in Report, Export and the History viewer (it closed the app); loading
+  another server stops the history viewer first (it lost its files); no square holes in the timelapse view's and
+  the video editor's 3D ground; a failed or cancelled Flashback copy leaves no big part file; `world-text -o` never
+  replaces a file that isn't its own copy.
 - **After the sixth audit:** in creative no experience bar or level, in spectator no hotbar (as the game); a damaged
   recording no longer stops the blocks at a moment showing (the other recordings and the backup serve); effects
   and mob animations always from your newest game, not an older one installed later; a Ledger log copied while it

@@ -55,6 +55,7 @@ class Ledger:
     def __init__(self, path: str):
         self.path = path
         self._local = threading.local()
+        self._all: list = []                             # every thread's connection (closed together)
         con = self._con()
         self.actions = {name: i for i, name in con.execute("select id, action_identifier from ActionIdentifiers")}
         self.worlds = {name: i for i, name in con.execute("select id, identifier from worlds")}
@@ -68,7 +69,17 @@ class Ledger:
         if con is None:
             uri = "file:" + self.path.replace("\\", "/").replace("?", "%3f").replace("#", "%23") + "?mode=ro&immutable=1"
             con = self._local.con = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            self._all.append(con)
         return con
+
+    def close(self) -> None:
+        """Every thread's connection closed (a newer copy of the log is being opened instead)."""
+        for con in self._all:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+        self._all = []
 
     def changes(self, dim: str, x0: int, z0: int, x1: int, z1: int, t0: int, t1: int) -> list[tuple]:
         """Block changes in the box (x0..x1, z0..z1 inclusive) from *t0* to *t1* (ms, both included), in time order:
@@ -169,6 +180,13 @@ def open_ledger(path: str | None) -> Ledger | None:
     got = _OPEN.get(path)
     if got is not None and (got[0] == stamp and (got[1] is not None or time.time() - got[2] < 300)):
         return got[1]                                    # (the same file; a failure tried again after 5 minutes)
+    if got is not None and got[1] is not None and time.time() - got[2] < 60:
+        return got[1]                                    # (a log being written: reopened at most once a minute)
+    if got is not None and got[1] is not None:
+        try:
+            got[1].close()
+        except Exception:
+            pass
     try:
         lg = Ledger(path)
     except Exception:                                    # (copied half-way, locked, damaged: none for now)

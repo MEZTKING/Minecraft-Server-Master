@@ -64,6 +64,16 @@ MARKER_COLOURS = {
 }
 
 
+
+def _same_file(a: str, b: str) -> bool:
+    """Whether two paths are one file (also by another spelling: case, a link, an 8.3 name, on Windows)."""
+    try:
+        if os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
 def default_flashback_dirs() -> list[str]:
     """Where Flashback keeps its data (``<.minecraft>/flashback``) on this computer."""
     out = []
@@ -243,7 +253,8 @@ def export_target(r, pick_dir, flashback_dir: str | None, out_dir: str) -> tuple
         fb = pick_dir(r)
         if fb:
             return fb, True
-        return os.path.join(out_dir, f"Flashback for Minecraft {r.mc_version or 'unknown version'}"), False
+        from .highlights import _safe                  # (the version as the recording says it: a safe folder name)
+        return os.path.join(out_dir, f"Flashback for Minecraft {_safe(str(r.mc_version or 'unknown version'))}"), False
     if flashback_dir:
         return flashback_dir, True
     return os.path.join(out_dir, "flashback"), False
@@ -307,9 +318,8 @@ def register_copy(copy_path: str, uuid: str, original_uuid: str | None, kind: st
     d = mcsm_dir(fb)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "registry.json")
-    with open(p + ".part", "w", encoding="utf-8") as fh:
-        json.dump(reg, fh, indent=1)
-    os.replace(p + ".part", p)
+    from .safeio import write_new                      # (written from several threads: each its own part file)
+    write_new(p, json.dumps(reg, indent=1))
 
 
 def unregister_copy(copy_path: str) -> None:
@@ -413,13 +423,16 @@ def put_back(recording: str, flashback_dir: str) -> str:
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             pass
         dst, n = os.path.join(target, f"{stem} ({n}){ext}"), n + 1
-    shutil.copyfile(recording, dst + ".part")
     try:
+        shutil.copyfile(recording, dst + ".part")
         with zipfile.ZipFile(dst + ".part") as z:
             if z.testzip() is not None or json.loads(z.read("metadata.json")).get("uuid") != uid:
                 raise ValueError("the copy didn't come out right")
     except BaseException:
-        os.remove(dst + ".part")
+        try:
+            os.remove(dst + ".part")
+        except OSError:
+            pass
         raise
     os.replace(dst + ".part", dst)
     return dst
@@ -533,7 +546,7 @@ def write_replay_copy(src: str, dst: str, markers: list[FlashbackMarker], name_s
     included, moves back by the first kept part's start (``meta["_trim_offset"]``). *display_name* names it in
     Flashback's list; *progress* (bytes written) is called as it copies.
     """
-    if os.path.abspath(src) == os.path.abspath(dst):
+    if _same_file(src, dst):
         raise ValueError("refusing to overwrite the original replay; choose another output file")
     with zipfile.ZipFile(src) as zin:
         meta = json.loads(zin.read("metadata.json").decode("utf-8"))
@@ -569,31 +582,38 @@ def write_replay_copy(src: str, dst: str, markers: list[FlashbackMarker], name_s
         meta["name"] = display_name or copy_name(meta, src, name_suffix)
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         tmp = dst + ".part"
-        with zipfile.ZipFile(tmp, "w") as zout:
-            for info in zin.infolist():
-                if info.filename == "metadata.json":
-                    zout.writestr(info, json.dumps(meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
-                    continue
-                name = info.filename
-                if files is not None and name not in files:
-                    continue                             # not needed by the kept parts
-                if rename is not None and re.fullmatch(r"c\d+\.flashback", name):
-                    if name not in rename:
-                        continue                         # a part outside the trim
-                    name = rename[name]
-                if name == "metadata.json.old":
-                    continue
-                out_info = zipfile.ZipInfo(name, info.date_time)
-                out_info.compress_type = info.compress_type
-                out_info.external_attr = info.external_attr
-                with zin.open(info) as fin, zout.open(out_info, "w", force_zip64=True) as fout:
-                    while True:
-                        buf = fin.read(1 << 20)
-                        if not buf:
-                            break
-                        fout.write(buf)
-                        if progress:
-                            progress(len(buf))
+        try:
+          with zipfile.ZipFile(tmp, "w") as zout:
+              for info in zin.infolist():
+                  if info.filename == "metadata.json":
+                      zout.writestr(info, json.dumps(meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
+                      continue
+                  name = info.filename
+                  if files is not None and name not in files:
+                      continue                             # not needed by the kept parts
+                  if rename is not None and re.fullmatch(r"c\d+\.flashback", name):
+                      if name not in rename:
+                          continue                         # a part outside the trim
+                      name = rename[name]
+                  if name == "metadata.json.old":
+                      continue
+                  out_info = zipfile.ZipInfo(name, info.date_time)
+                  out_info.compress_type = info.compress_type
+                  out_info.external_attr = info.external_attr
+                  with zin.open(info) as fin, zout.open(out_info, "w", force_zip64=True) as fout:
+                      while True:
+                          buf = fin.read(1 << 20)
+                          if not buf:
+                              break
+                          fout.write(buf)
+                          if progress:
+                              progress(len(buf))
+        except BaseException:                            # (failed or cancelled: no part file left behind)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         os.replace(tmp, dst)
     if new_uuid:
         kind = name_suffix.strip(" ()").split(" ")[0] or "copy"

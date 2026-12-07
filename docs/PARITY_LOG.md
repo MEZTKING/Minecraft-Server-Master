@@ -15,6 +15,28 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07 (5):** Fable's seventh audit (f833d83 correct; the GUI, the CLI, the exports, map3d.js,
+live.html); fixed:
+1. `gui._poll`: an exception in a job's callback skipped the re-arm, so no log, progress or "done" was handled again
+   (the app stayed busy): the re-arm in `finally`, the callback's error logged.
+2. A time zone like "-05:00" passed as two arguments made argparse exit, and Tk ended the app: `--tz=VALUE` from the
+   GUI, and `--tz` accepts a negative value in the CLI too.
+3. Loading another server closed the extraction the running history viewer reads from: the viewer is stopped first.
+4. map3d.js `loadBlocks` read the 20-byte face records as 14 bytes, so most "covered" chunks were wrong and the
+   smooth ground had square holes (timelapse view, video editor): read at 20 bytes.
+5. A failed or cancelled Flashback copy left its .zip.part (GBs); `put_back` too: removed on failure. A damaged
+   recording no longer stops a highlights export.
+6. `world-text -o` replaced any existing file: only its own text copies. The "never overwrite the original" checks
+   compared paths by spelling: by `samefile` / case-folded real paths (`flashback._same_file`).
+7. The HUD's redraw key lacked the game mode and the mount (round 6's change didn't show until something else
+   changed): added.
+8. The recording's version string went into a folder name unchecked: made safe.
+9. Round 6's bad parts were kept for the session even for passing errors (a locked file): tried again after 5 minutes.
+10. A Ledger log being written was reopened on every change, leaking connections: at most once a minute, the old
+    connections closed (`Ledger.close`).
+11. Animated block atlases stayed in the animation list after their world was cleared: let go.
+12. The Flashback registry written by several threads through one part file: `safeio.write_new`.
+
 **Owner, 2026-12-07 (4):** Fable's sixth audit (42c4003; the Ledger, search, maps, heads, effects, the jar
 readers); fixed:
 1. `recording_state` and `world_at` didn't use round 5's bad-part memo (a bad part failed every moment piece at that
