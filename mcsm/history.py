@@ -864,7 +864,7 @@ class HistoryMap(TerrainServer):
             try:
                 dim, a, b = path[len("/api/momentchanges/"):].split("/")
                 return self.moment_changes("minecraft:" + dim, int(a), int(b))
-            except ValueError:
+            except Exception:                          # (a damaged recording: no changes, not a dead request)
                 return {"changes": []}
         if path.startswith("/api/momentchunk/"):     # one chunk at a moment: /api/momentchunk/<layer>/<dim>/<cx>/<cz>/<t ms>
             try:
@@ -981,21 +981,26 @@ class HistoryMap(TerrainServer):
                         while len(self._exact_mem) > 12:
                             self._exact_mem.pop(next(iter(self._exact_mem)), None)
                 failed = self.__dict__.get("_exact_failed", {}).get(zp)
-                if data is None and failed is not None and failed == (os.path.getmtime(zp) if os.path.exists(zp) else 0):
-                    continue                           # (couldn't be read: skipped, not retried every poll)
+                import time as _time
+                if data is None and failed is not None and failed[0] == (os.path.getmtime(zp) if os.path.exists(zp) else 0) \
+                        and _time.time() - failed[1] < 600:
+                    continue                           # (couldn't be read: skipped for 10 minutes, not every poll)
                 if data is None:                       # not read in full yet: in the background, a few at a time
                     pending += 1
                     self._exact_build(zp, players)
                     continue
-            except (OSError, ValueError, zipfile.BadZipFile, struct.error, IndexError):
+            except (OSError, ValueError, zipfile.BadZipFile, struct.error, IndexError, EOFError, __import__("zlib").error):
                 continue
             off = self._offsets.get(track)
             meta = self._metas.get(track) or {}
             clock = meta.get("clock")
             def when(tick):
                 return off + paths_mod.game_time(clock, tick) * 50 if off is not None and clock else s_ms + tick * 50
+            ended: dict = {}                           # mobs gone before the window (not carried back)
             for tick, w, kind, value in data.get("events", []):
                 t = when(tick)
+                if kind in ("gone", "d", "pk") and t < t0 and w and w.startswith("#"):
+                    ended[w] = max(ended.get(w, t), t)
                 # states (flags, pose, hand use, riding): the last one before t0 however long ago, and changes;
                 # moments (swing, hurt, death) only in the window
                 name = w if w and w.startswith("#") else aliases.get(w or r.recorded_player, w or r.recorded_player)
@@ -1039,6 +1044,8 @@ class HistoryMap(TerrainServer):
                 t = when(row[0])
                 if t0 - 16_000 <= t < t0 and (row[1] not in carry or carry[row[1]][0] < t):
                     carry[row[1]] = (t, row)
+            for wi in [k for k, (t, _r) in carry.items() if ended.get(data["who"][k] or "", -1) >= t]:
+                del carry[wi]
             for row in data["rows"]:                   # (the carried ones pass below; the rest before t0 don't)
                 tick = row[0]
                 t = when(tick)
@@ -1397,8 +1404,8 @@ class HistoryMap(TerrainServer):
         from . import moment
         key = (layer, dim, tx, tz, t, chunk)
         done = self.__dict__.setdefault("_moment_done", {})
-        if key in done:
-            return done[key]
+        if key in done:                                # (the last 200 answers; the folder keeps the newest 400 files,
+            return done[key]                           # and a piece used again counts as new: world3d._tile_built)
         jobs = self.__dict__.setdefault("_moment_jobs", set())
         lock = self.__dict__.setdefault("_moment_lock", threading.Lock())
         slots = self.__dict__.setdefault("_moment_slots", threading.Semaphore(4))   # (built in worker processes)
@@ -1577,8 +1584,13 @@ class HistoryMap(TerrainServer):
                 with self._exact_slots:
                     try:
                         paths_mod.exact_rows(zp, self.cache_dir, players)
-                    except Exception:                  # (a recording that can't be read: not tried again and again)
-                        self.__dict__.setdefault("_exact_failed", {})[zp] = os.path.getmtime(zp) if os.path.exists(zp) else 0
+                    except Exception as exc:           # (a recording that can't be read: not tried again and again)
+                        import time as _time
+                        self.__dict__.setdefault("_exact_failed", {})[zp] = (os.path.getmtime(zp) if os.path.exists(zp) else 0,
+                                                                             _time.time())
+                        warns = self.__dict__.setdefault("warnings", [])
+                        if isinstance(warns, list) and len(warns) < 200:
+                            warns.append(f"{os.path.basename(zp)}: not readable for exact playback ({exc})")
             finally:
                 with self._exact_lock:
                     self._exact_jobs.discard(zp)

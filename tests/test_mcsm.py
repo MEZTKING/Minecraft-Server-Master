@@ -1329,6 +1329,21 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round4_fixes(self):
+        """Round 4: damage types in their own name (mobs typed right), bad NBT lengths raise, packets isolated, local
+        requests only."""
+        from mcsm import paths, terrain
+        src = open(paths.__file__, encoding="utf-8").read()
+        self.assertIn('dmg_types = REGISTRIES.get("damage_type")', src)
+        self.assertNotIn('                                        types = REGISTRIES.get("damage_type")', src)
+        self.assertIn("# (a packet that can't be read: skipped)", src)
+        import struct as _s
+        with self.assertRaises(ValueError):                    # a negative byte-array length: an error, not a loop
+            terrain._skip(b"\x00" + _s.pack(">i", -8) + bytes(16), 7, 1)
+        live = open(os.path.join(os.path.dirname(paths.__file__), "live.py"), encoding="utf-8").read()
+        self.assertIn("def _local_ok(self) -> bool:", live)
+        self.assertIn("if n < 0 or n > limit:", live)
+
     def test_audit_round3_fixes(self):
         """Round 3: rows carried from before the window, same-tick events spread, jobs freed, door placed or used."""
         from mcsm import history, moment
@@ -1350,7 +1365,7 @@ class TestPosesAndMobs(unittest.TestCase):
         seen = []
         t = threading.Thread(target=lambda: seen.append(paths.REGISTRIES.get("only_here"))); t.start(); t.join()
         self.assertEqual(seen, [None])
-        self.assertTrue(paths.EXACT_SUFFIX.startswith(".exact55"))
+        self.assertGreaterEqual(int(paths.EXACT_SUFFIX.split(".exact")[1].split(".")[0]), 55)
         src = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "history.py"), encoding="utf-8").read()
         for bit in ('"abs", "sv")', 'kind = ("js",) + tuple(value[:3])', "prev[4:6] == row[4:6] and row[0] - prev[0] < 2000"):
             self.assertIn(bit, src)

@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (viewer audit round 3 fixed: no blinking still players and mobs, live blocks kept
-and let go correctly, doors placed or used told apart; round 2 fixed; documents audited and shortened). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (audit round 4: mobs typed right after a hit again, the local server answers only this
+PC's pages, damaged recordings skipped; round 3: no blinking still things, live blocks, doors placed or used). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
@@ -461,6 +461,10 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **After the fourth audit:** mobs seen after someone was hurt in a recording are the right mobs again (since
+  2026-12-06 some were dropped or named after damage types: in one recording 6 pigs and 2 cows came back); a damaged
+  recording no longer stops the others being read; mobs that died just before you jump in no longer reappear for a
+  few seconds; the viewer refuses requests from other websites.
 - **After the third audit:** players and mobs standing still no longer blink out (and first person no longer
   snaps) every ~40 s; another dimension's freshly changed blocks no longer stay on screen; blocks placed just before
   a window reload don't vanish; block changes before a death or a portal trip are shown; a 2 x 2 piston door's four

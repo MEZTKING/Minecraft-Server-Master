@@ -694,7 +694,11 @@ def _text_compound(b, pos: int) -> tuple[str, int]:
     """The text of a text component's compound payload (from just after its type byte) and where it ends."""
     from . import terrain
     head, tail = "", []
+    guard = 0
     while b[pos] != 0:
+        guard += 1
+        if guard > 4096:
+            raise ValueError("text component too long")
         tt = b[pos]
         n = struct.unpack_from(">H", b, pos + 1)[0]
         name = b[pos + 3:pos + 3 + n].decode("utf-8", "replace")
@@ -1245,489 +1249,493 @@ def decode_entities(zip_path: str, players: dict[bytes, str] | None = None, ever
                                 REGISTRIES[reg.split(":", 1)[1]] = names
                                 if extras is not None:          # (a mob's variant is an id into these)
                                     extras.setdefault("registries", {})[reg.split(":", 1)[1]] = names
-                    if clock is not None and aid == gp and size >= 9:
-                        pid, kk = _varint(b, i) if b[i] & 0x80 else (b[i], i + 1)     # the id, then the packet
-                        if pid == time_pid:
-                            clock_point(tick, struct.unpack_from(">q", b, kk)[0])
-                        elif time_pid is None:
-                            lst = probe.setdefault(pid, [])
-                            if len(lst) < 40 and kk + 8 <= i + size:
-                                lst.append((tick, struct.unpack_from(">q", b, kk)[0]))
-                    if aid == nt:
-                        tick += 1
-                        if clock is not None and time_pid is None and tick == CLOCK_PROBE_TICKS:
-                            time_pid = _find_clock(probe, clock_point)
-                        if tick % every == 0:
-                            yield from _sample(tick, cur, last_out, last_move, others, remove_id, min_move, full)
-                    elif aid == gp and size >= 2 and (players or extras is not None) and (b[i] in watch or b[i] & 0x80)                             and _varint(b, i)[0] in watch:
-                        # (ids below 128 are one byte: most of the ~40 other packets per tick are skipped cheaply)
-                        pid, k = _varint(b, i)
-                        if pid == add_id and size >= 43:     # id, entity id, UUID, type, x, y, z
-                            eid, k = _varint(b, k)
-                            name = players.get(bytes(b[k:k + 16]))
-                            if extras is not None and eid != me:
-                                t_id, _k = _varint(b, k + 16)
-                                kinds_of[eid] = types[t_id] if 0 <= t_id < len(types) else ""
-                                if kinds_of[eid] in HANGING and _k + 24 <= i + size:   # a painting or item frame
-                                    hx, hy, hz = _XYZ.unpack_from(b, _k)
-                                    try:
-                                        kv = lp_vec3(b, _k + 24)[1] + 3 if proto is None or proto >= 773 else _k + 27
-                                        facing = _varint(b, kv)[0] % 6
-                                    except (IndexError, struct.error):
-                                        facing = 3
-                                    hangs[eid] = f"#{kinds_of[eid]}#{eid}"
-                                    extras["events"].append([tick, hangs[eid], "hg", [kinds_of[eid], round(hx, 4), round(hy, 4),
-                                                                                       round(hz, 4), facing]])
-                                if kinds_of[eid] == "evoker_fangs" and _k + 24 <= i + size:     # fangs coming up (in order)
-                                    fx_, fy_, fz_ = _XYZ.unpack_from(b, _k)
-                                    extras["events"].append([tick, None, "fang", [round(fx_, 2), round(fy_, 2), round(fz_, 2)]])
-                                if kinds_of[eid] == "area_effect_cloud" and _k + 24 <= i + size:   # a lingering cloud
-                                    cx_, cy_, cz_ = _XYZ.unpack_from(b, _k)
-                                    clouds[eid] = f"#aec#{eid}"
-                                    extras["events"].append([tick, clouds[eid], "aec", [round(cx_, 2), round(cy_, 2), round(cz_, 2)]])
-                                if kinds_of[eid] == "lightning_bolt" and _k + 24 <= i + size:   # a strike (seen from afar)
-                                    lx, ly, lz = _XYZ.unpack_from(b, _k)
-                                    extras["events"].append([tick, None, "lb", [round(lx, 2), round(ly, 2), round(lz, 2)]])
-                                if kinds_of[eid] == "fishing_bobber" and _k + 24 <= i + size:   # whose line it is (the data field)
-                                    try:
-                                        kv = lp_vec3(b, _k + 24)[1] + 3 if proto is None or proto >= 773 else _k + 27
-                                        owner = _varint(b, kv)[0]
-                                        extras["events"].append([tick, f"#fishing_bobber#{eid}", "fo",
-                                                                 None if owner == me else others.get(owner)])
-                                    except (IndexError, struct.error):
-                                        pass
-                                if kinds_of[eid] == "leash_knot" and _k + 24 <= i + size:
-                                    knots[eid] = tuple(round(v, 3) for v in struct.unpack_from(">ddd", b, _k))
-                            if not name and extras is not None and eid != me:
-                                t_id, _k = _varint(b, k + 16)
-                                kind = types[t_id] if 0 <= t_id < len(types) else ""
-                                if kind != "player" and _followed(kind):
-                                    name = f"#{kind}#{eid}"
-                                    extras["mobs"][name] = kind
-                            if name and eid != me:
-                                _t, k2 = _varint(b, k + 16)
-                                x, y, zz = _XYZ.unpack_from(b, k2)
-                                if name.startswith("#") and name.split("#")[1] in PROJECTILES:   # its launch speed
-                                    try:
-                                        vel = (lp_vec3(b, k2 + 24)[0] if proto is None or proto >= 773
-                                               else _old_velocity(b, k2 + 24))
-                                        extras["events"].append([tick, name, "v", [round(v, 4) for v in vel]])
-                                    except (IndexError, struct.error):
-                                        pass
-                                if name.startswith("#falling_block#"):     # which block is falling (the data field)
-                                    try:
-                                        kv = lp_vec3(b, k2 + 24)[1] + 3 if proto is None or proto >= 773 else k2 + 27
-                                        sid = _varint(b, kv)[0]
-                                        if block_names is None:
-                                            from . import protocol as proto_mod3
-                                            block_names = proto_mod3.block_states(tbl) or []
-                                        if 0 <= sid < len(block_names):
-                                            extras["events"].append([tick, name, "fb", block_names[sid].split("[")[0].replace("minecraft:", "")])
-                                    except (IndexError, struct.error):
-                                        pass
-                                others[eid] = name
-                                cur[eid] = {"dim": dim_now, "x": x, "y": y, "z": zz, "yaw": 0.0, "pitch": 0.0, "name": name}
-                                last_move[eid] = tick
-                        elif pid == data_id and size > 4:     # entity id, then (index, serializer, value)...
-                            eid, k = _varint(b, k)
-                            if eid in clouds:                 # a cloud's radius (8), waiting (9), particle (10)
-                                cd = entity_data_all(b, k, i + size, parts=(tbl or {}).get("particles"))
-                                if cd.get(8, (None,))[0] == SER_FLOAT:
-                                    extras["events"].append([tick, clouds[eid], "aecr", round(cd[8][1], 3)])
-                                if cd.get(9, (None,))[0] == SER_BOOL:
-                                    extras["events"].append([tick, clouds[eid], "aecw", int(cd[9][1])])
-                                if cd.get(10, (None,))[0] == SER_PARTICLE:
-                                    extras["events"].append([tick, clouds[eid], "aecp", cd[10][1]])
-                            if eid in hangs:                  # a painting's picture; an item frame's item and turn
-                                # (26.x: the facing first, index 8; then the picture, or the item and its turn)
-                                hd = entity_data_all(b, k, i + size, True, items_of, comps_of)
-                                if hangs[eid].startswith("#painting#"):
-                                    names = REGISTRIES.get("painting_variant") or []
-                                    for idx in sorted(hd):
-                                        v = hd[idx][1]
-                                        if idx >= 8 and isinstance(v, tuple) and v[0] == "?":
-                                            # (a holder that may be written out in full: id + 1, 0 = inline)
-                                            if 1 <= v[1] <= len(names):
-                                                extras["events"].append([tick, hangs[eid], "hv", names[v[1] - 1].split(":", 1)[-1]])
-                                            break
-                                else:
-                                    it = next((i2 for i2 in sorted(hd) if hd[i2][0] == SER_ITEM_STACK), None)
-                                    rot = hd.get(it + 1, (None, None)) if it is not None else (None, None)
-                                    if it is not None:
-                                        st = hd[it][1] or [""]
-                                        extras["events"].append([tick, hangs[eid], "hi", [st[0], rot[1] if rot[0] == SER_VARINT else 0,
-                                                                 ((st[4] if len(st) > 4 else None) or {}).get("map")]])
-                                    elif any(hd[i2][0] == SER_VARINT for i2 in hd if i2 >= 9):   # only turned
-                                        r2 = next(hd[i2][1] for i2 in sorted(hd) if i2 >= 9 and hd[i2][0] == SER_VARINT)
-                                        extras["events"].append([tick, hangs[eid], "hi", [None, r2]])
-                            elif eid in others and others[eid].startswith("#item#"):
-                                it = dropped_item(b, k, i + size, items_of, comps_of)
-                                if it:
-                                    extras["events"].append([tick, others[eid], "it", it])   # which item
-                            elif eid == me or eid in others:
-                                who = None if eid == me else others[eid]
-                                if who and who.startswith("#"):          # a mob: baby, wool, size, name tag
-                                    mk = who.split("#")[1]
-                                    md = entity_data_all(b, k, i + size, mk in VARIANT_REG or mk == "copper_golem")
-                                    for ev in mob_details(mk, md, new_ids):
-                                        extras["events"].append([tick, who] + ev)
-                                    if mk in MOUNTS and md.get(9, (None,))[0] == SER_FLOAT:   # a mount's health (HUD)
-                                        extras["events"].append([tick, who, "mh", round(md[9][1], 1)])
-                                    anim = mob_anim(mk, md, new_ids, block_names if block_names is not None else None, tbl)
-                                    if anim and block_names is None and anim[0] == "eb":
-                                        from . import protocol as proto_mod5
-                                        block_names = proto_mod5.block_states(tbl) or []
-                                        anim = mob_anim(mk, md, new_ids, block_names, tbl)
-                                    for ev in anim or []:
-                                        extras["events"].append([tick, who] + ev)
-                                    if mk == "firework_rocket":   # what it will burst into (its item, index 8)
-                                        fd = entity_data_all(b, k, i + size, True, items_of, comps_of)
-                                        st = fd.get(8, (None, None))
-                                        if st[0] == SER_ITEM_STACK and st[1] and len(st[1]) > 4 and (st[1][4] or {}).get("fw"):
-                                            extras["events"].append([tick, who, "fwx", st[1][4]["fw"]])
-                                    if mk in ("guardian", "elder_guardian"):   # whom its beam is on (17: entity id, 0 none)
-                                        gt = md.get(17)
-                                        if gt and gt[0] == SER_VARINT:
-                                            tid = gt[1]
-                                            extras["events"].append([tick, who, "gt", None if tid == me and tid
-                                                                     else (others.get(tid) or "") if tid else ""])
-                                    if mk == "bee":            # bees' flags (0x08 carrying nectar; 0x04 has stung)
-                                        bf = md.get(18 if new_ids else 17)
-                                        if bf and bf[0] == SER_BYTE:
-                                            extras["events"].append([tick, who, "bnf", bf[1]])
-                                    if mk in ANGER_INDEX:      # angry: the game time it ends (-1 none) or ticks left
-                                        an = md.get(ANGER_INDEX[mk] + (1 if new_ids else 0))
-                                        left = None
-                                        if an and an[0] == SER_VARLONG and isinstance(an[1], int):
-                                            left = 0 if an[1] < 0 or game_now is None else max(0, an[1] - (game_now[0] + tick - game_now[1]))
-                                        elif an and an[0] == SER_VARINT:
-                                            left = max(0, an[1])
-                                        if left is not None:
-                                            extras["events"].append([tick, who, "ang", min(left, 1_000_000)])
-                                da = entity_data_all(b, k, i + size, parts=tbl.get("particles"))
-                                if da.get(10, (None,))[0] == SER_PARTICLES:   # potion swirls: which, and faint (beacon)?
-                                    amb = da.get(11, (None, None))
-                                    extras["events"].append([tick, who, "ef", [da[10][1], amb[1] if amb[0] == SER_BOOL else None]])
-                                if da.get(12, (None,))[0] == SER_VARINT and not (who and any(
-                                        x in who for x in ("boat", "raft", "minecart", "arrow", "trident"))):
-                                    extras["events"].append([tick, who, "ar", da[12][1]])   # arrows stuck in them
-                                if not (who and who.startswith("#")):    # players: air (1, of 300) and frozen ticks (7)
-                                    if da.get(1, (None,))[0] == SER_VARINT:
-                                        extras["events"].append([tick, who, "air", da[1][1]])
-                                    if da.get(7, (None,))[0] == SER_VARINT:
-                                        extras["events"].append([tick, who, "fz", da[7][1]])
-                                    if da.get(17, (None,))[0] == SER_FLOAT:    # absorption (golden hearts)
-                                        extras["events"].append([tick, who, "abs", round(da[17][1], 1)])
-                                    for si, sk in ((19, "shl"), (20, "shr")):   # a parrot on a shoulder: its colour, -1 none
-                                        if da.get(si, (None,))[0] == SER_OPT_UINT:
-                                            extras["events"].append([tick, who, sk, da[si][1] - 1])
-                                d = entity_data(b, k, i + size)
-                                if 0 in d:
-                                    extras["events"].append([tick, who, "f", d[0]])    # sneak, sprint, swim, elytra, fire
-                                if 6 in d:
-                                    extras["events"].append([tick, who, "p", d[6]])    # pose: sleeping, dying, ...
-                                if isinstance(d.get(8), int):
-                                    extras["events"].append([tick, who, "h", d[8]])    # using an item (eat, bow, shield)
-                                if isinstance(d.get(9), float) and d[9] <= 0:
-                                    extras["events"].append([tick, who, "d", 1])       # health 0: dying
-                        elif pid in hurt_ids and size > 2:    # damage_event / hurt_animation: entity id first
-                            eid, k = _varint(b, k)
-                            if eid == me or eid in others:
-                                how = 1                             # damage_event: then the damage type's id
-                                if pid == pk.get("damage_event") and k < i + size:
-                                    try:
-                                        types = REGISTRIES.get("damage_type") or []
-                                        tid = _varint(b, k)[0]
-                                        how = types[tid].split(":", 1)[-1] if 0 <= tid < len(types) else 1
-                                    except IndexError:
-                                        pass
-                                extras["events"].append([tick, None if eid == me else others[eid], "hurt", how])
-                        elif pid == event_id and size >= 6:   # entity_event: i32 entity id, status (3 = died)
-                            eid = struct.unpack_from(">i", b, k)[0]
-                            # (status 3 is also an egg or snowball breaking: only players and mobs die)
-                            if b[k + 4] == 3 and (eid == me or (eid in others and not (others[eid].startswith("#")
-                                                  and others[eid].split("#")[1] in PROJECTILES))):
-                                extras["events"].append([tick, None if eid == me else others[eid], "d", 1])
-                            elif b[k + 4] == 35 and (eid == me or eid in others):   # a totem of undying saved them
-                                extras["events"].append([tick, None if eid == me else others[eid], "totem", 1])
-                            elif (b[k + 4] in ENTITY_FX or (b[k + 4] == 1 and others.get(eid, "").startswith("#rabbit#")))                                     and eid in others and others[eid].startswith("#"):   # (1: a rabbit hopping)
-                                extras["events"].append([tick, others[eid], "ee", b[k + 4]])   # hearts, poofs...
-                            elif b[k + 4] == 17 and eid in others and others[eid].startswith("#firework_rocket#"):
-                                c0 = cur.get(eid) or {}                 # a firework bursting: where (seen from afar too)
-                                extras["events"].append([tick, others[eid], "fwb", [round(c0.get("x", 0), 2), round(c0.get("y", 0), 2),
-                                                                                     round(c0.get("z", 0), 2)]])
-                        elif pid == attr_id and size >= 4:   # attributes: the scale one (a bigger or smaller player or mob)
-                            got = attributes_of(bytes(b[k:i + size]), tbl["attributes"])   # and a mount's most health
-                            if got and (got[0] == me or got[0] in others):
-                                who_a = None if got[0] == me else others[got[0]]
-                                if "scale" in got[1]:
-                                    extras["events"].append([tick, who_a, "sc", round(max(0.0625, min(16.0, got[1]["scale"])), 4)])
-                                if "max_health" in got[1] and who_a and who_a.split("#")[1:2] and who_a.split("#")[1] in MOUNTS:
-                                    extras["events"].append([tick, who_a, "mmh", round(got[1]["max_health"], 1)])
-                        elif pid == part_id and size >= 48:  # particles the server sent (hits, potions, commands...)
-                            if block_names is None:
-                                from . import protocol as proto_mod4
-                                block_names = proto_mod4.block_states(tbl) or []
-                            pt = particles_sent(bytes(b[k:i + size]), tbl["particles"], block_names)
-                            if pt and pt[8]:
-                                extras["events"].append([tick, None, "pt", pt])
-                        elif pid in (ab_id, sys_id, ti_id, st_id) and size >= 2:   # text on their screen
-                            try:
-                                comp, kk = component_at(b, k)
-                                kind = {ab_id: "ab", ti_id: "ti", st_id: "st"}.get(pid)
-                                if pid == sys_id:
-                                    kind = "ab" if kk < i + size and b[kk] else "sm"
-                                if len(str(comp)) < 4000:
-                                    extras["events"].append([tick, None, kind, comp])
-                            except (IndexError, ValueError, struct.error):
-                                pass
-                        elif pid == boss_id and size >= 17:   # boss bars: every change, all the bars shown
-                            try:
-                                if boss_event(b, k, i + size, bars):
-                                    extras["events"].append([tick, None, "bo", [dict(v, id=key) for key, v in bars.items()]])
-                            except (IndexError, ValueError, struct.error):
-                                pass
-                        elif pid == xp_id and size >= 6:      # their experience bar and level
-                            bar = struct.unpack_from(">f", b, k)[0]
-                            lvl, kk = _varint(b, k + 4)
-                            tot = _varint(b, kk)[0]
-                            extras["events"].append([tick, None, "xp", [round(bar, 4), lvl, tot]])
-                        elif pid in (eff_id, reff_id) and size >= 2:   # their effects: all of them after each change
-                            try:
-                                eid, kk = _varint(b, k)
-                                if eid == me:
-                                    effn, kk = _varint(b, kk)
-                                    name = tbl["mob_effects"][effn] if 0 <= effn < len(tbl["mob_effects"]) else str(effn)
-                                    if pid == eff_id:
-                                        amp, kk = _varint(b, kk)
-                                        dur, kk = _varint(b, kk)
-                                        my_effects[name] = [name, amp, dur if dur < 2 ** 31 else -1, b[kk] if kk < i + size else 0, tick]
-                                    else:
-                                        my_effects.pop(name, None)
-                                    extras["events"].append([tick, None, "eff", [list(v) for v in my_effects.values()]])
-                            except (IndexError, struct.error):
-                                pass
-                        elif pid == ta_id and size >= 12:
-                            extras["events"].append([tick, None, "ta", list(struct.unpack_from(">iii", b, k))])
-                        elif pid == tc_id and size >= 1:
-                            extras["events"].append([tick, None, "tc", bool(b[k])])
-                        elif pid == info_id and size >= 3:   # the tab list: game modes (3 = spectator)
-                            for uid, nm, mode in game_modes(bytes(b[k:i + size])):
-                                who = players.get(uid) or nm
-                                if who:
-                                    extras["events"].append([tick, who, "gm", mode])
-                        elif pid == take_id and size >= 3:   # picked up: the item (or orb), who by
-                            got, kk = _varint(b, k)
-                            by, kk = _varint(b, kk)
-                            if got in others and others[got].startswith("#") and (by == me or by in others):
-                                extras["events"].append([tick, others[got], "pk", None if by == me else others[by]])
-                        elif pid == stime_id and size >= 9:   # the time of day (two layouts, see _day_time)
-                            dt = _day_time(b, k, i + size)
-                            game_now = (struct.unpack_from(">q", b, k)[0], tick)    # the game time comes first
-                            if dt is not None:
-                                extras["world"].append([tick, "time", dt[0], dt[1]])
-                        elif pid in sound_ids:                # sounds (sound_packet): at a place, or from an entity
-                            try:
-                                sp = sound_packet(sound_ids[pid], b, k, tbl["sounds"])
-                                if sp and sp[0] == "snd" and sp[1][0]:
-                                    extras["events"].append([tick, None, "snd", sp[1]])
-                                elif sp and sp[2][0] and (sp[1] == me or sp[1] in others):
-                                    extras["events"].append([tick, None if sp[1] == me else others[sp[1]], "snde", sp[2]])
-                            except (struct.error, IndexError, ValueError):
-                                pass
-                        elif pid in score_ids:                # the scoreboard and teams (scoreboard_packet)
-                            try:
-                                sb = scoreboard_packet(score_ids[pid], b, k)
-                                if sb:
-                                    extras["events"].append([tick, None, sb[0], sb[1]])
-                            except (struct.error, IndexError, ValueError):
-                                pass
-                        elif pid in border_ids:               # the border: [x, z, from, to, ticks, dimension] from now
-                            nm = border_ids[pid]
-                            try:
-                                if nm == "initialize_border":   # f64 x, z, old size, new size, VarLong ticks, ...
-                                    bx, bz, bo, bn = struct.unpack_from(">dddd", b, k)
-                                    ms = _varlong(b, k + 32)[0]
-                                    border = [bx, bz, bo, bn, ms]
-                                elif nm == "set_border_center":
-                                    border = list(struct.unpack_from(">dd", b, k)) + [border[3], border[3], 0]
-                                elif nm == "set_border_size":
-                                    sz = struct.unpack_from(">d", b, k)[0]
-                                    border = border[:2] + [sz, sz, 0]
-                                else:                         # f64 old, f64 new, VarLong ticks (MovingBorderExtent)
-                                    bo, bn = struct.unpack_from(">dd", b, k)
-                                    border = border[:2] + [bo, bn, _varlong(b, k + 16)[0]]
-                                extras["world"].append([tick, "border", [round(v, 3) for v in border[:4]] + [border[4], dim_now], 0])
-                            except (struct.error, IndexError):
-                                pass
-                        elif pid == game_id and size >= 6:    # weather: 1 rain starts, 2 stops, 7 rain level, 8 thunder level
-                            ev, val = b[k], struct.unpack_from(">f", b, k + 1)[0]
-                            if ev in (1, 2):
-                                extras["world"].append([tick, "rain", 1.0 if ev == 1 else 0.0, 0])
-                            elif ev in (7, 8):
-                                extras["world"].append([tick, "rain" if ev == 7 else "thunder", round(val, 3), 0])
-                        elif pid == anim_id and size >= 3:    # entity id, action (0 main hand, 3 off hand swing)
-                            eid, k = _varint(b, k)
-                            if b[k] in (0, 3) and (eid == me or (eid in others and not others[eid].startswith("#"))):
-                                extras["events"].append([tick, None if eid == me else others[eid], "s", b[k]])
-                            elif b[k] in (4, 5) and (eid == me or eid in others):   # a critical hit on it (5: magic)
-                                extras["events"].append([tick, None if eid == me else others[eid], "cr", b[k]])
-                        elif pid == equip_id and size >= 3:   # held items and armour (players and mobs)
-                            eid, k = _varint(b, k)
-                            if eid == me or eid in others:
-                                for slot in equipment(b, k, i + size, items_of, comps_of):
-                                    extras["events"].append([tick, None if eid == me else others[eid], "eq", slot])
-                        elif pid == pinv_id and size >= 2:    # the recorded player's inventory slot (hotbar 0-8)
-                            slot, k = _varint(b, k)
-                            if 0 <= slot < 9:
-                                cnt = _varint(b, k)[0]
-                                st, _ = item_stack(b, k, items_of, comps_of)
-                                lk = st[4] or {}
-                                dur = [lk.get("damage", 0), lk.get("max_damage")] if lk.get("damage") else None
-                                extras["events"].append([tick, None, "hb", [slot, st[0], st[1], st[2], max(0, cnt), dur]])
-                        elif pid == bev_id and size >= 11:   # block pos, action, parameter, block: action 1 = viewers
-                            pos = struct.unpack_from(">q", b, k)[0]
-                            bid = _varint(b, k + 10)[0] if k + 10 < i + size else -1
-                            blocks_tbl = (tbl or {}).get("blocks") or []
-                            bname = blocks_tbl[bid][0] if 0 <= bid < len(blocks_tbl) else ""
-                            from .moment import block_pos
-                            if bname in ("piston", "sticky_piston"):     # 0 pushed out, 1 pulled back; direction
-                                if b[k + 8] in (0, 1, 2):
-                                    extras["events"].append([tick, None, "pi", list(block_pos(pos)) + [b[k + 8], b[k + 9] % 6,
-                                                                                                    bname == "sticky_piston"]])
-                            elif bname == "end_gateway":                 # something went through (action 1): its beam
-                                if b[k + 8] == 1:
-                                    extras["events"].append([tick, None, "gw", list(block_pos(pos))])
-                            elif bname == "bell":                        # rung (action 1): the side it was hit from
-                                if b[k + 8] == 1:
-                                    extras["events"].append([tick, None, "bl", list(block_pos(pos)) + [b[k + 9] % 6]])
-                            elif bname == "decorated_pot":               # hit or filled (action 1): its wobble, not a lid
-                                if b[k + 8] == 1:
-                                    extras["events"].append([tick, None, "pw", list(block_pos(pos)) + [b[k + 9]]])
-                            elif b[k + 8] == 1:                          # (which: ender chests and shulker boxes sound their own)
-                                extras["events"].append([tick, None, "ce", list(block_pos(pos)) + [b[k + 9]]
-                                                         + ([bname] if bname in ("ender_chest",) or bname.endswith("shulker_box") else [])])
-                        elif pid == link_id and size >= 9:    # a lead: the tied mob and who (or which knot) holds it
-                            tied, holder = struct.unpack_from(">ii", b, k)
-                            if tied in others and others[tied].startswith("#"):
-                                if holder == me:
-                                    val = ["p", None]
-                                elif holder in others and not others[holder].startswith("#"):
-                                    val = ["p", others[holder]]
-                                elif holder in knots:
-                                    val = ["k"] + list(knots[holder])
-                                elif holder in others:
-                                    val = ["m", others[holder]]
-                                else:
-                                    val = []
-                                extras["events"].append([tick, others[tied], "lead", val])
-                        elif pid == crack_id and size >= 11:  # a block being mined: its crack's stage
-                            _e, kk = _varint(b, k)
-                            from .moment import block_pos
-                            st = b[kk + 8]
-                            extras["events"].append([tick, None, "mc", list(block_pos(struct.unpack_from(">q", b, kk)[0]))
-                                                     + [st if st < 10 else -1]])
-                        elif pid == lev_id and size >= 17:    # 2001: a block broken (its particles), data: its state id
-                            ev = struct.unpack_from(">i", b, k)[0]
-                            if ev == 2001:
-                                from .moment import block_pos
-                                if block_names is None:
-                                    from . import protocol as proto_mod2
-                                    block_names = proto_mod2.block_states(tbl) or []
-                                sid = struct.unpack_from(">i", b, k + 12)[0]
-                                nm = block_names[sid] if 0 <= sid < len(block_names) else ""
-                                if nm:
-                                    extras["events"].append([tick, None, "bb", list(block_pos(struct.unpack_from(">q", b, k + 4)[0]))
-                                                             + [nm.split("[")[0].replace("minecraft:", "")]])
-                            elif ev in (1010, 1011):          # a jukebox starts (data: the song) or stops: "Now Playing"
-                                from .moment import block_pos
-                                songs = REGISTRIES.get("jukebox_song") or []
-                                sid = struct.unpack_from(">i", b, k + 12)[0]
-                                song = (songs[sid].split(":", 1)[-1] if 0 <= sid < len(songs) else None) if ev == 1010 else None
-                                extras["events"].append([tick, None, "js", list(block_pos(struct.unpack_from(">q", b, k + 4)[0])) + [song]])
-                            elif ev in LEVEL_FX or ev in LEVEL_SOUNDS:   # other effects: particles and / or a sound
-                                from .moment import block_pos
-                                extras["events"].append([tick, None, "le", list(block_pos(struct.unpack_from(">q", b, k + 4)[0]))
-                                                         + [ev, struct.unpack_from(">i", b, k + 12)[0]]])
-                        elif pid == bed_id and size >= 12:    # a block entity's data: a sign's text written
-                            sg = sign_written(bytes(b[k:i + size]))
-                            if sg:
-                                extras["events"].append([tick, None, "sg", sg])
-                        elif pid == swing_id and size >= 3:   # 26.3's arm swing: like animate 0 / 3
-                            eid, k = _varint(b, k)
-                            if eid == me or (eid in others and not others[eid].startswith("#")):
-                                extras["events"].append([tick, None if eid == me else others[eid], "s", 3 if b[k] == 1 else 0])
-                        elif pid == hp_id and size >= 7:
-                            hp = struct.unpack_from(">f", b, k)[0]
-                            food = _varint(b, k + 4)[0]
-                            extras["events"].append([tick, None, "hp", [round(hp, 1), food]])
-                        elif pid == held_id:                  # which hotbar slot they hold (the smallest packet: 2 bytes)
-                            slot = _varint(b, k)[0]
-                            if 0 <= slot < 9:
-                                extras["events"].append([tick, None, "hs", slot])
-                        elif pid == pass_id and size >= 3:    # set_passengers: vehicle, count, riders
-                            veh, k = _varint(b, k)
-                            n, k = _varint(b, k)
-                            now: set = set()
-                            for _ in range(min(n, 64)):
-                                p_id, k = _varint(b, k)
-                                if p_id == me or (p_id in others and not others[p_id].startswith("#")):
-                                    now.add(None if p_id == me else others[p_id])
-                            before_r = riders.get(veh, set())
-                            for who in now - before_r:            # sits down: in a boat, on a horse, on a seat
-                                extras["events"].append([tick, who, "r", kinds_of.get(veh, "") or "seat"])
-                                if veh in others and others[veh].startswith("#"):   # which mob (its health on the HUD)
-                                    extras["events"].append([tick, who, "rv", others[veh]])
-                            for who in before_r - now:            # gets off
-                                extras["events"].append([tick, who, "r", ""])
-                            riders[veh] = now
-                        elif pid == remove_id and (others or riders or clouds):
-                            n, k = _varint(b, k)
-                            for _ in range(min(n, 10_000)):
+                    try:                             # (a packet that can't be read: skipped)
+                        if clock is not None and aid == gp and size >= 9:
+                            pid, kk = _varint(b, i) if b[i] & 0x80 else (b[i], i + 1)     # the id, then the packet
+                            if pid == time_pid:
+                                clock_point(tick, struct.unpack_from(">q", b, kk)[0])
+                            elif time_pid is None:
+                                lst = probe.setdefault(pid, [])
+                                if len(lst) < 40 and kk + 8 <= i + size:
+                                    lst.append((tick, struct.unpack_from(">q", b, kk)[0]))
+                        if aid == nt:
+                            tick += 1
+                            if clock is not None and time_pid is None and tick == CLOCK_PROBE_TICKS:
+                                time_pid = _find_clock(probe, clock_point)
+                            if tick % every == 0:
+                                yield from _sample(tick, cur, last_out, last_move, others, remove_id, min_move, full)
+                        elif aid == gp and size >= 2 and (players or extras is not None) and (b[i] in watch or b[i] & 0x80)                             and _varint(b, i)[0] in watch:
+                            # (ids below 128 are one byte: most of the ~40 other packets per tick are skipped cheaply)
+                            pid, k = _varint(b, i)
+                            if pid == add_id and size >= 43:     # id, entity id, UUID, type, x, y, z
                                 eid, k = _varint(b, k)
-                                if eid in hangs:              # out of sight or taken down
-                                    extras["events"].append([tick, hangs.pop(eid), "hgx", 1])
-                                if eid in clouds:             # a cloud gone (run out, or out of sight)
-                                    extras["events"].append([tick, clouds.pop(eid), "aecx", 1])
-                                for who in riders.pop(eid, ()) if extras is not None else ():
-                                    extras["events"].append([tick, who, "r", ""])   # the vehicle went away
-                                if eid in others:
-                                    if extras is not None and others[eid].startswith("#"):
-                                        extras["events"].append([tick, others[eid], "gone", 1])   # picked up, killed...
-                                    del others[eid]
-                                    cur.pop(eid, None)
-                                    last_out.pop(eid, None)
-                    elif aid == cl and size >= 40 and me is None:
-                        local = _XYZ.unpack_from(b, i + 16)
-                        first_seen.clear()
-                    elif aid == mv:
-                        p = b[i:i + size]
-                        j = 0
-                        levels, j = _varint(p, j)
-                        for _ in range(levels):
-                            ln, j = _varint(p, j)
-                            dim = p[j:j + ln].decode("utf-8", "replace")
-                            j += ln
-                            n, j = _varint(p, j)
-                            for _ in range(n):
-                                eid, j = _varint(p, j)
-                                x, y, zz, yaw, pitch, hy = _POS.unpack_from(p, j)
-                                gr = p[j + _POS.size] if full else 0
-                                j += _POS.size + 1
-                                if me is None and local is not None and eid not in first_seen:
-                                    first_seen[eid] = (x, y, zz)
-                                    if abs(x - local[0]) < 0.01 and abs(y - local[1]) < 0.01 and abs(zz - local[2]) < 0.01:
-                                        me = eid
-                                        others.pop(eid, None)
-                                        cur.pop(eid, None)
-                                if eid == me:
-                                    cur[None] = {"dim": dim, "x": x, "y": y, "z": zz, "yaw": yaw, "pitch": pitch,
-                                                 "head": hy, "ground": gr}
-                                    dim_now = dim
-                                elif eid in others:
-                                    cur[eid] = {"dim": dim, "x": x, "y": y, "z": zz, "yaw": yaw, "pitch": pitch,
-                                                "head": hy, "ground": gr, "name": others[eid]}
+                                name = players.get(bytes(b[k:k + 16]))
+                                if extras is not None and eid != me:
+                                    t_id, _k = _varint(b, k + 16)
+                                    kinds_of[eid] = types[t_id] if 0 <= t_id < len(types) else ""
+                                    if kinds_of[eid] in HANGING and _k + 24 <= i + size:   # a painting or item frame
+                                        hx, hy, hz = _XYZ.unpack_from(b, _k)
+                                        try:
+                                            kv = lp_vec3(b, _k + 24)[1] + 3 if proto is None or proto >= 773 else _k + 27
+                                            facing = _varint(b, kv)[0] % 6
+                                        except (IndexError, struct.error):
+                                            facing = 3
+                                        hangs[eid] = f"#{kinds_of[eid]}#{eid}"
+                                        extras["events"].append([tick, hangs[eid], "hg", [kinds_of[eid], round(hx, 4), round(hy, 4),
+                                                                                           round(hz, 4), facing]])
+                                    if kinds_of[eid] == "evoker_fangs" and _k + 24 <= i + size:     # fangs coming up (in order)
+                                        fx_, fy_, fz_ = _XYZ.unpack_from(b, _k)
+                                        extras["events"].append([tick, None, "fang", [round(fx_, 2), round(fy_, 2), round(fz_, 2)]])
+                                    if kinds_of[eid] == "area_effect_cloud" and _k + 24 <= i + size:   # a lingering cloud
+                                        cx_, cy_, cz_ = _XYZ.unpack_from(b, _k)
+                                        clouds[eid] = f"#aec#{eid}"
+                                        extras["events"].append([tick, clouds[eid], "aec", [round(cx_, 2), round(cy_, 2), round(cz_, 2)]])
+                                    if kinds_of[eid] == "lightning_bolt" and _k + 24 <= i + size:   # a strike (seen from afar)
+                                        lx, ly, lz = _XYZ.unpack_from(b, _k)
+                                        extras["events"].append([tick, None, "lb", [round(lx, 2), round(ly, 2), round(lz, 2)]])
+                                    if kinds_of[eid] == "fishing_bobber" and _k + 24 <= i + size:   # whose line it is (the data field)
+                                        try:
+                                            kv = lp_vec3(b, _k + 24)[1] + 3 if proto is None or proto >= 773 else _k + 27
+                                            owner = _varint(b, kv)[0]
+                                            extras["events"].append([tick, f"#fishing_bobber#{eid}", "fo",
+                                                                     None if owner == me else others.get(owner)])
+                                        except (IndexError, struct.error):
+                                            pass
+                                    if kinds_of[eid] == "leash_knot" and _k + 24 <= i + size:
+                                        knots[eid] = tuple(round(v, 3) for v in struct.unpack_from(">ddd", b, _k))
+                                if not name and extras is not None and eid != me:
+                                    t_id, _k = _varint(b, k + 16)
+                                    kind = types[t_id] if 0 <= t_id < len(types) else ""
+                                    if kind != "player" and _followed(kind):
+                                        name = f"#{kind}#{eid}"
+                                        extras["mobs"][name] = kind
+                                if name and eid != me:
+                                    _t, k2 = _varint(b, k + 16)
+                                    x, y, zz = _XYZ.unpack_from(b, k2)
+                                    if name.startswith("#") and name.split("#")[1] in PROJECTILES:   # its launch speed
+                                        try:
+                                            vel = (lp_vec3(b, k2 + 24)[0] if proto is None or proto >= 773
+                                                   else _old_velocity(b, k2 + 24))
+                                            extras["events"].append([tick, name, "v", [round(v, 4) for v in vel]])
+                                        except (IndexError, struct.error):
+                                            pass
+                                    if name.startswith("#falling_block#"):     # which block is falling (the data field)
+                                        try:
+                                            kv = lp_vec3(b, k2 + 24)[1] + 3 if proto is None or proto >= 773 else k2 + 27
+                                            sid = _varint(b, kv)[0]
+                                            if block_names is None:
+                                                from . import protocol as proto_mod3
+                                                block_names = proto_mod3.block_states(tbl) or []
+                                            if 0 <= sid < len(block_names):
+                                                extras["events"].append([tick, name, "fb", block_names[sid].split("[")[0].replace("minecraft:", "")])
+                                        except (IndexError, struct.error):
+                                            pass
+                                    others[eid] = name
+                                    cur[eid] = {"dim": dim_now, "x": x, "y": y, "z": zz, "yaw": 0.0, "pitch": 0.0, "name": name}
                                     last_move[eid] = tick
+                            elif pid == data_id and size > 4:     # entity id, then (index, serializer, value)...
+                                eid, k = _varint(b, k)
+                                if eid in clouds:                 # a cloud's radius (8), waiting (9), particle (10)
+                                    cd = entity_data_all(b, k, i + size, parts=(tbl or {}).get("particles"))
+                                    if cd.get(8, (None,))[0] == SER_FLOAT:
+                                        extras["events"].append([tick, clouds[eid], "aecr", round(cd[8][1], 3)])
+                                    if cd.get(9, (None,))[0] == SER_BOOL:
+                                        extras["events"].append([tick, clouds[eid], "aecw", int(cd[9][1])])
+                                    if cd.get(10, (None,))[0] == SER_PARTICLE:
+                                        extras["events"].append([tick, clouds[eid], "aecp", cd[10][1]])
+                                if eid in hangs:                  # a painting's picture; an item frame's item and turn
+                                    # (26.x: the facing first, index 8; then the picture, or the item and its turn)
+                                    hd = entity_data_all(b, k, i + size, True, items_of, comps_of)
+                                    if hangs[eid].startswith("#painting#"):
+                                        names = REGISTRIES.get("painting_variant") or []
+                                        for idx in sorted(hd):
+                                            v = hd[idx][1]
+                                            if idx >= 8 and isinstance(v, tuple) and v[0] == "?":
+                                                # (a holder that may be written out in full: id + 1, 0 = inline)
+                                                if 1 <= v[1] <= len(names):
+                                                    extras["events"].append([tick, hangs[eid], "hv", names[v[1] - 1].split(":", 1)[-1]])
+                                                break
+                                    else:
+                                        it = next((i2 for i2 in sorted(hd) if hd[i2][0] == SER_ITEM_STACK), None)
+                                        rot = hd.get(it + 1, (None, None)) if it is not None else (None, None)
+                                        if it is not None:
+                                            st = hd[it][1] or [""]
+                                            extras["events"].append([tick, hangs[eid], "hi", [st[0], rot[1] if rot[0] == SER_VARINT else 0,
+                                                                     ((st[4] if len(st) > 4 else None) or {}).get("map")]])
+                                        elif any(hd[i2][0] == SER_VARINT for i2 in hd if i2 >= 9):   # only turned
+                                            r2 = next(hd[i2][1] for i2 in sorted(hd) if i2 >= 9 and hd[i2][0] == SER_VARINT)
+                                            extras["events"].append([tick, hangs[eid], "hi", [None, r2]])
+                                elif eid in others and others[eid].startswith("#item#"):
+                                    it = dropped_item(b, k, i + size, items_of, comps_of)
+                                    if it:
+                                        extras["events"].append([tick, others[eid], "it", it])   # which item
+                                elif eid == me or eid in others:
+                                    who = None if eid == me else others[eid]
+                                    if who and who.startswith("#"):          # a mob: baby, wool, size, name tag
+                                        mk = who.split("#")[1]
+                                        md = entity_data_all(b, k, i + size, mk in VARIANT_REG or mk == "copper_golem")
+                                        for ev in mob_details(mk, md, new_ids):
+                                            extras["events"].append([tick, who] + ev)
+                                        if mk in MOUNTS and md.get(9, (None,))[0] == SER_FLOAT:   # a mount's health (HUD)
+                                            extras["events"].append([tick, who, "mh", round(md[9][1], 1)])
+                                        anim = mob_anim(mk, md, new_ids, block_names if block_names is not None else None, tbl)
+                                        if anim and block_names is None and anim[0] == "eb":
+                                            from . import protocol as proto_mod5
+                                            block_names = proto_mod5.block_states(tbl) or []
+                                            anim = mob_anim(mk, md, new_ids, block_names, tbl)
+                                        for ev in anim or []:
+                                            extras["events"].append([tick, who] + ev)
+                                        if mk == "firework_rocket":   # what it will burst into (its item, index 8)
+                                            fd = entity_data_all(b, k, i + size, True, items_of, comps_of)
+                                            st = fd.get(8, (None, None))
+                                            if st[0] == SER_ITEM_STACK and st[1] and len(st[1]) > 4 and (st[1][4] or {}).get("fw"):
+                                                extras["events"].append([tick, who, "fwx", st[1][4]["fw"]])
+                                        if mk in ("guardian", "elder_guardian"):   # whom its beam is on (17: entity id, 0 none)
+                                            gt = md.get(17)
+                                            if gt and gt[0] == SER_VARINT:
+                                                tid = gt[1]
+                                                extras["events"].append([tick, who, "gt", None if tid == me and tid
+                                                                         else (others.get(tid) or "") if tid else ""])
+                                        if mk == "bee":            # bees' flags (0x08 carrying nectar; 0x04 has stung)
+                                            bf = md.get(18 if new_ids else 17)
+                                            if bf and bf[0] == SER_BYTE:
+                                                extras["events"].append([tick, who, "bnf", bf[1]])
+                                        if mk in ANGER_INDEX:      # angry: the game time it ends (-1 none) or ticks left
+                                            an = md.get(ANGER_INDEX[mk] + (1 if new_ids else 0))
+                                            left = None
+                                            if an and an[0] == SER_VARLONG and isinstance(an[1], int):
+                                                left = 0 if an[1] < 0 or game_now is None else max(0, an[1] - (game_now[0] + tick - game_now[1]))
+                                            elif an and an[0] == SER_VARINT:
+                                                left = max(0, an[1])
+                                            if left is not None:
+                                                extras["events"].append([tick, who, "ang", min(left, 1_000_000)])
+                                    da = entity_data_all(b, k, i + size, parts=tbl.get("particles"))
+                                    if da.get(10, (None,))[0] == SER_PARTICLES:   # potion swirls: which, and faint (beacon)?
+                                        amb = da.get(11, (None, None))
+                                        extras["events"].append([tick, who, "ef", [da[10][1], amb[1] if amb[0] == SER_BOOL else None]])
+                                    if da.get(12, (None,))[0] == SER_VARINT and not (who and any(
+                                            x in who for x in ("boat", "raft", "minecart", "arrow", "trident"))):
+                                        extras["events"].append([tick, who, "ar", da[12][1]])   # arrows stuck in them
+                                    if not (who and who.startswith("#")):    # players: air (1, of 300) and frozen ticks (7)
+                                        if da.get(1, (None,))[0] == SER_VARINT:
+                                            extras["events"].append([tick, who, "air", da[1][1]])
+                                        if da.get(7, (None,))[0] == SER_VARINT:
+                                            extras["events"].append([tick, who, "fz", da[7][1]])
+                                        if da.get(17, (None,))[0] == SER_FLOAT:    # absorption (golden hearts)
+                                            extras["events"].append([tick, who, "abs", round(da[17][1], 1)])
+                                        for si, sk in ((19, "shl"), (20, "shr")):   # a parrot on a shoulder: its colour, -1 none
+                                            if da.get(si, (None,))[0] == SER_OPT_UINT:
+                                                extras["events"].append([tick, who, sk, da[si][1] - 1])
+                                    d = entity_data(b, k, i + size)
+                                    if 0 in d:
+                                        extras["events"].append([tick, who, "f", d[0]])    # sneak, sprint, swim, elytra, fire
+                                    if 6 in d:
+                                        extras["events"].append([tick, who, "p", d[6]])    # pose: sleeping, dying, ...
+                                    if isinstance(d.get(8), int):
+                                        extras["events"].append([tick, who, "h", d[8]])    # using an item (eat, bow, shield)
+                                    if isinstance(d.get(9), float) and d[9] <= 0:
+                                        extras["events"].append([tick, who, "d", 1])       # health 0: dying
+                            elif pid in hurt_ids and size > 2:    # damage_event / hurt_animation: entity id first
+                                eid, k = _varint(b, k)
+                                if eid == me or eid in others:
+                                    how = 1                             # damage_event: then the damage type's id
+                                    if pid == pk.get("damage_event") and k < i + size:
+                                        try:
+                                            dmg_types = REGISTRIES.get("damage_type") or []
+                                            tid = _varint(b, k)[0]
+                                            how = dmg_types[tid].split(":", 1)[-1] if 0 <= tid < len(dmg_types) else 1
+                                        except IndexError:
+                                            pass
+                                    extras["events"].append([tick, None if eid == me else others[eid], "hurt", how])
+                            elif pid == event_id and size >= 6:   # entity_event: i32 entity id, status (3 = died)
+                                eid = struct.unpack_from(">i", b, k)[0]
+                                # (status 3 is also an egg or snowball breaking: only players and mobs die)
+                                if b[k + 4] == 3 and (eid == me or (eid in others and not (others[eid].startswith("#")
+                                                      and others[eid].split("#")[1] in PROJECTILES))):
+                                    extras["events"].append([tick, None if eid == me else others[eid], "d", 1])
+                                elif b[k + 4] == 35 and (eid == me or eid in others):   # a totem of undying saved them
+                                    extras["events"].append([tick, None if eid == me else others[eid], "totem", 1])
+                                elif (b[k + 4] in ENTITY_FX or (b[k + 4] == 1 and others.get(eid, "").startswith("#rabbit#")))                                     and eid in others and others[eid].startswith("#"):   # (1: a rabbit hopping)
+                                    extras["events"].append([tick, others[eid], "ee", b[k + 4]])   # hearts, poofs...
+                                elif b[k + 4] == 17 and eid in others and others[eid].startswith("#firework_rocket#"):
+                                    c0 = cur.get(eid) or {}                 # a firework bursting: where (seen from afar too)
+                                    extras["events"].append([tick, others[eid], "fwb", [round(c0.get("x", 0), 2), round(c0.get("y", 0), 2),
+                                                                                         round(c0.get("z", 0), 2)]])
+                            elif pid == attr_id and size >= 4:   # attributes: the scale one (a bigger or smaller player or mob)
+                                got = attributes_of(bytes(b[k:i + size]), tbl["attributes"])   # and a mount's most health
+                                if got and (got[0] == me or got[0] in others):
+                                    who_a = None if got[0] == me else others[got[0]]
+                                    if "scale" in got[1]:
+                                        extras["events"].append([tick, who_a, "sc", round(max(0.0625, min(16.0, got[1]["scale"])), 4)])
+                                    if "max_health" in got[1] and who_a and who_a.split("#")[1:2] and who_a.split("#")[1] in MOUNTS:
+                                        extras["events"].append([tick, who_a, "mmh", round(got[1]["max_health"], 1)])
+                            elif pid == part_id and size >= 48:  # particles the server sent (hits, potions, commands...)
+                                if block_names is None:
+                                    from . import protocol as proto_mod4
+                                    block_names = proto_mod4.block_states(tbl) or []
+                                pt = particles_sent(bytes(b[k:i + size]), tbl["particles"], block_names)
+                                if pt and pt[8]:
+                                    extras["events"].append([tick, None, "pt", pt])
+                            elif pid in (ab_id, sys_id, ti_id, st_id) and size >= 2:   # text on their screen
+                                try:
+                                    comp, kk = component_at(b, k)
+                                    kind = {ab_id: "ab", ti_id: "ti", st_id: "st"}.get(pid)
+                                    if pid == sys_id:
+                                        kind = "ab" if kk < i + size and b[kk] else "sm"
+                                    if len(str(comp)) < 4000:
+                                        extras["events"].append([tick, None, kind, comp])
+                                except (IndexError, ValueError, struct.error):
+                                    pass
+                            elif pid == boss_id and size >= 17:   # boss bars: every change, all the bars shown
+                                try:
+                                    if boss_event(b, k, i + size, bars):
+                                        extras["events"].append([tick, None, "bo", [dict(v, id=key) for key, v in bars.items()]])
+                                except (IndexError, ValueError, struct.error):
+                                    pass
+                            elif pid == xp_id and size >= 6:      # their experience bar and level
+                                bar = struct.unpack_from(">f", b, k)[0]
+                                lvl, kk = _varint(b, k + 4)
+                                tot = _varint(b, kk)[0]
+                                extras["events"].append([tick, None, "xp", [round(bar, 4), lvl, tot]])
+                            elif pid in (eff_id, reff_id) and size >= 2:   # their effects: all of them after each change
+                                try:
+                                    eid, kk = _varint(b, k)
+                                    if eid == me:
+                                        effn, kk = _varint(b, kk)
+                                        name = tbl["mob_effects"][effn] if 0 <= effn < len(tbl["mob_effects"]) else str(effn)
+                                        if pid == eff_id:
+                                            amp, kk = _varint(b, kk)
+                                            dur, kk = _varint(b, kk)
+                                            my_effects[name] = [name, amp, dur if dur < 2 ** 31 else -1, b[kk] if kk < i + size else 0, tick]
+                                        else:
+                                            my_effects.pop(name, None)
+                                        extras["events"].append([tick, None, "eff", [list(v) for v in my_effects.values()]])
+                                except (IndexError, struct.error):
+                                    pass
+                            elif pid == ta_id and size >= 12:
+                                extras["events"].append([tick, None, "ta", list(struct.unpack_from(">iii", b, k))])
+                            elif pid == tc_id and size >= 1:
+                                extras["events"].append([tick, None, "tc", bool(b[k])])
+                            elif pid == info_id and size >= 3:   # the tab list: game modes (3 = spectator)
+                                for uid, nm, mode in game_modes(bytes(b[k:i + size])):
+                                    who = players.get(uid) or nm
+                                    if who:
+                                        extras["events"].append([tick, who, "gm", mode])
+                            elif pid == take_id and size >= 3:   # picked up: the item (or orb), who by
+                                got, kk = _varint(b, k)
+                                by, kk = _varint(b, kk)
+                                if got in others and others[got].startswith("#") and (by == me or by in others):
+                                    extras["events"].append([tick, others[got], "pk", None if by == me else others[by]])
+                            elif pid == stime_id and size >= 9:   # the time of day (two layouts, see _day_time)
+                                dt = _day_time(b, k, i + size)
+                                game_now = (struct.unpack_from(">q", b, k)[0], tick)    # the game time comes first
+                                if dt is not None:
+                                    extras["world"].append([tick, "time", dt[0], dt[1]])
+                            elif pid in sound_ids:                # sounds (sound_packet): at a place, or from an entity
+                                try:
+                                    sp = sound_packet(sound_ids[pid], b, k, tbl["sounds"])
+                                    if sp and sp[0] == "snd" and sp[1][0]:
+                                        extras["events"].append([tick, None, "snd", sp[1]])
+                                    elif sp and sp[2][0] and (sp[1] == me or sp[1] in others):
+                                        extras["events"].append([tick, None if sp[1] == me else others[sp[1]], "snde", sp[2]])
+                                except (struct.error, IndexError, ValueError):
+                                    pass
+                            elif pid in score_ids:                # the scoreboard and teams (scoreboard_packet)
+                                try:
+                                    sb = scoreboard_packet(score_ids[pid], b, k)
+                                    if sb:
+                                        extras["events"].append([tick, None, sb[0], sb[1]])
+                                except (struct.error, IndexError, ValueError):
+                                    pass
+                            elif pid in border_ids:               # the border: [x, z, from, to, ticks, dimension] from now
+                                nm = border_ids[pid]
+                                try:
+                                    if nm == "initialize_border":   # f64 x, z, old size, new size, VarLong ticks, ...
+                                        bx, bz, bo, bn = struct.unpack_from(">dddd", b, k)
+                                        ms = _varlong(b, k + 32)[0]
+                                        border = [bx, bz, bo, bn, ms]
+                                    elif nm == "set_border_center":
+                                        border = list(struct.unpack_from(">dd", b, k)) + [border[3], border[3], 0]
+                                    elif nm == "set_border_size":
+                                        sz = struct.unpack_from(">d", b, k)[0]
+                                        border = border[:2] + [sz, sz, 0]
+                                    else:                         # f64 old, f64 new, VarLong ticks (MovingBorderExtent)
+                                        bo, bn = struct.unpack_from(">dd", b, k)
+                                        border = border[:2] + [bo, bn, _varlong(b, k + 16)[0]]
+                                    extras["world"].append([tick, "border", [round(v, 3) for v in border[:4]] + [border[4], dim_now], 0])
+                                except (struct.error, IndexError):
+                                    pass
+                            elif pid == game_id and size >= 6:    # weather: 1 rain starts, 2 stops, 7 rain level, 8 thunder level
+                                ev, val = b[k], struct.unpack_from(">f", b, k + 1)[0]
+                                if ev in (1, 2):
+                                    extras["world"].append([tick, "rain", 1.0 if ev == 1 else 0.0, 0])
+                                elif ev in (7, 8):
+                                    extras["world"].append([tick, "rain" if ev == 7 else "thunder", round(val, 3), 0])
+                            elif pid == anim_id and size >= 3:    # entity id, action (0 main hand, 3 off hand swing)
+                                eid, k = _varint(b, k)
+                                if b[k] in (0, 3) and (eid == me or (eid in others and not others[eid].startswith("#"))):
+                                    extras["events"].append([tick, None if eid == me else others[eid], "s", b[k]])
+                                elif b[k] in (4, 5) and (eid == me or eid in others):   # a critical hit on it (5: magic)
+                                    extras["events"].append([tick, None if eid == me else others[eid], "cr", b[k]])
+                            elif pid == equip_id and size >= 3:   # held items and armour (players and mobs)
+                                eid, k = _varint(b, k)
+                                if eid == me or eid in others:
+                                    for slot in equipment(b, k, i + size, items_of, comps_of):
+                                        extras["events"].append([tick, None if eid == me else others[eid], "eq", slot])
+                            elif pid == pinv_id and size >= 2:    # the recorded player's inventory slot (hotbar 0-8)
+                                slot, k = _varint(b, k)
+                                if 0 <= slot < 9:
+                                    cnt = _varint(b, k)[0]
+                                    st, _ = item_stack(b, k, items_of, comps_of)
+                                    lk = st[4] or {}
+                                    dur = [lk.get("damage", 0), lk.get("max_damage")] if lk.get("damage") else None
+                                    extras["events"].append([tick, None, "hb", [slot, st[0], st[1], st[2], max(0, cnt), dur]])
+                            elif pid == bev_id and size >= 11:   # block pos, action, parameter, block: action 1 = viewers
+                                pos = struct.unpack_from(">q", b, k)[0]
+                                bid = _varint(b, k + 10)[0] if k + 10 < i + size else -1
+                                blocks_tbl = (tbl or {}).get("blocks") or []
+                                bname = blocks_tbl[bid][0] if 0 <= bid < len(blocks_tbl) else ""
+                                from .moment import block_pos
+                                if bname in ("piston", "sticky_piston"):     # 0 pushed out, 1 pulled back; direction
+                                    if b[k + 8] in (0, 1, 2):
+                                        extras["events"].append([tick, None, "pi", list(block_pos(pos)) + [b[k + 8], b[k + 9] % 6,
+                                                                                                        bname == "sticky_piston"]])
+                                elif bname == "end_gateway":                 # something went through (action 1): its beam
+                                    if b[k + 8] == 1:
+                                        extras["events"].append([tick, None, "gw", list(block_pos(pos))])
+                                elif bname == "bell":                        # rung (action 1): the side it was hit from
+                                    if b[k + 8] == 1:
+                                        extras["events"].append([tick, None, "bl", list(block_pos(pos)) + [b[k + 9] % 6]])
+                                elif bname == "decorated_pot":               # hit or filled (action 1): its wobble, not a lid
+                                    if b[k + 8] == 1:
+                                        extras["events"].append([tick, None, "pw", list(block_pos(pos)) + [b[k + 9]]])
+                                elif b[k + 8] == 1:                          # (which: ender chests and shulker boxes sound their own)
+                                    extras["events"].append([tick, None, "ce", list(block_pos(pos)) + [b[k + 9]]
+                                                             + ([bname] if bname in ("ender_chest",) or bname.endswith("shulker_box") else [])])
+                            elif pid == link_id and size >= 9:    # a lead: the tied mob and who (or which knot) holds it
+                                tied, holder = struct.unpack_from(">ii", b, k)
+                                if tied in others and others[tied].startswith("#"):
+                                    if holder == me:
+                                        val = ["p", None]
+                                    elif holder in others and not others[holder].startswith("#"):
+                                        val = ["p", others[holder]]
+                                    elif holder in knots:
+                                        val = ["k"] + list(knots[holder])
+                                    elif holder in others:
+                                        val = ["m", others[holder]]
+                                    else:
+                                        val = []
+                                    extras["events"].append([tick, others[tied], "lead", val])
+                            elif pid == crack_id and size >= 11:  # a block being mined: its crack's stage
+                                _e, kk = _varint(b, k)
+                                from .moment import block_pos
+                                st = b[kk + 8]
+                                extras["events"].append([tick, None, "mc", list(block_pos(struct.unpack_from(">q", b, kk)[0]))
+                                                         + [st if st < 10 else -1]])
+                            elif pid == lev_id and size >= 17:    # 2001: a block broken (its particles), data: its state id
+                                ev = struct.unpack_from(">i", b, k)[0]
+                                if ev == 2001:
+                                    from .moment import block_pos
+                                    if block_names is None:
+                                        from . import protocol as proto_mod2
+                                        block_names = proto_mod2.block_states(tbl) or []
+                                    sid = struct.unpack_from(">i", b, k + 12)[0]
+                                    nm = block_names[sid] if 0 <= sid < len(block_names) else ""
+                                    if nm:
+                                        extras["events"].append([tick, None, "bb", list(block_pos(struct.unpack_from(">q", b, k + 4)[0]))
+                                                                 + [nm.split("[")[0].replace("minecraft:", "")]])
+                                elif ev in (1010, 1011):          # a jukebox starts (data: the song) or stops: "Now Playing"
+                                    from .moment import block_pos
+                                    songs = REGISTRIES.get("jukebox_song") or []
+                                    sid = struct.unpack_from(">i", b, k + 12)[0]
+                                    song = (songs[sid].split(":", 1)[-1] if 0 <= sid < len(songs) else None) if ev == 1010 else None
+                                    extras["events"].append([tick, None, "js", list(block_pos(struct.unpack_from(">q", b, k + 4)[0])) + [song]])
+                                elif ev in LEVEL_FX or ev in LEVEL_SOUNDS:   # other effects: particles and / or a sound
+                                    from .moment import block_pos
+                                    extras["events"].append([tick, None, "le", list(block_pos(struct.unpack_from(">q", b, k + 4)[0]))
+                                                             + [ev, struct.unpack_from(">i", b, k + 12)[0]]])
+                            elif pid == bed_id and size >= 12:    # a block entity's data: a sign's text written
+                                sg = sign_written(bytes(b[k:i + size]))
+                                if sg:
+                                    extras["events"].append([tick, None, "sg", sg])
+                            elif pid == swing_id and size >= 3:   # 26.3's arm swing: like animate 0 / 3
+                                eid, k = _varint(b, k)
+                                if eid == me or (eid in others and not others[eid].startswith("#")):
+                                    extras["events"].append([tick, None if eid == me else others[eid], "s", 3 if b[k] == 1 else 0])
+                            elif pid == hp_id and size >= 7:
+                                hp = struct.unpack_from(">f", b, k)[0]
+                                food = _varint(b, k + 4)[0]
+                                extras["events"].append([tick, None, "hp", [round(hp, 1), food]])
+                            elif pid == held_id:                  # which hotbar slot they hold (the smallest packet: 2 bytes)
+                                slot = _varint(b, k)[0]
+                                if 0 <= slot < 9:
+                                    extras["events"].append([tick, None, "hs", slot])
+                            elif pid == pass_id and size >= 3:    # set_passengers: vehicle, count, riders
+                                veh, k = _varint(b, k)
+                                n, k = _varint(b, k)
+                                now: set = set()
+                                for _ in range(min(n, 64)):
+                                    p_id, k = _varint(b, k)
+                                    if p_id == me or (p_id in others and not others[p_id].startswith("#")):
+                                        now.add(None if p_id == me else others[p_id])
+                                before_r = riders.get(veh, set())
+                                for who in now - before_r:            # sits down: in a boat, on a horse, on a seat
+                                    extras["events"].append([tick, who, "r", kinds_of.get(veh, "") or "seat"])
+                                    if veh in others and others[veh].startswith("#"):   # which mob (its health on the HUD)
+                                        extras["events"].append([tick, who, "rv", others[veh]])
+                                for who in before_r - now:            # gets off
+                                    extras["events"].append([tick, who, "r", ""])
+                                riders[veh] = now
+                            elif pid == remove_id and (others or riders or clouds):
+                                n, k = _varint(b, k)
+                                for _ in range(min(n, 10_000)):
+                                    eid, k = _varint(b, k)
+                                    if eid in hangs:              # out of sight or taken down
+                                        extras["events"].append([tick, hangs.pop(eid), "hgx", 1])
+                                    if eid in clouds:             # a cloud gone (run out, or out of sight)
+                                        extras["events"].append([tick, clouds.pop(eid), "aecx", 1])
+                                    for who in riders.pop(eid, ()) if extras is not None else ():
+                                        extras["events"].append([tick, who, "r", ""])   # the vehicle went away
+                                    if eid in others:
+                                        if extras is not None and others[eid].startswith("#"):
+                                            extras["events"].append([tick, others[eid], "gone", 1])   # picked up, killed...
+                                        del others[eid]
+                                        cur.pop(eid, None)
+                                        last_out.pop(eid, None)
+                        elif aid == cl and size >= 40 and me is None:
+                            local = _XYZ.unpack_from(b, i + 16)
+                            first_seen.clear()
+                        elif aid == mv:
+                            p = b[i:i + size]
+                            j = 0
+                            levels, j = _varint(p, j)
+                            for _ in range(levels):
+                                ln, j = _varint(p, j)
+                                dim = p[j:j + ln].decode("utf-8", "replace")
+                                j += ln
+                                n, j = _varint(p, j)
+                                for _ in range(n):
+                                    eid, j = _varint(p, j)
+                                    x, y, zz, yaw, pitch, hy = _POS.unpack_from(p, j)
+                                    gr = p[j + _POS.size] if full else 0
+                                    j += _POS.size + 1
+                                    if me is None and local is not None and eid not in first_seen:
+                                        first_seen[eid] = (x, y, zz)
+                                        if abs(x - local[0]) < 0.01 and abs(y - local[1]) < 0.01 and abs(zz - local[2]) < 0.01:
+                                            me = eid
+                                            others.pop(eid, None)
+                                            cur.pop(eid, None)
+                                    if eid == me:
+                                        cur[None] = {"dim": dim, "x": x, "y": y, "z": zz, "yaw": yaw, "pitch": pitch,
+                                                     "head": hy, "ground": gr}
+                                        dim_now = dim
+                                    elif eid in others:
+                                        cur[eid] = {"dim": dim, "x": x, "y": y, "z": zz, "yaw": yaw, "pitch": pitch,
+                                                    "head": hy, "ground": gr, "name": others[eid]}
+                                        last_move[eid] = tick
+                    except (IndexError, ValueError, struct.error, TypeError, KeyError, UnicodeDecodeError,
+                            OverflowError, RecursionError):
+                        pass
                     i += size
         if clock is not None:
             if time_pid is None:
@@ -1923,7 +1931,7 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
             progress(n, len(todo), r)
         try:
             t = replay_track(r, replay_file(r), cache_dir, players)
-        except (OSError, ValueError, zipfile.BadZipFile, struct.error, IndexError) as exc:
+        except Exception as exc:                     # (a damaged recording: noted, the rest still read)
             warns.append(f"{r.path}: positions not readable ({exc})")
             continue
         if t:
@@ -1987,7 +1995,9 @@ def tracks_from_replays(data: m.ServerData, replay_file: Callable[[m.Replay], st
 #   53: what hurt them ("hurt": the damage type's name from damage_event, 1 when not known)
 #   54: wolves', cats', cows', pigs' and chickens' voices ("sv": their sound variant, e.g. puglin, moody, big)
 #   55: 1.21 wolves' voices by slot; ender chests' and shulker boxes' lids named ("ce" [x, y, z, viewers, name])
-EXACT_SUFFIX = ".exact55.json.gz"
+#   56: mobs typed right after a hit (the damage types had overwritten the entity types since 53); packets that
+#       can't be read skipped, not the whole recording
+EXACT_SUFFIX = ".exact56.json.gz"
 
 
 def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] | None = None,

@@ -410,7 +410,7 @@ def _read_part(zip_path: str, meta: dict, part: str, start: int) -> dict | None:
     try:
         with zipfile.ZipFile(zip_path) as z:
             b = z.read(part)
-    except (OSError, KeyError, zipfile.BadZipFile):
+    except (OSError, KeyError, zipfile.BadZipFile, EOFError, NotImplementedError, __import__("zlib").error):
         return None
     i = 4
     count, i = _vi(b, i)
@@ -661,7 +661,13 @@ def edits_between(zip_path: str, tick0: int, tick1: int) -> list[list]:
         end = start + int(((meta.get("chunks") or {}).get(n) or {}).get("duration") or 6000)   # doesn't hide the ones
         if end > tick0 and start <= tick1:                                                       # before it)
             key = (zip_path, n)
-            data = _PARTS.get(key) or _remember(_PARTS, key, _read_part(zip_path, meta, n, start), 48)
+            data = _PARTS.get(key)
+            if data is None:
+                try:
+                    data = _read_part(zip_path, meta, n, start)
+                except (struct.error, IndexError, ValueError, KeyError):
+                    data = None
+                data = _remember(_PARTS, key, data or {"edits": [], "respawns": [], "bad": True}, 48)
             if data:
                 out += [e for e in data["edits"] if tick0 <= e[0] <= tick1 and e[1] is not None]
         start = end

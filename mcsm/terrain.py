@@ -171,11 +171,16 @@ def _skip(b: bytes, t: int, pos: int) -> int:
     if t in _FIXED:
         return pos + _FIXED[t]
     if t in _ARRAY_ITEM:
-        return pos + 4 + _I32.unpack_from(b, pos)[0] * _ARRAY_ITEM[t]
+        n = _I32.unpack_from(b, pos)[0]
+        if n < 0 or pos + 4 + n * _ARRAY_ITEM[t] > len(b):
+            raise ValueError("bad NBT array length")
+        return pos + 4 + n * _ARRAY_ITEM[t]
     if t == 8:
         return pos + 2 + _U16.unpack_from(b, pos)[0]
     if t == 9:
         et, n = b[pos], _I32.unpack_from(b, pos + 1)[0]
+        if n < 0 or n > len(b):
+            raise ValueError("bad NBT list length")
         pos += 5
         if n <= 0:
             return pos

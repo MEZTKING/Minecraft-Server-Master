@@ -257,6 +257,12 @@ class BuildWorld:
             with open(base + ".json", encoding="utf-8") as fh:
                 info = json.load(fh)
             if not info["faces"] or os.path.isfile(base + ".bin"):
+                try:                                   # (used now: the newest, not the first trimmed)
+                    os.utime(base + ".json")
+                    if info["faces"]:
+                        os.utime(base + ".bin")
+                except OSError:
+                    pass
                 return {**info, "url": url_prefix + key + ".bin"}
         except (OSError, ValueError, KeyError):
             pass

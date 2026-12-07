@@ -15,6 +15,27 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07 (2):** (keep auditing) Fable's fourth audit (062c6f0, the local server's security, decoder
+robustness); fixed:
+1. Regression from 2026-12-06 (ebcfba7): the damage_event branch assigned the damage-type registry to `types`, the
+   decoder's entity-type table, so every entity added after the first hit was typed from damage types (dropped or
+   mis-typed). Renamed `dmg_types`; `EXACT_SUFFIX` `.exact56`. Checked on the 2026-11-20 recording: 7 mobs had been
+   "minecraft:fall", "stalagmite", "falling_anvil"...; now 10 pigs (was 4) and 6 cows (was 4).
+2. The local server answered any Host (DNS rebinding) and blind cross-site GETs: only 127.0.0.1 / localhost / [::1] on
+   its own port, not `Sec-Fetch-Site: cross-site` (`live._local_ok`, GET and POST); POST lengths below 0 or over the
+   limit refused (413) and the connection closed.
+3. A damaged recording (zlib.error, EOFError...) killed the background reading thread: any error is that
+   recording's warning; parts and caches with those errors read as nothing.
+4. Each game packet in `decode_entities` parsed in its own try: one unreadable packet is skipped, not the recording.
+5. Negative NBT array or list lengths looped forever (`terrain._skip`): ValueError; text components bounded.
+6. Carried rows (round 3) brought back mobs gone (died, despawned, picked up) just before the window: not carried.
+7. `/api/momentchanges` answers whatever fails; a damaged part is remembered as empty.
+8. A recording that failed to read is retried after 10 minutes (not only when its file changes) and noted in the
+   warnings.
+9. Moment pieces used again are touched, so the cache trim keeps them.
+Not changed: a door placed where the recording saw no earlier edit (the common case) still sounds used (the
+backup's block there isn't looked up yet).
+
 **Owner, 2026-12-07:** "retry" (audit round 3 fixes). Fable's third audit (8cbe195 correct; Relive and exact
 playback, terrain building, live chunks); fixed:
 1. Still players and mobs write a row only every 15 s but the window starts 10 s back: `exact()` carries each one's

@@ -572,7 +572,18 @@ def _make_handler(live: LiveMap):
         def _json(self, obj):
             self._send(200, json.dumps(obj).encode(), "application/json")
 
+        def _local_ok(self) -> bool:
+            """Only this PC's own pages: the Host must be this server by a local name (a website whose name was
+            pointed at 127.0.0.1 is refused), and the browser mustn't mark the request as from another site."""
+            port = self.server.server_address[1]
+            host = (self.headers.get("Host") or "").lower()
+            if host and host not in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
+                return False
+            return self.headers.get("Sec-Fetch-Site", "") != "cross-site"
+
         def do_GET(self):  # noqa: N802
+            if not self._local_ok():
+                return self._send(403, b"forbidden", "text/plain")
             path = unquote(urlparse(self.path).path)
             try:
                 if path in ("/", "/index.html"):
@@ -612,13 +623,16 @@ def _make_handler(live: LiveMap):
             handler = getattr(live, "api_post", None)
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
-            if (handler is None or self.headers.get("X-MCSM") != "1"
+            if (handler is None or self.headers.get("X-MCSM") != "1" or not self._local_ok()
                     or (origin and urlparse(origin).netloc != host)):
                 return self._send(403, b"forbidden", "text/plain")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 limit = 120_000_000 if path in ("/api/image", "/api/music") else 1_000_000   # files come as base64
-                body = json.loads(self.rfile.read(min(n, limit)) or b"{}") if n else {}
+                if n < 0 or n > limit:                 # (not read at all: the connection closed after the answer)
+                    self.close_connection = True
+                    return self._send(413, b"too large", "text/plain")
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
             except ValueError:
                 return self._send(400, b"bad json", "text/plain")
             try:
