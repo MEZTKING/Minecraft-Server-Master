@@ -44,9 +44,17 @@ select, button { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1p
 input[type=text] { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); flex: 1; min-width: 0; }
 button:disabled { opacity: .5; cursor: default; }
 #hl li, #moments li { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); margin-top: 6px; }
+#moments li.active { border-color: var(--accent); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#moments li.viewed:not(.active) { border-left: 3px solid color-mix(in srgb, var(--text-2) 55%, transparent); }
 #moments li.norec { opacity: .55; }
 #moments .mood { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 6px; margin-right: 5px;
   vertical-align: 1px; text-transform: uppercase; letter-spacing: .03em; }
+#moments .mood.now { background: var(--accent); color: #fff; }
+#moments .mood.seen { background: var(--chip); color: var(--text-2); }
+#mActiveBar { position: sticky; top: 0; z-index: 3; margin-top: 8px; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 20%, #1b1e24); font-size: 12px; }
+#mActiveBar .t { font-weight: 600; color: var(--text); }
+#mActiveBar .sub { font-size: 11px; color: var(--text-2); margin-top: 2px; }
 #moments .mood.celebration { background: color-mix(in srgb, #eda100 25%, transparent); color: var(--text); }
 #moments .mood.sad { background: color-mix(in srgb, #2a78d6 25%, transparent); color: var(--text); }
 #moments .mood.approx { background: var(--chip); color: var(--text-2); }
@@ -539,6 +547,14 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
   <div class="row">
     <label title="Hide moments no recording shows (they can't be made into a video)"><input type="checkbox" id="mRec" checked> with a recording</label>
     <select id="mOrder" title="How the list is sorted"><option value="score">best first</option><option value="time">oldest first (by date)</option><option value="time_desc">newest first</option></select>
+  </div>
+  <div id="mActiveBar" hidden>
+    <div id="mActiveTitle" class="t"></div>
+    <div id="mActiveMeta" class="sub"></div>
+    <div class="row" style="margin-top:4px">
+      <button id="mActiveScroll" type="button" title="Scroll back to the active moment card">Show card</button>
+      <button id="mActiveNext" type="button" title="Play the next moment in this filtered list">Next moment ▶</button>
+    </div>
   </div>
   <ul id="moments"></ul>
   <div class="row"><button id="mMore" type="button" title="Show 20 more">Show more</button><span class="meta" id="mCount"></span></div>
@@ -4978,6 +4994,34 @@ async function loadMoments() {
   for (const n of names) { const o = document.createElement("option"); o.value = o.textContent = n; sel.appendChild(o); }
   renderMoments();
 }
+let activeMomentId = null, activeMomentMode = "", viewedMoments = new Set(), lastMomentList = [];
+function playMomentItem(m) {
+  setActiveMoment(m, "Playing");
+  showArea(m); seek(m.start); playUntil = m.end; setPlaying(true);
+  const who = momentPlayer(m); if (who && markers[who]) setSpec(who);
+}
+function setActiveMoment(m, mode) {
+  if (!m) return;
+  activeMomentId = m.id;
+  activeMomentMode = mode || "Playing";
+  viewedMoments.add(m.id);
+  updateActiveMomentBar();
+  renderMoments();
+}
+function updateActiveMomentBar() {
+  const bar = $("#mActiveBar");
+  if (!bar) return;
+  if (!activeMomentId) { bar.hidden = true; return; }
+  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
+  const m = idx >= 0 ? lastMomentList[idx] : MOM.find(x => x.id === activeMomentId);
+  if (!m) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const posTag = idx >= 0 ? `#${idx + 1} of ${lastMomentList.length}` : "outside filter";
+  $("#mActiveTitle").textContent = `${activeMomentMode}: ${m.title}`;
+  $("#mActiveMeta").textContent = `${posTag} · ${fmtShort(m.start)} · ${hms(m.end - m.start)}` + (m.mc ? ` · MC ${m.mc}` : "");
+  const nxt = $("#mActiveNext");
+  if (nxt) nxt.disabled = !(idx >= 0 && idx + 1 < lastMomentList.length);
+}
 function renderMoments() {
   const kind = $("#mKind").value, who = $("#mPlayer").value, rec = $("#mRec").checked, ord = $("#mOrder").value;
   const byTime = ord === "time" || ord === "time_desc";
@@ -4997,17 +5041,28 @@ function renderMoments() {
                              && (!rec || m.recordings.length));
   if (ord === "time") list = [...list].sort((a, b) => a.start - b.start);
   else if (ord === "time_desc") list = [...list].sort((a, b) => b.start - a.start);
+  lastMomentList = list;
+  updateActiveMomentBar();
   const ul = $("#moments"); ul.replaceChildren();
   let day = "";
-  for (const m of list.slice(0, momShown)) {
+  const shownSlice = list.slice(0, momShown);
+  for (let i = 0; i < shownSlice.length; i++) {
+    const m = shownSlice[i];
     const d = new Date(m.start).toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
     if (byTime && d !== day) { day = d; const h = document.createElement("li"); h.className = "day"; h.textContent = d; ul.appendChild(h); }
-    const li = document.createElement("li"); if (!m.recordings.length) li.className = "norec";
+    const li = document.createElement("li");
+    li.dataset.mid = m.id;
+    if (!m.recordings.length) li.classList.add("norec");
+    const isAct = m.id === activeMomentId;
+    if (isAct) li.classList.add("active");
+    else if (viewedMoments.has(m.id)) li.classList.add("viewed");
     li.title = m.why.join("\n") + "\n\n" + m.events.slice(0, 12).map(e => `${new Date(e.t).toLocaleTimeString()}  ${e.text}`).join("\n")
       + (m.events.length > 12 ? `\n… ${m.events.length - 12} more` : "");
     const t = document.createElement("div"); t.className = "t";
-    const sc = document.createElement("span"); sc.className = "score"; sc.textContent = m.score;
+    const sc = document.createElement("span"); sc.className = "score"; sc.textContent = `#${i + 1} · ${m.score}`;
     t.append(sc);
+    if (isAct) { const b = document.createElement("span"); b.className = "mood now"; b.textContent = activeMomentMode === "Reliving" ? "● reliving" : "▶ playing"; t.append(b); }
+    else if (viewedMoments.has(m.id)) { const b = document.createElement("span"); b.className = "mood seen"; b.textContent = "seen"; t.append(b); }
     if (m.mood) { const b = document.createElement("span"); b.className = "mood " + m.mood;
       b.textContent = m.mood === "celebration" ? "celebration" : "sad"; b.title = (m.tags || []).join(", "); t.append(b); }
     if (m.approx) { const b = document.createElement("span"); b.className = "mood approx"; b.textContent = "between backups";
@@ -5019,19 +5074,18 @@ function renderMoments() {
       + (m.recordings.length ? `${m.recordings.length} recording${m.recordings.length > 1 ? "s" : ""} (${pov.join(", ")})` : "no recording")
       + (m.mc ? ` · Minecraft ${m.mc}` : "");
     const acts = document.createElement("div"); acts.className = "acts";
-    const btn = (label, title, fn, off) => { const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.title = title; b.onclick = fn; b.disabled = !!off; acts.appendChild(b); return b; };
+    const btn = (label, title, fn, off) => { const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.title = title; b.onclick = ev => { ev.stopPropagation(); fn(); }; b.disabled = !!off; acts.appendChild(b); return b; };
     btn("▶ Play", m.mode ? "Watch this stretch on the map (its area is outlined), following who it's about" : "Watch this moment, following who it's about",
-        () => { showArea(m); seek(m.start); playUntil = m.end; setPlaying(true);
-          const who = momentPlayer(m); if (who && markers[who]) setSpec(who); });
+        () => playMomentItem(m));
     if (m.recordings.length) {
       const who = momentPlayer(m);
       const key = (m.events.find(e => /death|died|killed|advancement|first/i.test(e.kind || e.text || "")) || m.events[0] || {}).t ?? m.start;
       btn("Relive", `Relive this moment through ${who}'s eyes, like a memory (Esc leaves)`,
-          () => relive(who, Math.max(m.start - 8000, key - 12000), Math.min(Math.max(key + 20000, Math.min(m.end, key + 45000)), key + 60000), key));
+          () => { setActiveMoment(m, "Reliving"); relive(who, Math.max(m.start - 8000, key - 12000), Math.min(Math.max(key + 20000, Math.min(m.end, key + 45000)), key + 60000), key); });
     }
     if (m.mode === "building" || m.mode === "map_art") {
       btn("Timelapse", "A timelapse of this build for Flashback: look around the build in 3D, preview it and choose the camera",
-          () => openTimelapse(m));
+          () => { setActiveMoment(m, "Timelapse"); openTimelapse(m); });
     }
     const span0 = m.clip || [m.start, m.end];
     const kept = (HL.highlights || []).some(h => h.moment === m.id || (h.start === span0[0] && h.end === span0[1]));
@@ -5051,6 +5105,24 @@ function renderMoments() {
   $("#mCount").textContent = `${Math.min(momShown, list.length)} of ${list.length}`;
   $("#mMore").hidden = list.length <= momShown;
 }
+if ($("#mActiveScroll")) $("#mActiveScroll").onclick = () => {
+  if (!activeMomentId) return;
+  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
+  if (idx >= momShown) { momShown = idx + 10; renderMoments(); }
+  const el = document.querySelector(`#moments li[data-mid="${CSS.escape(activeMomentId)}"]`);
+  if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+};
+if ($("#mActiveNext")) $("#mActiveNext").onclick = () => {
+  if (!activeMomentId) return;
+  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
+  if (idx >= 0 && idx + 1 < lastMomentList.length) {
+    if (idx + 1 >= momShown) momShown = idx + 15;
+    const nxt = lastMomentList[idx + 1];
+    playMomentItem(nxt);
+    const el = document.querySelector(`#moments li[data-mid="${CSS.escape(nxt.id)}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+};
 for (const id of ["#mKind", "#mTriage", "#mPlayer", "#mYear", "#mVersion", "#mRec", "#mOrder"]) if ($(id)) $(id).onchange = () => { momShown = 20; renderMoments(); };
 $("#mMore").onclick = () => { momShown += 20; renderMoments(); };
 
