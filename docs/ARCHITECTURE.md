@@ -165,8 +165,8 @@ Add `write_xxx(markers, path)` to `exporters/markers.py`, register it in `ALL_FO
 
 See `PROJECT_STATUS.md` → Backlog for the maintained list with designs. Older notes:
 
-- Reading chat/positions directly from the replay packet stream (`recording.tmcpr`) – would
-  give sub-second timing but depends on the protocol version of each Minecraft release.
-- Parsing chunk NBT in region files (block counts, builds, explored-area map image).
 - Premiere Pro / Final Cut XML marker export.
-- Per-player movement heatmaps from login positions and playerdata history.
+
+(Done since: positions, chat and events read from recordings' packet stream (`mcsm/paths.py`, per protocol
+version); region chunk NBT (the 3D viewer's real blocks, `mcsm/world3d.py`); movement heatmaps (the viewer's
+heat layer).)

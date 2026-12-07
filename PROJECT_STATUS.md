@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-06 (viewer audit round 2 fixed; documents audited and shortened: built backlog
-items moved to `docs/BACKLOG_DONE.md`; Fable's first audit fixed). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (viewer audit round 3 fixed: no blinking still players and mobs, live blocks kept
+and let go correctly, doors placed or used told apart; round 2 fixed; documents audited and shortened). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
@@ -461,6 +461,11 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **After the third audit:** players and mobs standing still no longer blink out (and first person no longer
+  snaps) every ~40 s; another dimension's freshly changed blocks no longer stay on screen; blocks placed just before
+  a window reload don't vanish; block changes before a death or a portal trip are shown; a 2 x 2 piston door's four
+  pistons all heard; a door placed sounds placed, a door used sounds opened or shut (villagers' doors too);
+  Relive gives back Spectate or the free camera when it ends.
 - **After the second audit:** a jukebox's song plays to its end (it stopped after ~40 s) and is heard when you
   arrive mid-song; mobs keep their own voice the whole time; no white cubes over fresh blocks after each 2-minute
   rebuild; a door shut sounds shut (not "placed"); rain heard again after rewinding; ender chests and shulker boxes
@@ -774,7 +779,7 @@ Confirmed by the owner:
 - **Real blocks: what's still approximate:**
   - Block entities are drawn from the game's own models (chests, beds, signs with their text, banners with their
     patterns, heads in their owner's skin, dragon heads, copper golem statues, shulker boxes); still approximate:
-    shulker boxes always shut, decorated pots never wobbling.
+    shulker boxes in the terrain always drawn shut (their lid sounds play), decorated pots never wobbling.
   - Caves are followed only to 40 blocks below the surface.
   - Players' real skins come from Mojang (`mcsm/skins.py`; only UUIDs are sent). Without one, the game's default
     skin for their UUID.

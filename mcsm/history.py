@@ -285,6 +285,8 @@ def read_advancements(jar) -> dict:
 
 
 _TOGGLES = ("_door", "_trapdoor", "_fence_gate")
+# events at a place (or of the world) that can come several in one game tick: each kept, 1 ms apart
+SPREAD_KINDS = {"pi", "le", "ce", "bb", "bl", "js", "lb", "fwb", "gw", "pw", "fang", "snd", "it"}
 
 
 def change_row(t: int, x: int, y: int, z: int, state: str) -> list:
@@ -974,9 +976,13 @@ class HistoryMap(TerrainServer):
                 track = os.path.join(self.cache_dir or paths_mod.default_cache_dir(), paths_mod._cache_key(zp, players) + ".jsonl")
                 data = self._exact_mem.get(zp) or paths_mod.exact_rows(zp, self.cache_dir, players, build=False)
                 if data is not None:                   # keep the last dozen in memory (a slider moves a lot)
-                    self._exact_mem[zp] = self._exact_mem.pop(zp, data)
-                    while len(self._exact_mem) > 12:
-                        self._exact_mem.pop(next(iter(self._exact_mem)))
+                    with self._exact_lock:
+                        self._exact_mem[zp] = self._exact_mem.pop(zp, data)
+                        while len(self._exact_mem) > 12:
+                            self._exact_mem.pop(next(iter(self._exact_mem)), None)
+                failed = self.__dict__.get("_exact_failed", {}).get(zp)
+                if data is None and failed is not None and failed == (os.path.getmtime(zp) if os.path.exists(zp) else 0):
+                    continue                           # (couldn't be read: skipped, not retried every poll)
                 if data is None:                       # not read in full yet: in the background, a few at a time
                     pending += 1
                     self._exact_build(zp, players)
@@ -1015,8 +1021,8 @@ class HistoryMap(TerrainServer):
                         state_after[(name, kind)] = (t, value)
                 elif t0 <= t <= t1:
                     dk = events.setdefault(name, {}).setdefault(kind, {})
-                    if kind == "sm":                    # several messages in one tick: each its own (1 ms apart)
-                        while t in dk and dk[t] != value:
+                    if kind == "sm" or (kind in SPREAD_KINDS and isinstance(value, list)):   # several in one tick:
+                        while t in dk and dk[t] != value:                                  # each its own, 1 ms apart
                             t += 1
                     if kind == "hurt" and isinstance(dk.get(t), str) and not isinstance(value, str):
                         continue                        # (the damage type kept over hurt_animation's plain 1)
@@ -1028,10 +1034,15 @@ class HistoryMap(TerrainServer):
                         before[kind] = (t, value, rate)
                 elif t <= t1:
                     world.setdefault(kind, {})[t] = [value, rate]
+            carry = {}                                 # the last row before t0 (up to 16 s), for each player and mob
             for row in data["rows"]:
+                t = when(row[0])
+                if t0 - 16_000 <= t < t0 and (row[1] not in carry or carry[row[1]][0] < t):
+                    carry[row[1]] = (t, row)
+            for row in data["rows"]:                   # (the carried ones pass below; the rest before t0 don't)
                 tick = row[0]
                 t = when(tick)
-                if t < t0 or t > t1:
+                if (t < t0 and row is not carry.get(row[1], (0, None))[1]) or t > t1:
                     continue
                 w = data["who"][row[1]]
                 if w and w.startswith("#"):              # a mob or pet: by its entity id (shared by all recordings)
@@ -1196,22 +1207,32 @@ class HistoryMap(TerrainServer):
                 continue
             seen.add(rec["zip"])
             names = moment.state_names(rec["zip"])
-            for tick, d, x, y, z, sid in moment.edits_between(rec["zip"], rec["tick_of"](t0), rec["tick_of"](t1)):
+            k0, k1 = rec["tick_of"](t0), rec["tick_of"](t1)
+            had: dict = {}                             # each place's block before (from 20 minutes back)
+            for tick, d, x, y, z, sid in moment.edits_between(rec["zip"], max(0, k0 - 24_000), k1):
+                nm = names[sid] if 0 <= sid < len(names) else ""
                 t = rec["when"](tick)
                 if d == dim and t0 <= t <= t1:
-                    nm = names[sid] if 0 <= sid < len(names) else ""
-                    out.append(change_row(int(t), x, y, z, nm))
+                    row = change_row(int(t), x, y, z, nm)
+                    if len(row) > 5 and (x, y, z) in had:
+                        row.append(1 if had[(x, y, z)] == row[4] else 0)
+                    out.append(row)
+                if d == dim:
+                    had[(x, y, z)] = nm.split("[")[0].replace("minecraft:", "")
         lg = self.ledger()                             # and every change the Ledger log has (anyone, anywhere)
         if lg:
             far = 30_000_000
-            out += [change_row(ms, x, y, z, str(new or ""))
-                    for ms, x, y, z, new, _old in lg.changes(dim, -far, -far, far, far, t0, t1)]
+            for ms, x, y, z, new, old in lg.changes(dim, -far, -far, far, far, t0, t1):
+                row = change_row(ms, x, y, z, str(new or ""))
+                if len(row) > 5 and old is not None:
+                    row.append(1 if str(old).split("[")[0].replace("minecraft:", "") == row[4] else 0)
+                out.append(row)
         out.sort()
         last, kept = {}, []                            # the same change seen twice (two recordings, the Ledger): once
         for row in out:
             k = (row[1], row[2], row[3])
             prev = last.get(k)
-            if prev is not None and prev[4:] == row[4:] and row[0] - prev[0] < 2000:
+            if prev is not None and prev[4:6] == row[4:6] and row[0] - prev[0] < 2000:
                 continue
             last[k] = row
             kept.append(row)
@@ -1421,13 +1442,14 @@ class HistoryMap(TerrainServer):
                             info = {**bw.block_tile(tx, tz, dim, url), **as_at}
                         else:
                             info = {**bw.moment_tile(tx, tz, dim, url, over, sig, patches), **as_at}
-                except (OSError, ValueError, zipfile.BadZipFile, struct.error, IndexError, KeyError) as exc:
+                except Exception as exc:                 # (any failure: answered, never left pending)
                     info = {"faces": 0, "message": f"blocks at that moment: {exc}"}
-            with lock:
-                done[key] = info
-                while len(done) > 200:
-                    done.pop(next(iter(done)))
-                jobs.discard(key)
+                finally:
+                    with lock:
+                        done[key] = info if "info" in locals() else {"faces": 0, "message": "blocks at that moment: failed"}
+                        while len(done) > 200:
+                            done.pop(next(iter(done)), None)
+                        jobs.discard(key)
         threading.Thread(target=work, daemon=True).start()
         return {"pending": True}
 
@@ -1551,13 +1573,15 @@ class HistoryMap(TerrainServer):
             self._exact_jobs.add(zp)
 
         def work():
-            with self._exact_slots:
-                try:
-                    paths_mod.exact_rows(zp, self.cache_dir, players)
-                except (OSError, ValueError, zipfile.BadZipFile, struct.error, IndexError):
-                    pass
-            with self._exact_lock:
-                self._exact_jobs.discard(zp)
+            try:
+                with self._exact_slots:
+                    try:
+                        paths_mod.exact_rows(zp, self.cache_dir, players)
+                    except Exception:                  # (a recording that can't be read: not tried again and again)
+                        self.__dict__.setdefault("_exact_failed", {})[zp] = os.path.getmtime(zp) if os.path.exists(zp) else 0
+            finally:
+                with self._exact_lock:
+                    self._exact_jobs.discard(zp)
         threading.Thread(target=work, daemon=True).start()
 
     # ---- preparing ahead (owner: "give a warning or make it adjustable") ----

@@ -90,6 +90,10 @@ def stair_boxes(state: str) -> list | None:
     return [slab] + steps
 
 
+
+_TILE_LOCKS: dict = {}
+_TILE_LOCKS_LOCK = threading.Lock()
+
 class BuildWorld:
     """*area* ``[x0, z0, x1, z1]`` (a build) is where tiles and blocks are taken by default; the editor gives
     points along its camera path instead (:meth:`tiles`/:meth:`blocks` with *points*)."""
@@ -238,6 +242,14 @@ class BuildWorld:
 
     def _tile(self, tx: int, tz: int, dim: str, url_prefix: str, key: str, folder: str, overrides,
               only: set | None = None, patches: dict | None = None, slab: tuple | None = None) -> dict:
+        """(One build of a piece at a time: two at once could leave its blocks and its looks from different builds.)"""
+        with _TILE_LOCKS_LOCK:
+            lk = _TILE_LOCKS.setdefault((folder, key), threading.Lock())
+        with lk:
+            return self._tile_built(tx, tz, dim, url_prefix, key, folder, overrides, only, patches, slab)
+
+    def _tile_built(self, tx: int, tz: int, dim: str, url_prefix: str, key: str, folder: str, overrides,
+                    only: set | None = None, patches: dict | None = None, slab: tuple | None = None) -> dict:
         import json
         n = self.TILE // 16
         base = os.path.join(self.cache, folder, key)
@@ -285,8 +297,9 @@ class BuildWorld:
         cache = self.__dict__.setdefault("_light_chunks", {})
         key = (dim, cx, cz)
         if key in cache:
-            cache[key] = cache.pop(key)                 # (most recent last)
-            return cache[key]
+            c = cache.pop(key, None)                    # (most recent last)
+            cache[key] = c
+            return c
         regions = self.__dict__.setdefault("_light_regions", {})
         if dim not in regions:
             regions[dim] = {os.path.basename(p): p for p in terrain.region_files(self.root, self.world, dim)}
@@ -310,7 +323,10 @@ class BuildWorld:
                 c = None
         cache[key] = c
         while len(cache) > 96:
-            cache.pop(next(iter(cache)))
+            try:
+                cache.pop(next(iter(cache)), None)
+            except (StopIteration, RuntimeError):
+                break
         return c
 
     def block_box(self, x: int, y: int, z: int, dim: str = "minecraft:overworld") -> list | None:

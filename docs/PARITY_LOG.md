@@ -15,6 +15,27 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07:** "retry" (audit round 3 fixes). Fable's third audit (8cbe195 correct; Relive and exact
+playback, terrain building, live chunks); fixed:
+1. Still players and mobs write a row only every 15 s but the window starts 10 s back: `exact()` carries each one's
+   last row from up to 16 s before (checked on the 2026-10-24 recording: both players and 92 of 225 mobs carried).
+2. Live chunks no longer in the change list (another dimension, a seek, aged out) were never let go: dropped.
+3. Changes fetched from the pieces' own moment (the 2-minute mark), not only 10 s back, so fresh blocks don't vanish
+   on a window reload.
+4. `moment.edits_between` read through `recording_state`, which forgets edits before a respawn: each part's own
+   edits now.
+5. Events at different places in one tick (a 2 x 2 piston door, dispensers, chests) overwrote each other: kept 1 ms
+   apart (`SPREAD_KINDS`).
+6. A moment job or a recording read failing on an unexpected error stayed pending forever: any error answered,
+   `finally` frees the job; an unreadable recording is remembered (by its modification time), not retried every poll.
+7. One build of a piece at a time (a lock per piece) so its blocks and looks can't come from two builds; the LRU
+   caches locked.
+8. Doors, trapdoors, gates, levers and buttons: the server says whether the change was a placing (something else
+   there before, from the recording's edits up to 20 minutes back or the Ledger's old state) or a use (7th field);
+   checked on the owner's recordings: hundreds of door uses an hour (villagers), all marked used.
+9. Placed blocks' sounds scanned the whole change list each frame: this frame's span only.
+10. Relive's wait timer afresh each Relive; Spectate or the free camera given back after Relive; a material freed.
+
 **Owner, 2026-12-06 (11):** "repeat this process until we have everything working covered and bug free". Fable's
 second audit (47fc834, the whole sound system, live block changes, the decoder's mob and event branches): no
 crashes or decode failures; its findings, fixed (8cbe195):

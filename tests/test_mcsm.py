@@ -1329,6 +1329,19 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round3_fixes(self):
+        """Round 3: rows carried from before the window, same-tick events spread, jobs freed, door placed or used."""
+        from mcsm import history, moment
+        self.assertIn("pi", history.SPREAD_KINDS)
+        src = open(history.__file__, encoding="utf-8").read()
+        for bit in ("carry = {}", "t0 - 16_000 <= t < t0", "except Exception as exc:", "row.append(1 if had[(x, y, z)] == row[4] else 0)"):
+            self.assertIn(bit, src)
+        msrc = open(moment.__file__, encoding="utf-8").read()
+        self.assertIn('out += [e for e in data["edits"] if tick0 <= e[0] <= tick1 and e[1] is not None]', msrc)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("if (!LIVE.byChunk.has(key)) liveDrop(key)", "c.length > 6 && c[6] === 0", "waitAt: null"):
+            self.assertIn(bit, page)
+
     def test_audit_round2_fixes(self):
         """Round 2: registries per thread, voices and jukebox songs carried, changes seen twice once, cache version."""
         import threading
@@ -1339,7 +1352,7 @@ class TestPosesAndMobs(unittest.TestCase):
         self.assertEqual(seen, [None])
         self.assertTrue(paths.EXACT_SUFFIX.startswith(".exact55"))
         src = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "history.py"), encoding="utf-8").read()
-        for bit in ('"abs", "sv")', 'kind = ("js",) + tuple(value[:3])', "prev[4:] == row[4:] and row[0] - prev[0] < 2000"):
+        for bit in ('"abs", "sv")', 'kind = ("js",) + tuple(value[:3])', "prev[4:6] == row[4:6] and row[0] - prev[0] < 2000"):
             self.assertIn(bit, src)
         page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
         for bit in ("pc.mt >= c[0]) continue", "SND.rainAt = -Infinity", 'v[4] === "ender_chest"', "LIVE.failAt"):

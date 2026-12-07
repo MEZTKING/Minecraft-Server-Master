@@ -495,10 +495,14 @@ _PACKETS: dict = {}                                   # (zip, entry) -> chunk pa
 _INDEXES: dict = {}
 
 
+_LRU_LOCK = __import__("threading").Lock()          # (the server reads recordings on several threads at once)
+
+
 def _remember(d: dict, key, value, keep: int):
-    d[key] = d.pop(key, value)
-    while len(d) > keep:
-        d.pop(next(iter(d)))
+    with _LRU_LOCK:
+        d[key] = d.pop(key, value)
+        while len(d) > keep:
+            d.pop(next(iter(d)), None)
     return value
 
 
@@ -653,12 +657,12 @@ def edits_between(zip_path: str, tick0: int, tick1: int) -> list[list]:
     except (OSError, KeyError, ValueError, zipfile.BadZipFile):
         return []
     out, start = [], 0
-    for n in names:
-        end = start + int(((meta.get("chunks") or {}).get(n) or {}).get("duration") or 6000)
-        if end > tick0 and start <= tick1:
-            key = (zip_path, min(end - 1, tick1))
-            st = _STATES.get(key) or _remember(_STATES, key, recording_state(*key), 12)
-            if st:
-                out += [e for e in st["edits"] if tick0 <= e[0] <= tick1]
+    for n in names:                                    # (each part's own edits: a death or a portal inside the span
+        end = start + int(((meta.get("chunks") or {}).get(n) or {}).get("duration") or 6000)   # doesn't hide the ones
+        if end > tick0 and start <= tick1:                                                       # before it)
+            key = (zip_path, n)
+            data = _PARTS.get(key) or _remember(_PARTS, key, _read_part(zip_path, meta, n, start), 48)
+            if data:
+                out += [e for e in data["edits"] if tick0 <= e[0] <= tick1 and e[1] is not None]
         start = end
     return out

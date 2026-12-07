@@ -1346,7 +1346,7 @@ async function realStep(now) {
       const [buf, atlas] = await Promise.all([fetch(info.url).then(r => r.arrayBuffer()), pieceAtlas(layer, info, akey)]);
       if (REAL.key !== key) return;
       T.meshes = await blockMeshes(info, buf, atlas);          // in the current graphics mode
-      if (REAL.key !== key) { for (const m of T.meshes) m.geometry.dispose(); return; }
+      if (REAL.key !== key) { for (const m of T.meshes) { m.geometry.dispose(); m.material.dispose(); } return; }
       for (const m of T.meshes) { if (!m.isPoints) m.material.map = atlas.tex; scene.add(m); }
       if (!old && !RELIVE.on && $("#buildIn").checked) revealIn(T.meshes);   // new here: it builds in (not a moment update)
     } else if (info.message) { if (mtx === null) REAL.failed.add(`${key}|${id}`); else REAL.mfail.set(`${id}|${mtx}`, now + 20_000); }
@@ -1456,7 +1456,8 @@ async function liveStep(now) {
     LIVE.loading = true;
     if (LIVE.key && LIVE.key.split("|")[0] !== dim) { LIVE.list = []; LIVE.byChunk = new Map(); }   // (another dimension's: gone)
     try {
-      const r = await (await fetch(`api/momentchanges/${dim.replace("minecraft:", "")}/${EXACT.lo}/${EXACT.hi}`)).json();
+      const lo = Math.min(EXACT.lo, Math.floor(EXACT.lo / MOMENT_STEP) * MOMENT_STEP);   // (from the pieces' moment)
+      const r = await (await fetch(`api/momentchanges/${dim.replace("minecraft:", "")}/${lo}/${EXACT.hi}`)).json();
       LIVE.byChunk = new Map(); LIVE.list = r.changes || [];
       for (const [t, x, , z] of r.changes || []) {
         const k = `${x >> 4},${z >> 4}`;
@@ -1509,6 +1510,8 @@ async function liveStep(now) {
       finally { LIVE.inflight--; }
     })();
   }
+  for (const key of [...LIVE.chunks.keys()]) if (!LIVE.byChunk.has(key)) liveDrop(key);   // (no longer wanted here)
+  if (LIVE.wait.size > 2000) for (const [k, t] of LIVE.wait) if (t < now) LIVE.wait.delete(k);
 }
 // ---------- caves: underground, the cave faces around (the normal pieces stop ~40 below ground). Underground is the
 // free camera below the ground, or the player being relived or followed below it with little sky light at their eyes
@@ -5685,7 +5688,7 @@ function relive(name, start, end, key = null) {
   RELIVE.prev = { speed: $("#speed").value, spec: SPEC.name, free: FREE.on, dev: DEV.on,
     cam: camera.position.clone(), target: controls.target.clone(), near: camera.near };
   if (SPEC.name) setSpec(""); if (FREE.on) setFree(false); if (DEV.on) setDev(false);
-  Object.assign(RELIVE, { on: true, name, start, end, key, phase: "load", since: performance.now(), e: 0,
+  Object.assign(RELIVE, { on: true, name, start, end, key, phase: "load", since: performance.now(), e: 0, waitAt: null,
     paused: false, rate: 1, touched: false, ctlAt: performance.now(), uiAt: 0,
     eye: null, fogObj: null, fog0: null, wall: Infinity, wallS: undefined, rayT: 0, maxPending: 0 });
   $("#rlLoad").hidden = false; $("#rlLoadFill").style.width = "0%";
@@ -5765,6 +5768,7 @@ function reliveExit() {
   controls.enabled = true;
   if (p.cam) { camera.position.copy(p.cam); controls.target.copy(p.target); controls.update(); }
   if (p.dev) setDev(true);
+  if (p.spec && markers[p.spec]) setSpec(p.spec); else if (p.free) setFree(true);   // (as before reliving)
   pinGroup.visible = chgGroup.visible = true; HEAT.group.visible = true;
   for (const o of allPathObjs) o.visible = true;
   applySky(); applyShow();
@@ -8590,6 +8594,7 @@ function sndInit() {                                       // (a click first: br
 // BlockSetType / WoodType (iron, copper, bamboo, cherry, nether woods, others wood; stone and polished
 // blackstone buttons stone); a door's two halves heard once
 function toggleSound(c) {
+  if (c.length > 6 && c[6] === 0) return false;           // (placed: the server saw something else there before)
   const L = LIVE.list, i0 = lower(L, c[0] - 1, x => x[0]) - 1;
   let before = null;
   for (let i = Math.min(i0 + 64, L.length - 1); i >= Math.max(0, i0 - 4000); i--)
@@ -8919,8 +8924,9 @@ function soundStep(now) {
   }
   for (const e of EXPL.list) if (e.t > t0 && e.t <= T && sndOnce(`x|${e.t}`))   // Explosion: 4, pitch (1 + (r - r) x 0.2) x 0.7
     sndPlay("entity.generic.explode", e.x, e.y, e.z, 4, (1 + (sndR() - sndR()) * 0.2) * 0.7);
-  for (const c of LIVE.list || []) {                       // blocks placed by someone close by (not crops growing, leaves falling)
-    if (!(c[0] > t0 && c[0] <= T) || !c[4] || /^(air|cave_air|water|lava|fire)$/.test(c[4])) continue;
+  const LL = LIVE.list || [];
+  for (let li = lower(LL, t0, r => r[0]); li < LL.length && LL[li][0] <= T; li++) { const c = LL[li];   // blocks placed by
+    if (!c[4] || /^(air|cave_air|water|lava|fire)$/.test(c[4])) continue;                 // someone close by
     const k = `${c[1]},${c[2]},${c[3]}|${c[0]}`; if (SND.placed.has(k)) continue; SND.placed.add(k);
     if (c.length > 5 && toggleSound(c)) continue;          // a door opened, a lever pulled: not a block placed
     let close = false;
