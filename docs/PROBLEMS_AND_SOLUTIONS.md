@@ -1,0 +1,104 @@
+# Problems Encountered & How We Solved Them
+
+A complete log of the real-world issues hit while building and using **Minecraft Server Master (MCSM)** and the **`mcsm-link`** Flashback companion mod for multi-version year-in-review montages (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`, `26.3`), along with root causes and exact fixes so they never come back.
+
+---
+
+## 1. Flashback Add-on (`mcsm-link`) & Multi-Version Minecraft
+
+### 1.1 Only Minecraft `26.1+` worked — older `1.21.5` / `1.21.10` / `1.21.11` recordings couldn't use `mcsm-link`
+- **Problem:** The server spanned `1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`, and `26.3`. `mcsm-link` only targeted unobfuscated `26.1+` (Java 25), so older Flashback instances couldn't load the mod.
+- **Root cause:** Minecraft `1.21.5`–`1.21.11` require Intermediary-remapped Fabric jars (`net.fabricmc.fabric-loom-remap`, Java 21 bytecode), while `26.1+` uses unobfuscated jars (`net.fabricmc.fabric-loom`, Java 25). In addition, `DisplayAccessor` had a `Vector3f` vs `Vector3fc` type mismatch, `1.21.5` used `WorldVersion.getName()` (vs `name()`), and `Screenshot.takeScreenshot` took 2 args on `1.21.5` vs 3 args on `1.21.10+`.
+- **Solution (`0.7.0`, commit `e644e4d`):**
+  - Parameterized `companion/build.gradle` with `-Pmc_target=1.21.5|1.21.10|1.21.11|26.1.2` to build all 4 targets from one codebase.
+  - Used raw `EntityDataAccessor` in `DisplayAccessor`, `FabricLoader` for MC version lookup, and parameter-type reflection for `Screenshot.takeScreenshot`.
+  - Updated `mcsm/flashlink.py`, the desktop multi-select installer (`Install add-on…`), and `.github/workflows/build-installer.yml` to build, bundle, and auto-match all 4 jars.
+
+### 1.2 "Move with Mouse" teleported 3D captions when the cursor entered the viewport
+- **Problem:** Clicking `Move with Mouse` immediately jumped the 3D text to wherever the mouse cursor happened to sit on the edge of the panel.
+- **Root cause:** Hover raycasting overwrote the caption's world coordinates on the very first frame before any click/drag occurred.
+- **Solution (`0.6.3`):** Made `Move with Mouse` completely non-teleporting: the text stays put until you **Left-Click & Drag** (relative `dragOffset` sliding), **Shift + Click** snaps onto a block face/top, **Scroll** moves closer/further in place, **Ctrl+Scroll** resizes, **Alt+Scroll** rotates yaw, **Right-Click** finishes, and **Revert** cancels.
+
+### 1.3 Chained follow-up 3D captions took too many clicks to time
+- **Problem:** Timing sequential captions (e.g., dialogue lines or title sequences) required manually typing start/end ticks for every line.
+- **Solution (`0.6.2`–`0.6.3`):** Added `+ Cut here & next`, `Appear Here (Now)`, `End Here (Now)`, `Until End`, quick `Gap:` (`-0.3s`..`+1s`) and `Lasts:` (`2s`..`6s`) pills, `Go Start` / `Go End`, and collapsible **Caption Groups** (`Intro`, `Meeting`, `Fighting`, `Outro`, plus custom groups and `Lyrics`).
+
+### 1.4 Audio inside Flashback was way too loud and the slider didn't seem to adjust volume until "Apply"
+- **Problem:** Songs added inside Flashback blasted at full volume; dragging the volume slider barely changed loudness near the bottom and did nothing until manually clicking `Apply all audio edits to timeline track`.
+- **Root cause:**
+  1. The volume slider was linear `0–250%`, so the entire comfortable background music range (`-24 dB` to `-10 dB`, linear `0.06`–`0.30`) was squished into the leftmost ~3 pixels of the bar.
+  2. Default volume on song import was `100%` (`1.0` linear gain).
+  3. Changing the slider only updated sidecar state and did not re-render/refresh Flashback's timeline `AudioKeyframe` or invalidate Flashback's cached audio buffers until clicking Apply.
+- **Solution (`0.7.1`, commit `5aa06fd`):**
+  - Replaced the linear `0–250%` slider with a **perceptual logarithmic `0–100%` bar** (`gain = (pct / 100)^2.5`) showing both `%` and `dB`, so the entire bar feels smooth and usable.
+  - Set default volume on import to a comfortable **`55%`** (`~0.22` gain / `-13 dB`) and rendered it immediately on import.
+  - Added automatic live apply (~450ms debounce after slider release, instant on `Mute`/`20%`/`35%`/`50%`/`75%`/`100%` and presets) plus `FlashbackBridge.invalidateFlashbackAudioBuffers()` so Flashback's waveform & playback update immediately.
+
+### 1.5 Desktop "Remove song" button didn't clear songs from Flashback Studio
+- **Problem:** Clicking `Remove song` in MCSM's Flashback Studio left the song listed in the table and on Flashback's timeline.
+- **Root cause:** `fbpanel.set_music(..., None)` only cleared legacy `doc["music"]` and left `doc["songs"]` intact, and only removed `"mcsm music"` from `editor_states` instead of all `"mcsm: ..."` tracks.
+- **Solution (`mcsm/fbpanel.py`, `mcsm/videomusic.py`):** Cleared both `doc["music"]` and `doc["songs"]`, and removed all `mcsm*` audio tracks from `editor_states`, verified with a regression test.
+
+### 1.6 No fast keyboard shortcut to add Camera Keyframes (especially on `1.21.5`–`1.21.11`)
+- **Problem:** Trying to bind `Add Camera Keyframe` under `Preferences` showed only Export Filename / Interpolation / Advanced settings; older Flashback `0.39.10` (`1.21.5`–`1.21.11`) didn't even have a `Keybinds` menu at all, and on `0.40+` (`26.1+`) `Keybinds` is its own top-bar menu item where `Add Camera Keyframe` is unbound by default.
+- **Solution (`0.7.4`, commit `e8d5a5c`):**
+  - Built a native **1-key `K` shortcut** (plus `+ Cam Key (K)` button in the MCSM panel header and top `MCSM` menu) directly into `mcsm-link` (`FlashbackBridge.addCameraKeyframeAtPlayhead()` + `ImGuiBridge.isKeyPressed` / `wantTextInput`).
+  - Works identically on **all** MC versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`), auto-creates a `Camera` track if needed, integrates with Flashback's native `Ctrl+Z`/`Ctrl+Y` Undo/Redo, and ignores keystrokes while typing in text fields.
+
+### 1.7 Missing custom item texture (`hsj:queens_eye`) in Flashback `26.1.2` and `26.2`
+- **Problem:** Custom Hero's Journey items showed missing pink/black textures when playing back server replays in Flashback.
+- **Root cause:** The server used the **Hero's Journey** datapack/resource pack (`hsj:*`), which was not installed or enabled in the local PrismLauncher Flashback instances.
+- **Solution:** Installed `HerosJourney-v2.0.2-Data-Resource-Pack.zip` (pack format `[84, 0]`) into `Flashback 26.1.2` and `HerosJourney-v2.0.3-Data-Resource-Pack.zip` (pack format `[88, 0]`) into `Flashback 26.2`, and enabled them in `options.txt` alongside `"vanilla"`.
+
+---
+
+## 2. History Viewer (`history.html`) Bugs & Performance
+
+### 2.1 Left sidebar overlapped the bottom timeline bar
+- **Problem:** Moment cards and controls in the left panel extended behind the bottom timeline bar, making lower items unreadable/unclickable.
+- **Solution (commit `accd04c`):** Added a `ResizeObserver` on `#timeline` in `mcsm/assets/web/history.html` to dynamically constrain the sidebar's `maxHeight` above the timeline.
+
+### 2.2 Couldn't tell which moment was currently playing or already reviewed
+- **Problem:** Clicking through dozens of moments made it hard to see which card was active or which moment the timeline playhead was passing through.
+- **Solution (commits `1ec4dd5`, `a8ee27c`):** Added active card highlighting (`▶ PLAYING` / `● RELIVING`), a sticky `Now on` banner (`Show card`, `Next moment ▶`), `SEEN` badges, Year (`2026`/`2025`) & sort filters, and live `syncPlayingMoment()` playhead tracking (`▶ PLAYING NOW` / `● HERE NOW`).
+
+### 2.3 Switching `First person <-> Behind` stopped Minecraft music
+- **Problem:** Toggling camera view while spectating/reliving cut off in-game music playback.
+- **Root cause:** Music only ticked while `SPECFP` was strictly true in first-person mode.
+- **Solution (commit `9afa765`):** Kept music active in both First-person and Behind spectate modes.
+
+### 2.4 First-time player join hung Relive on `"Finding them…"` (plus Nether/End & filter bugs)
+- **Problem:** Clicking **Relive** on a player's very first join stuck on `"Finding them…"` because the player hadn't emitted a movement packet before the moment's exact start timestamp; Nether/End moments also didn't switch dimensions automatically, and refreshing cleared the player filter.
+- **Root cause:** Relive looked up the player strictly at `moment.start` before their first spawn position existed in the recording track, and didn't fall back to the recorder's POV if out of range.
+- **Solution (commit `f549a5e`):** Added `firstPosTime` lookup to jump to the player's first real spawn position (with clean fallback to the recorder's POV if out of range), auto-switched `#dim` on Nether/End moments in Play & Relive, preserved `#mPlayer` across refreshes, refreshed `reliveCaption` on load, and cleared stale `playUntil`.
+
+### 2.5 Browser 3D History Viewer felt heavy for fast browsing & triaging
+- **Problem:** Running a full Three.js 3D browser viewer just to skim hundreds of moments, mark Keep/Skip, and open clips in Flashback used unnecessary CPU/RAM and felt slow compared to native Minecraft.
+- **Solution (commit `8f29afd`):** Built a **native zero-browser Find Moments Studio** directly in `mcsm/gui.py` (`tk.Canvas` timeline strip + instant filterable Moments table + live chat/event preview + `K`/`M`/`S`/`Enter` keyboard triage + 1-click **`▶ Watch in Flashback`** that cuts a fast trimmed safe copy, syncs events, and launches the matching Minecraft version). Kept the browser 3D map optional at the bottom.
+
+---
+
+## 3. Desktop App Workflow, Safety & Quality-of-Life
+
+### 3.1 Workflow confusion: Find Moments vs Flashback Studio vs Montage
+- **Problem:** It wasn't clear whether to edit clips inside Flashback first or add them to the Montage tab first, and the unused `Open a Flashback edit…` button added clutter.
+- **Solution (commits `f664477`, `b0d3881`, `e8d5a5c`):**
+  - Removed the unused `Open a Flashback edit…` button.
+  - Added a top-right **`Guide & Hotkeys`** scrollable cheat-sheet window in `mcsm/gui.py` AND an in-game **`Keys & Guide`** tab inside Flashback's `MCSM` panel explaining the exact 4-step workflow:
+    1. **Find Moments** → Keep (`K`) & `▶ Watch in Flashback`
+    2. **Inside Flashback** → Camera (`K`), 3D Texts/Lyrics, export `.mp4` clips
+    3. **Repeat** for each kept moment
+    4. **Montage tab (at the end)** → import `.mp4` folder, order clips, attach continuous multi-song chapters, render final `.mp4` (or DaVinci Resolve `.fcpxml`)
+
+### 3.2 Needed to delete old Safe Copies & open replay folders directly from Flashback Studio
+- **Problem:** Cleaning up test/watch safe copies or grabbing exported `.mp4` files meant manually hunting through PrismLauncher folders in File Explorer.
+- **Solution (commits `fa7446a`, `2b434b7`):**
+  - Added multi-select **`Delete copy`** (`fbpanel.delete_safe_copy`), which snapshots editor state before removing the copy/sidecar/registry entry and **strictly refuses to delete Originals**.
+  - Added a right-click context menu on Flashback Studio rows: **Open replay in folder**, **Open Flashback folder**, **Open exported videos folder**, plus quick copy/song/delete actions.
+
+### 3.3 Opening a replay still required manually launching the right Minecraft version & picking the replay
+- **Problem:** With 5 different Flashback Minecraft versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`), opening a replay from MCSM meant manually finding the right PrismLauncher instance, booting Minecraft, opening Flashback, and hunting for the right recording.
+- **Solution (`0.7.3`, commit `02a368f`):**
+  - Added **1-click `▶ Open in Flashback`** (toolbar, Double-Click, Enter, right-click menu on Flashback Studio, and wired into **Find Moments -> `▶ Watch in Flashback`**).
+  - If that exact Minecraft instance is **already running**, MCSM calls `POST /open-replay` on `mcsm-link` to switch straight into that replay immediately (refusing safely if connected to a multiplayer server).
+  - If **not running yet**, MCSM writes `<flashback>/mcsm/auto_open.json` and launches that exact PrismLauncher instance; as soon as Minecraft reaches the title screen, `mcsm-link` consumes the trigger and calls `Flashback.openReplayWorld(Path)` automatically.

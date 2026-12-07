@@ -2,11 +2,14 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.7.0` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
+`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.7.4` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
 with live 3D captions, Undo/Redo, rich styles/animations, follow-up linking & `+ Cut here & next`, caption groups,
-non-teleporting Mouse Move, multi-song Flashback timeline editing, and optional 3D in-world synced lyrics; new
-Montage Project tab & multi-song stitcher + DaVinci Resolve `.fcpxml` export; auto-synced sidecars; streamlined
-5-tab desktop UI). Everything earlier: `docs/CHANGELOG.md`.
+non-teleporting Mouse Move, multi-song Flashback timeline editing with perceptual 0–100% live-applied volume,
+optional 3D in-world synced lyrics, 1-click auto-open into Flashback via `POST /open-replay` & `auto_open.json`,
+1-key `K` Camera Keyframe shortcut across all MC versions, and in-game `Keys & Guide` tab; native zero-browser
+Find Moments Studio; Montage Project tab & multi-song stitcher + DaVinci Resolve `.fcpxml` export; Flashback Studio
+`▶ Open in Flashback`, multi-select `Delete copy`, right-click `Open in folder`, and `Guide & Hotkeys`). Everything
+earlier: `docs/CHANGELOG.md`; full troubleshooting & fix log: `docs/PROBLEMS_AND_SOLUTIONS.md`.
 
 ## What this project is
 
@@ -46,7 +49,7 @@ More features "like these" are planned, listed under **Backlog** below.
   builds are stamped `0.2.0 (build N, commit, date)` (see backlog #0l).
 - Windows installer: built by GitHub Actions on every push (`.github/workflows/build-installer.yml`,
   see `docs/INSTALLER.md`). Check the run after pushing.
-- Docs live in `README.md` and `docs/`. Code layout: `docs/ARCHITECTURE.md`.
+- Docs live in `README.md` and `docs/`. Code layout: `docs/ARCHITECTURE.md`. Problems & fixes log: `docs/PROBLEMS_AND_SOLUTIONS.md`.
 
 ## Feature status
 
@@ -85,7 +88,7 @@ More features "like these" are planned, listed under **Backlog** below.
 | Server story (0s): Library tab "Watch the server story" / `mcsm story` loads the whole world and opens the history viewer at the beginning in story mode (moments in order at 10×, title cards, jump between moments, Day N of M, story feed, Beginning / Moment buttons) | ✅ Done (Fable's design); on the owner's library: 16 Apr 2025, 256 days, 121 good moments, played through the first ones | `history.html`, `cli.py` (`cmd_story`), `gui.py` (`_lib_story`) | `docs/HISTORY.md` |
 | Important moments (0r): events of the whole history grouped into moments, scored (deaths, PvP, rare advancements, first joins, chat, markers; x players online; x recordings), ranked list in the history viewer with filters, ▶ Play, Keep → highlight → Flashback export | ✅ Done; on the owner's library 827 moments in 2.7 s, 272 with recordings; top: the PvP fight of 24 May with 5 recordings | `mcsm/moments.py`, `history.py` (`/api/moments`), `history.html` | `docs/HISTORY.md` |
 | Real blocks in the editor's map (textured from the installed client jar): visible faces within ~80 blocks of the camera path, block outline boxes from the game's models, crossed plants, tints; smooth terrain beyond | ✅ Done; on the owner's edit 178 chunks, 89k faces in 1.1 s; camera view at 30 s matches the real export (blocks, torch, spire, build, player) | `mcsm/blockmesh.py`, `videoeditor.py` (`/api/blocks`, `/blocktex`), `videotext.html` (`loadBlocks`, atlas) | `docs/VIDEO_TEXT.md` |
-| Flashback companion mod `mcsm-link` (Fabric, MC `1.21.5`, `1.21.10`, `1.21.11`, `26.1+`): native fail-safe MCSM ImGui panel inside Flashback (live world-anchored 3D `TextDisplay` captions with Undo/Redo, gradients/3D depth/outlines/animations, follow-up linking, caption groups, non-teleporting mouse drag/block snap, multi-song timeline audio DSP, optional 3D in-world synced lyrics, events/moments jumping, read-only guard on originals) | ✅ Done (`0.7.0`, built & remapped for all 4 MC versions; owner verified live in Flashback 26.1.2) | `companion/`, `mcsm/fbpanel.py`, `mcsm/flashlink.py`, `mcsm/cli.py`, `mcsm/gui.py` | `companion/README.md`, `docs/MONTAGE_ROADMAP.md` |
+| Flashback companion mod `mcsm-link` (Fabric, MC `1.21.5`, `1.21.10`, `1.21.11`, `26.1+`): native fail-safe MCSM ImGui panel inside Flashback (live world-anchored 3D `TextDisplay` captions with Undo/Redo, gradients/3D depth/outlines/animations, follow-up linking, caption groups, non-teleporting mouse drag/block snap, multi-song timeline audio DSP with perceptual 0–100% live volume, optional 3D in-world synced lyrics, 1-click auto-open replay, 1-key `K` Camera Keyframe shortcut across all MC versions, `Keys & Guide` tab, events/moments jumping, read-only guard on originals) | ✅ Done (`0.7.4`, built & remapped for all 4 MC versions; installed across all 5 Flashback instances) | `companion/`, `mcsm/fbpanel.py`, `mcsm/flashlink.py`, `mcsm/cli.py`, `mcsm/gui.py` | `companion/README.md`, `docs/MONTAGE_ROADMAP.md`, `docs/PROBLEMS_AND_SOLUTIONS.md` |
 | Montage Project manager & Multi-Song Stitcher + Native Find Moments Studio: named projects (`2026 Montage`, `2025 Montage`), clip pipeline (`Shortlisted` → `Safe Copy` → `Exported (.mp4)` → `Done`), continuous multi-song chapters, cross-version normalization & transitions, DaVinci Resolve `.fcpxml` timeline export, streamlined 5-tab desktop app with native zero-browser timeline & 1-click `Watch in Flashback` | ✅ Done (`mcsm montage` + Find Moments & Montage tabs; ffmpeg render, Resolve XML & GUI tested) | `mcsm/montage.py`, `mcsm/moments.py`, `mcsm/videojoin.py`, `mcsm/cli.py`, `mcsm/gui.py` | `docs/MONTAGE_ROADMAP.md` |
 | Camera keyframes in the editor (0p phase 2): Flashback's interpolation (centripetal Catmull-Rom SMOOTH, eases, HOLD), keyframe row on the timeline, fly camera, add/move/delete/type keyframes, snap to beats, undo; written into the copy's edit only | ✅ Done; tried on the owner's edit (13 keyframes, added one by flying, undo/reset, original file untouched) | `worldtext.camera_at`/`apply_camera`/`set_camera_track`, `videotext.scene_for_match` (`camera_override`), `videoeditor.py` (`/api/camera` with keyframes), `videotext.html` | `docs/VIDEO_TEXT.md` |
 | Music in the editor: song plays along, tempo detected, beats on the timeline; song on Flashback's AUDIO track of the copy's edit + a marker per beat/bar; mixed into the made video | ✅ Done; checked in the page on the owner's clip (song in sync) and in tests; not yet opened in Flashback | `mcsm/videomusic.py`, `videotext.py` (`make_items_in_world`, `burn_in`), `videoeditor.py` (`/api/music`, `/api/beats`), `videotext.html` | `docs/VIDEO_TEXT.md` |
