@@ -149,6 +149,7 @@ BUTTON_TIPS = {
     "Export Kept to Flashback": "Batch-export all Kept highlights as version-matched Flashback safe copies with server events synced.",
     "Scan": "Refresh the native Moments & Timeline list from the loaded server.",
     "Delete copy": "Delete the selected Safe Copy (or multiple Shift/Ctrl-selected copies) from Flashback. Original recordings are never deleted.",
+    "Guide & Hotkeys": "Open the built-in 4-step Montage Workflow guide, Flashback camera setup steps, and all hotkeys.",
 }
 
 
@@ -428,9 +429,117 @@ class App(ttk.Frame):
         ttk.Button(self.upd_buttons, text="What's new", command=self._upd_notes).pack(side="left")
         ttk.Button(self.upd_buttons, text="Update", command=self._upd_install).pack(side="left", padx=4)
         ttk.Button(self.upd_buttons, text="Later", command=self._upd_later).pack(side="left")
+        ttk.Button(row, text="Guide & Hotkeys", command=self._show_guide).pack(side="right")
         self.upd_available = None
         if updater.current()["installed"] and updater.check_due(settings):
             self.after(3000, lambda: self._upd_check(manual=False))
+
+    def _show_guide(self) -> None:
+        """Open a clean, scrollable Workflow & Hotkeys cheat-sheet window."""
+        win = tk.Toplevel(self.root)
+        win.title("MCSM — Montage Workflow, Flashback Camera & Hotkeys Guide")
+        win.geometry("740x620")
+        win.transient(self.root)
+
+        wrap = ttk.Frame(win, padding=10)
+        wrap.pack(fill="both", expand=True)
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(0, weight=1)
+
+        txt = tk.Text(wrap, wrap="word", font=("Segoe UI", 10), padx=12, pady=10,
+                      background="#ffffff", foreground="#1f2328", relief="solid", borderwidth=1)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+
+        txt.tag_configure("h1", font=("Segoe UI", 13, "bold"), foreground="#0969da", spacing1=8, spacing3=4)
+        txt.tag_configure("h2", font=("Segoe UI", 11, "bold"), foreground="#1f2328", spacing1=10, spacing3=3)
+        txt.tag_configure("key", font=("Consolas", 10, "bold"), foreground="#9a6700")
+        txt.tag_configure("tip", font=("Segoe UI", 9, "italic"), foreground="#57606a", spacing1=2, spacing3=6)
+
+        sections = [
+            ("h1", "1. YOUR SIMPLE 4-STEP MONTAGE WORKFLOW\n"),
+            ("",   "Step 1 — Find Moments (MCSM -> Find Moments tab)\n"
+                   "  • Filter by Year (2026 or 2025), Kind, Player, or Search.\n"
+                   "  • Press K (Keep) on moments you want, M (Maybe) for later, S (Skip) to hide.\n"
+                   "  • Click '▶ Watch in Flashback' (or press Enter / Double-Click) — MCSM cuts a fast\n"
+                   "    trimmed Safe Copy, syncs events, and launches the right Minecraft version for you.\n\n"
+                   "Step 2 — Film & Edit That Clip (Inside Flashback in Minecraft)\n"
+                   "  • Edit directly inside Flashback on the Safe Copy (originals stay untouched).\n"
+                   "  • Set up your Camera keyframes, add 3D In-World Texts / Lyrics, and optional clip music.\n"
+                   "  • Export your finished clip from Flashback (File -> Export) into one folder\n"
+                   "    (e.g. Documents\\2026-clips\\) numbered in order: 01_Opening.mp4, 02_Fight.mp4, ...\n\n"
+                   "Step 3 — Repeat for each Kept moment.\n\n"
+                   "Step 4 — Glue Everything Together (MCSM -> Montage tab)\n"
+                   "  • Do this AT THE END once you have exported your .mp4 clips!\n"
+                   "  • Click 'Import folder…' (or '+ Add exported .mp4(s)…'), arrange with ▲ / ▼,\n"
+                   "    double-click any clip to set its cut transition & game audio volume.\n"
+                   "  • Click '+ Add chapter song…' to run continuous songs smoothly across clip ranges\n"
+                   "    (e.g. Song 1 across Clips 1–5, Song 2 across Clips 6–12).\n"
+                   "  • Click 'Render Final Montage (.mp4)…' (or export a DaVinci Resolve .fcpxml timeline).\n"),
+            ("tip", "Tip: You do NOT need to click '+ Send to Montage' before editing — only use it if you want a to-do checklist. Flashback Studio is just for installing/updating the add-on or deleting old safe copies.\n"),
+
+            ("h1", "2. HOW TO SET UP CAMERAS & EXPORT IN FLASHBACK\n"),
+            ("",   "Moving the camera in the Flashback viewport:\n"
+                   "  • Left-Click & Hold in the 3D view + move mouse  ->  Look around\n"
+                   "  • W / A / S / D                                  ->  Fly horizontally\n"
+                   "  • Space / Shift                                  ->  Fly up / down\n"
+                   "  • Mouse Wheel (while flying)                     ->  Faster / slower fly speed\n"
+                   "  • Right-Click a player                           ->  Spectate / follow them\n\n"
+                   "Animating a smooth Camera Path (4 quick steps):\n"
+                   "  1. Scrub the timeline to where your clip starts and press  I  (sets blue Export Start).\n"
+                   "  2. Fly to your starting camera angle, then click the  +  button on the 'Camera' track\n"
+                   "     (bottom-left of timeline) to drop Keyframe #1.\n"
+                   "  3. Scrub forward a few seconds, fly to your next angle, and click  +  on 'Camera' again.\n"
+                   "     Flashback automatically draws a smooth yellow flight path between keyframes!\n"
+                   "     (Right-click any keyframe dot to switch Smooth / Linear / Hold or delete it.)\n"
+                   "  4. Scrub to where your clip ends, press  O  (sets Export End), then File -> Export.\n"),
+            ("tip", "Tip: In Flashback's top bar -> Keybinds, you can assign a shortcut to 'Add Camera Keyframe' (unbound by default) to drop keyframes even faster!\n"),
+
+            ("h1", "3. FLASHBACK EDITOR HOTKEYS (DEFAULTS)\n"),
+            ("key", "  P"), ("", "                  Play / Pause replay\n"),
+            ("key", "  I  /  Ctrl + I"), ("", "     Mark Export Start (In)  /  Clear In\n"),
+            ("key", "  O  /  Ctrl + O"), ("", "     Mark Export End (Out)   /  Clear Out\n"),
+            ("key", "  =  /  -"), ("", "            Zoom timeline in / out (or Scroll on timeline)\n"),
+            ("key", "  Ctrl + Scroll"), ("", "      Scroll timeline left / right\n"),
+            ("key", "  Ctrl + C / Ctrl + V"), ("", " Copy / Paste selected keyframes\n"),
+            ("key", "  Ctrl + Z / Ctrl + Y"), ("", " Undo / Redo in Flashback\n"),
+            ("key", "  F1"), ("", "                 Hide / Show Flashback UI overlays\n\n"),
+
+            ("h1", "4. MCSM PANEL INSIDE FLASHBACK (Top Bar -> MCSM)\n"),
+            ("h2", "In-World 3D Captions & Mouse Move:\n"),
+            ("",   "  • '+ Place where I'm looking'  ->  Drops a world-anchored 3D text where you aim.\n"
+                   "  • '+ Group'                    ->  Organize texts into Intro, Meeting, Fighting, Outro...\n"
+                   "  • '+ Cut here & next'          ->  Ends current text at playhead & chains the next one.\n"
+                   "  • 'Appear Here (Now)' / 'End Here (Now)'  ->  1-click timing for linked follow-up texts.\n"
+                   "  • 'Move with Mouse' (zero teleport!):\n"
+                   "       Left-Click & Drag   = slide smoothly from its exact current spot\n"
+                   "       Shift + Left-Click  = snap straight onto a block top or wall face\n"
+                   "       Scroll              = pull closer / push further in place\n"
+                   "       Ctrl + Scroll       = resize  |  Alt + Scroll = rotate yaw\n"
+                   "       Right-Click         = finish & save  |  'Revert' = undo move\n"),
+            ("h2", "Music & 3D Synced Lyrics:\n"),
+            ("",   "  • '+ Add song…' adds multiple songs on separate Flashback timeline tracks.\n"
+                   "  • Volume slider (0–100%) auto-updates Flashback's timeline & waveform live.\n"
+                   "  • Tick 'In-World Lyrics (optional)' -> 'Auto-find synced' -> 'Put lyrics in 3D world'\n"
+                   "    (places synced lyrics along your Camera Path in their own 'Lyrics' group!).\n\n"),
+
+            ("h1", "5. MCSM DESKTOP APP HOTKEYS\n"),
+            ("key", "  Find Moments table:"), ("", "   K = Keep  |  M = Maybe  |  S = Skip  |  Enter / Double-Click = Watch in Flashback\n"),
+            ("key", "  Timeline bar:"), ("", "         Click anywhere on the dark timeline bar to jump to that date\n"),
+            ("key", "  Flashback Studio:"), ("", "     Shift/Ctrl+Click + Delete = delete selected Safe Copies (originals protected)\n"),
+        ]
+        for tag, content in sections:
+            if tag:
+                txt.insert("end", content, tag)
+            else:
+                txt.insert("end", content)
+        txt.configure(state="disabled")
+
+        bot = ttk.Frame(win, padding=(10, 0, 10, 10))
+        bot.pack(fill="x")
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
 
     def _upd_set_channel(self) -> None:
         from . import updater
@@ -1289,11 +1398,10 @@ class App(ttk.Frame):
 
         ttk.Separator(f, orient="horizontal").grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 6))
 
-        # Compact bottom tools: Join montage clips, Flashback edit browser, and Finished-video overlay editor
+        # Compact bottom tools: Join montage clips and Finished-video overlay/subtitle tools
         tools = ttk.Frame(f)
         tools.grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 6))
-        ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="Open a Flashback edit…", command=self._vid_edit).pack(side="left", padx=(0, 12))
+        ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
         ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
         self.vid_var = tk.StringVar()
         ttk.Entry(tools, textvariable=self.vid_var, width=28).pack(side="left", padx=(0, 4))
