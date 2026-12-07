@@ -26,9 +26,13 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
-  - **Safe-copy protection & sidecar fixes**: originals are locked read-only by default inside Flashback; desktop
-    `Remove song` clears both `music` and `songs[]` plus all `mcsm` timeline audio tracks; sidecars auto-sync when
-    exporting highlights or creating safe copies.
+  - **In-game `Keys & Guide` tab (`0.7.2`)**: compact cheat-sheet tab inside Flashback's `MCSM` panel covering all
+    Flashback playback/timeline/camera shortcuts, 4-step camera path setup, and MCSM 3D Text mouse-move controls.
+  - **Safe-copy protection & Flashback Studio QoL**: originals are locked read-only by default inside Flashback;
+    desktop `Remove song` clears both `music` and `songs[]` plus all `mcsm` timeline audio tracks; added multi-select
+    `Delete copy` (strictly refuses originals), right-click context menu (`Open replay in folder`, `Open Flashback
+    folder`, `Open exported videos folder`), built-in `Guide & Hotkeys` cheat-sheet dialog, and removed unused
+    `Open a Flashback edit…` button; sidecars auto-sync when exporting highlights or creating safe copies.
 - **Montage Project manager & Multi-Song Stitcher (`mcsm/montage.py`, `mcsm/videojoin.py`, `mcsm montage`)**:
   - Track multi-version year-in-review montages (`2026 Montage`, `2025 Montage`) with per-clip pipeline status
     (`Shortlisted` → `Safe Copy` → `Exported (.mp4)` → `Done`), highlight/folder/safe-copy import, reordering,

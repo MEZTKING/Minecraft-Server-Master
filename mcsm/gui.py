@@ -499,12 +499,17 @@ class App(ttk.Frame):
 
             ("h1", "3. FLASHBACK EDITOR HOTKEYS (DEFAULTS)\n"),
             ("key", "  P"), ("", "                  Play / Pause replay\n"),
+            ("key", "  Left / Right"), ("", "       Step 1 tick back / forward (hold Ctrl for 5 ticks)\n"),
+            ("key", "  Up / Down"), ("", "          Jump to next / previous keyframe or In/Out mark\n"),
             ("key", "  I  /  Ctrl + I"), ("", "     Mark Export Start (In)  /  Clear In\n"),
             ("key", "  O  /  Ctrl + O"), ("", "     Mark Export End (Out)   /  Clear Out\n"),
             ("key", "  =  /  -"), ("", "            Zoom timeline in / out (or Scroll on timeline)\n"),
             ("key", "  Ctrl + Scroll"), ("", "      Scroll timeline left / right\n"),
+            ("key", "  Ctrl + Scrub"), ("", "       Hold Ctrl while scrubbing to preview camera/keyframes live\n"),
+            ("key", "  Shift + Drag"), ("", "       Hold Shift while scrubbing/dragging to snap to keyframes\n"),
             ("key", "  Ctrl + C / Ctrl + V"), ("", " Copy / Paste selected keyframes\n"),
             ("key", "  Ctrl + Z / Ctrl + Y"), ("", " Undo / Redo in Flashback\n"),
+            ("key", "  Del / Backspace"), ("", "    Delete selected keyframe(s)\n"),
             ("key", "  F1"), ("", "                 Hide / Show Flashback UI overlays\n\n"),
 
             ("h1", "4. MCSM PANEL INSIDE FLASHBACK (Top Bar -> MCSM)\n"),
