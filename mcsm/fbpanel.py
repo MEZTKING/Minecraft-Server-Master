@@ -447,6 +447,70 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
             "path": dst_zip, "flashback": flashback_dir, "original": replay_uid}
 
 
+def delete_safe_copy(flashback_dir: str, replay_uid: str) -> dict:
+    """Delete an MCSM safe copy (its replay ``.zip``, ``editor_states/<uid>.json``, sidecar
+    ``mcsm/<uid>.json``, and registry entry). Always refuses to delete original recordings."""
+    from . import editbackup
+    fbm.register_existing(flashback_dir)
+    reg = fbm.registry(flashback_dir)
+    copies = reg.get("copies") or {}
+    doc = read_panel(flashback_dir, replay_uid)
+
+    rdir = os.path.join(flashback_dir, "replays")
+    target_zip = None
+    target_name = doc.get("name") or replay_uid
+    for fname in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
+        if not fname.lower().endswith(".zip"):
+            continue
+        zp = os.path.join(rdir, fname)
+        try:
+            with zipfile.ZipFile(zp) as z:
+                meta = json.loads(z.read("metadata.json"))
+            if meta.get("uuid") == replay_uid:
+                target_zip = zp
+                target_name = meta.get("name") or fname
+                break
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+
+    is_copy = (
+        replay_uid in copies
+        or bool(doc.get("copy"))
+        or (target_zip is not None and bool(fbm._COPY_FILE.search(os.path.basename(target_zip))))
+    )
+    if not is_copy:
+        raise ValueError(f"'{target_name}' is an ORIGINAL replay and cannot be deleted here (only Safe Copies can be deleted).")
+
+    removed_files: list[str] = []
+    if target_zip and os.path.isfile(target_zip):
+        os.remove(target_zip)
+        removed_files.append(target_zip)
+
+    edit_path = os.path.join(flashback_dir, "editor_states", f"{replay_uid}.json")
+    if os.path.isfile(edit_path):
+        try:
+            editbackup.snapshot(edit_path, "before deleting safe copy")
+        except Exception:
+            pass
+        os.remove(edit_path)
+        removed_files.append(edit_path)
+
+    sp = panel_path(flashback_dir, replay_uid)
+    if os.path.isfile(sp):
+        os.remove(sp)
+        removed_files.append(sp)
+
+    if replay_uid in copies:
+        copies.pop(replay_uid, None)
+        reg_path = os.path.join(fbm.mcsm_dir(flashback_dir), "registry.json")
+        if os.path.isfile(reg_path):
+            with open(reg_path + ".part", "w", encoding="utf-8") as fh:
+                json.dump(reg, fh, indent=1)
+            os.replace(reg_path + ".part", reg_path)
+
+    return {"uuid": replay_uid, "name": target_name, "removed": removed_files}
+
+
 def panel_data(data: m.ServerData, r: m.Replay, moments: list[dict] | None = None) -> dict:
     """Events and moments during recording *r*, in its ticks."""
     if r.start is None:

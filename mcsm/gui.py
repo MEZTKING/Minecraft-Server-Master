@@ -148,6 +148,7 @@ BUTTON_TIPS = {
     "+ Send to Montage": "Add this moment straight into your currently selected Montage project.",
     "Export Kept to Flashback": "Batch-export all Kept highlights as version-matched Flashback safe copies with server events synced.",
     "Scan": "Refresh the native Moments & Timeline list from the loaded server.",
+    "Delete copy": "Delete the selected Safe Copy (or multiple Shift/Ctrl-selected copies) from Flashback. Original recordings are never deleted.",
 }
 
 
@@ -1247,6 +1248,7 @@ class App(ttk.Frame):
         fb_btns = ttk.Frame(f)
         fb_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Sync events to Flashback", command=self._vid_sync_panel).pack(side="left", padx=(0, 6))
@@ -1258,7 +1260,7 @@ class App(ttk.Frame):
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
         cols = ("instance", "status", "replay", "song", "bpm", "timing", "added", "counts")
-        self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="browse")
+        self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
             ("instance", "Instance", 105, "w"),
             ("status", "Type", 68, "w"),
@@ -1276,6 +1278,7 @@ class App(ttk.Frame):
         self.fb_panel_tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_panel_music())
+        self.fb_panel_tree.bind("<Delete>", lambda _e: self._vid_delete_copy())
         self.fb_panel_rows: list[dict] = []
         f.rowconfigure(2, weight=1, minsize=145)
         self.after(300, self._vid_refresh_panels)
@@ -1715,6 +1718,41 @@ class App(ttk.Frame):
             self._vid_refresh_panels()
 
         self._run(f"Making safe copy of {pick['name']}…", job, done)
+
+    def _vid_delete_copy(self) -> None:
+        """Delete one or more selected Safe Copies from Flashback (refuses to delete Originals)."""
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is None or not tree.selection():
+            messagebox.showinfo(APP_NAME, "Select one or more Safe Copies in the table first.")
+            return
+        sel_keys = set(tree.selection())
+        picks = [r for r in self.fb_panel_rows if f"{r['flashback']}|{r['uuid']}" in sel_keys]
+        originals = [r for r in picks if not r.get("copy")]
+        copies = [r for r in picks if r.get("copy")]
+        if not copies:
+            messagebox.showinfo(APP_NAME, "Original recordings are protected and cannot be deleted here.\n\n"
+                                          "Select a 'Safe Copy' row to delete it.")
+            return
+        preview = "\n".join(f"  • {r['name']} ({r['instance']})" for r in copies[:10])
+        if len(copies) > 10:
+            preview += f"\n  … and {len(copies) - 10} more"
+        extra = f"\n\n({len(originals)} Original replay(s) in your selection will be left untouched.)" if originals else ""
+        if not messagebox.askyesno(APP_NAME, f"Delete {len(copies)} Safe Copy recording(s) from Flashback?\n\n"
+                                             f"{preview}{extra}\n\n"
+                                             "(Close Minecraft first if any of them is open. Your original recordings stay untouched.)"):
+            return
+        from . import fbpanel
+        deleted, errs = 0, []
+        for r in copies:
+            try:
+                fbpanel.delete_safe_copy(r["flashback"], r["uuid"])
+                deleted += 1
+            except (OSError, ValueError) as exc:
+                errs.append(f"{r['name']}: {exc}")
+        msg = f"Deleted {deleted} safe copy(s)." + (" Could not delete: " + "; ".join(errs) if errs else "")
+        self.vid_status_var.set(msg)
+        self.log(msg + "\n")
+        self._vid_refresh_panels()
 
     def _vid_panel_clear_music(self) -> None:
         """Remove the attached song from the selected Flashback replay in the overview table."""

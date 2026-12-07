@@ -7573,6 +7573,16 @@ class TestNativeFlashbackAndDiscovery(unittest.TestCase):
             self.assertTrue(copy_doc["copy"])
             self.assertEqual(len(copy_doc["captions"]), 1)
             self.assertEqual(copy_doc["captions"][0]["text"], "Spawn Castle")
+
+            # Deleting an Original is refused; deleting a Safe Copy removes zip, edit_state & sidecar cleanly
+            with self.assertRaises(ValueError):
+                fbpanel.delete_safe_copy(fb, uid)
+            self.assertTrue(os.path.isfile(zpath))
+            fbpanel.delete_safe_copy(fb, copied["uuid"])
+            self.assertFalse(os.path.isfile(copied["path"]))
+            self.assertFalse(os.path.isfile(os.path.join(fb, "editor_states", f"{copied['uuid']}.json")))
+            self.assertFalse(os.path.isfile(fbpanel.panel_path(fb, copied["uuid"])))
+            self.assertTrue(os.path.isfile(zpath))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
