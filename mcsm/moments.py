@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import os
 import re
 from datetime import datetime
 
@@ -472,3 +473,109 @@ def _title(g: list[dict]) -> str:
     if top["kind"] == "marker":
         return f"Marker: {text or top['player'] or ''}".strip()
     return text or top["kind"]
+
+
+def world_stores(data: m.ServerData):
+    """Return ``(highlights_store, triage_store)`` shared with the History viewer for *data*'s world."""
+    from . import highlights as hl
+    world_name = data.world.get("level_name") or os.path.basename(os.path.abspath(data.root)) or "world"
+    hl_path = hl.default_file(world_name)
+    tri_path = os.path.splitext(hl_path)[0] + ".triage.json"
+    return hl.Store(hl_path), TriageStore(tri_path)
+
+
+def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str = "",
+                              launch: bool = True, say=print) -> dict:
+    """Cut a fast trimmed safe copy around *moment* in the exact version-matched Flashback folder,
+    auto-sync its MCSM events sidecar, and optionally launch that PrismLauncher Minecraft instance."""
+    from datetime import datetime
+    from . import cli, fbpanel, flashback as fbm, highlights as hl
+
+    start_ms = int(moment["start"])
+    end_ms = int(moment.get("end") or start_ms)
+    reps = hl.covering(data, {"start": start_ms, "end": max(end_ms, start_ms)})
+    if not reps:
+        raise ValueError("No finished Flashback recording covers this moment.")
+
+    want = (player or "").lower()
+    r = next((x for x in reps if want and (x.recorded_player or "").lower() == want), None)
+    if r is None:
+        # Prefer a recording made by one of the moment's featured players
+        featured = {p.lower() for p in (moment.get("players") or [])}
+        r = next((x for x in reps if (x.recorded_player or "").lower() in featured), None) or reps[0]
+
+    hl_store, _tri = world_stores(data)
+    fb, installed = fbm.export_target(
+        r,
+        lambda rec: fbm.find_flashback_dir(None, rec.mc_version, exact=True),
+        None,
+        os.path.dirname(os.path.abspath(hl_store.path)),
+    )
+    r0 = hl._ms(r.start)
+    if r0 is None:
+        raise ValueError("The covering recording has no start timestamp.")
+    total = int(r.raw_meta.get("total_ticks") or 0) or int(r.duration_ms / 50)
+    t_start = max(0, min(total, round((start_ms - r0) / 50)))
+    t_end = max(t_start + 40, min(total, round((end_ms - r0) / 50)))
+    when = datetime.fromtimestamp(start_ms / 1000).strftime("%Y-%m-%d %H.%M")
+    title = str(moment.get("title") or "Moment").strip()[:56]
+    shown = f"{when} — {title}" + (f" ({r.recorded_player})" if r.recorded_player else "")
+
+    os.makedirs(os.path.join(fb, "replays"), exist_ok=True)
+    dst = os.path.join(fb, "replays", hl._safe(shown) + " (watch).zip")
+    n = 2
+    while os.path.exists(dst):
+        dst = os.path.join(fb, "replays", hl._safe(shown) + f" (watch {n}).zip")
+        n += 1
+
+    src = cli._replay_file(data, r)
+    # Trim to 30s before .. 45s after (capped at 6 min window) so copying is near-instant!
+    span_end = min(t_end, t_start + 20 * 240)
+    trim = (max(0, t_start - 600), min(total, span_end + 900))
+    say(f"Creating trimmed safe copy for '{title}' ({r.recorded_player or 'recording'}, MC {r.mc_version or '?'})…")
+    marks = [
+        fbm.FlashbackMarker(t_start, f"▶ {title}", hl.START_COLOUR),
+        fbm.FlashbackMarker(min(span_end, trim[1]), f"■ End: {title}", hl.END_COLOUR),
+    ]
+    meta = fbm.write_replay_copy(src, dst, marks, " (watch)", trim=trim, display_name=shown)
+    off = meta.get("_trim_offset") or 0
+    a = max(0, t_start - off)
+    b = max(a + 60, min(meta.get("total_ticks") or (a + 1200), span_end - off))
+    fbm.install_editor_state(fb, meta["uuid"], {
+        "scenes": [{
+            "name": title[:40] or "Moment",
+            "keyframeTracks": [],
+            "exportStartTicks": a,
+            "exportEndTicks": b,
+            "history": {"entries": [], "position": 0},
+        }],
+        "sceneIndex": 0,
+    })
+    try:
+        fbpanel.write_all(data, [fb], say=lambda _m: None)
+    except Exception:
+        pass
+
+    inst_name = ""
+    started = None
+    if installed:
+        pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == os.path.abspath(fb)), None)
+        if pick:
+            inst_name = pick.get("name") or ""
+            if launch and pick.get("launcher") == "PrismLauncher":
+                try:
+                    started = fbm.launch_instance(pick["name"])
+                except (OSError, ValueError) as exc:
+                    started = f"couldn't start it ({exc})"
+
+    return {
+        "uuid": meta["uuid"],
+        "name": shown,
+        "file": dst,
+        "flashback": fb,
+        "instance": inst_name,
+        "installed": installed,
+        "started": started,
+        "minecraft": r.mc_version or "",
+        "recorded_by": r.recorded_player or "",
+    }

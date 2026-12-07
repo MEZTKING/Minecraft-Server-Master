@@ -33,6 +33,11 @@ at the top.
     (`Shortlisted` → `Safe Copy` → `Exported (.mp4)` → `Done`), highlight/folder/safe-copy import, reordering,
     per-clip trim/transition/game-volume, continuous multi-song chapters, seamless cross-version MP4 rendering, and
     **DaVinci Resolve Final Cut Pro XML (`.fcpxml`)** timeline export.
+- **Native Find Moments & Timeline Studio (`mcsm/gui.py`, `mcsm/moments.py`)**: zero-browser interactive timeline
+  strip (`tk.Canvas`), instant Moments table with Year/Kind/Triage/Player/MC Version/Sort/Search filters, live
+  chat/event preview, keyboard triaging (`K` Keep / `M` Maybe / `S` Skip / `Enter` Watch), `+ Send to Montage`,
+  `Export Kept to Flashback`, and 1-click **`▶ Watch in Flashback`** (`moments.watch_moment_in_flashback`) that cuts
+  a fast trimmed safe copy, auto-syncs events, and launches the matching PrismLauncher Minecraft version natively.
 - **Streamlined 5-tab Desktop UI (`mcsm/gui.py`)**: reorganized into **Library**, **Find Moments**, **Flashback Studio**,
   **Montage**, and **Tools** (grouping Statistics report, Live map, Export data, legacy Flashback markers/timelapse, and
   Video & music sync) with hover tooltips for every button; multi-select checkboxes (`Flashback only` / `Select all` /

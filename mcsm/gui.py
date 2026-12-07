@@ -141,6 +141,13 @@ BUTTON_TIPS = {
     "Select all": "Tick every supported Minecraft instance.",
     "Clear": "Untick all instances.",
     "Install checked": "Install the version-matched mcsm-link mod into every ticked instance.",
+    "▶ Watch in Flashback": "Cut a fast trimmed safe copy around this moment, sync server events, and launch the matching PrismLauncher Minecraft version to watch & edit it natively.",
+    "Keep": "Mark this moment as Kept and save it as a highlight (shared with the History viewer).",
+    "Maybe": "Tag this moment as Maybe so you can review it later (nothing is deleted).",
+    "Skip": "Hide this moment from the active queue (you can bring it back anytime under the 'Skipped' filter).",
+    "+ Send to Montage": "Add this moment straight into your currently selected Montage project.",
+    "Export Kept to Flashback": "Batch-export all Kept highlights as version-matched Flashback safe copies with server events synced.",
+    "Scan": "Refresh the native Moments & Timeline list from the loaded server.",
 }
 
 
@@ -1948,37 +1955,438 @@ class App(ttk.Frame):
             self._run("Chat & events as subtitles", lambda d: cli.run_video_text(d, args))
 
     def _tab_history(self, nb) -> ttk.Frame:
-        f = ttk.Frame(nb, padding=12)
-        f.columnconfigure(1, weight=1)
-        ttk.Label(f, text="Everything in your loaded backups as one recording: a 3D map with a time slider over "
-                          "the whole history. Player paths come from your Flashback recordings; joins, deaths and "
-                          "chat from the logs. Mark highlights for videos and export them to Flashback. "
-                          "Load one or more backups first. See docs/HISTORY.md.",
-                  wraplength=660, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+        f = ttk.Frame(nb, padding=8)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(2, weight=3, minsize=135)
+
+        # Row 0: Fast Native Filter & Search Bar (no browser required!)
+        flt = ttk.Frame(f)
+        flt.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.fm_year_var = tk.StringVar(value="All years")
+        self.fm_kind_var = tk.StringVar(value="All kinds")
+        self.fm_tri_var = tk.StringVar(value="Active (no skip)")
+        self.fm_who_var = tk.StringVar(value="Everyone")
+        self.fm_ver_var = tk.StringVar(value="Any MC")
+        self.fm_ord_var = tk.StringVar(value="Oldest first")
+        self.fm_search_var = tk.StringVar()
+        self.fm_rec_var = tk.BooleanVar(value=True)
+
+        self.fm_year_cb = ttk.Combobox(flt, textvariable=self.fm_year_var, state="readonly", width=9, values=["All years"])
+        self.fm_year_cb.pack(side="left", padx=(0, 3))
+        self.fm_kind_cb = ttk.Combobox(flt, textvariable=self.fm_kind_var, state="readonly", width=13,
+                                       values=["All kinds", "Deaths", "Advancements", "First joins", "Chat",
+                                               "Celebrations", "Gatherings", "Markers", "Sad"])
+        self.fm_kind_cb.pack(side="left", padx=(0, 3))
+        self.fm_tri_cb = ttk.Combobox(flt, textvariable=self.fm_tri_var, state="readonly", width=14,
+                                      values=["Active (no skip)", "Unreviewed", "Kept", "Maybe", "Skipped"])
+        self.fm_tri_cb.pack(side="left", padx=(0, 3))
+        self.fm_who_cb = ttk.Combobox(flt, textvariable=self.fm_who_var, state="readonly", width=11, values=["Everyone"])
+        self.fm_who_cb.pack(side="left", padx=(0, 3))
+        self.fm_ver_cb = ttk.Combobox(flt, textvariable=self.fm_ver_var, state="readonly", width=9, values=["Any MC"])
+        self.fm_ver_cb.pack(side="left", padx=(0, 3))
+        self.fm_ord_cb = ttk.Combobox(flt, textvariable=self.fm_ord_var, state="readonly", width=11,
+                                      values=["Oldest first", "Newest first", "Best score"])
+        self.fm_ord_cb.pack(side="left", padx=(0, 3))
+        s_ent = ttk.Entry(flt, textvariable=self.fm_search_var, width=14)
+        s_ent.pack(side="left", padx=(0, 4), fill="x", expand=True)
+        ttk.Checkbutton(flt, text="Rec only", variable=self.fm_rec_var, command=self._fm_apply_filter).pack(side="left", padx=(0, 4))
+        ttk.Button(flt, text="Scan", command=self._fm_scan).pack(side="left")
+
+        for cb in (self.fm_year_cb, self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_ord_cb):
+            cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_apply_filter())
+        self.fm_search_var.trace_add("write", lambda *_: self._fm_apply_filter())
+
+        # Row 1: Native Interactive Visual Timeline Strip (click anywhere to jump!)
+        self.fm_canvas = tk.Canvas(f, height=44, bg="#181c24", highlightthickness=1, highlightbackground="#30363d", cursor="hand2")
+        self.fm_canvas.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.fm_canvas.bind("<Configure>", lambda _e: self._fm_draw_timeline())
+        self.fm_canvas.bind("<Button-1>", self._fm_timeline_click)
+
+        # Row 2: Moments Treeview Table
+        twrap = ttk.Frame(f)
+        twrap.grid(row=2, column=0, sticky="nsew", pady=(0, 4))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        cols = ("num", "when", "triage", "score", "title", "players", "mc", "recs")
+        tree = ttk.Treeview(twrap, columns=cols, show="headings", height=7, selectmode="browse")
+        for col, heading, w, stretch in (
+            ("num", "#", 34, False),
+            ("when", "Date & Time", 122, False),
+            ("triage", "Status", 68, False),
+            ("score", "Score", 48, False),
+            ("title", "Moment", 260, True),
+            ("players", "Players", 115, False),
+            ("mc", "MC Ver", 58, False),
+            ("recs", "Recs", 42, False),
+        ):
+            tree.heading(col, text=heading)
+            tree.column(col, width=w, stretch=stretch, anchor="w")
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+        tree.bind("<<TreeviewSelect>>", lambda _e: self._fm_on_select())
+        tree.bind("<Double-1>", lambda _e: self._fm_watch_flashback())
+        tree.bind("<Return>", lambda _e: self._fm_watch_flashback())
+        tree.bind("k", lambda _e: self._fm_set_triage("keep"))
+        tree.bind("m", lambda _e: self._fm_set_triage("maybe"))
+        tree.bind("s", lambda _e: self._fm_set_triage("skip"))
+        self.fm_tree = tree
+
+        # Row 3: Instant Event / Chat Detail Preview (no waiting, no browser!)
+        self.fm_detail = tk.Text(f, height=3, wrap="word", state="disabled",
+                                 background="#f6f7f9", relief="solid", borderwidth=1, font=("", 9))
+        self.fm_detail.grid(row=3, column=0, sticky="ew", pady=(0, 4))
+
+        # Row 4: Native Actions Bar
+        acts = ttk.Frame(f)
+        acts.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
+        ttk.Button(acts, text="Maybe", command=lambda: self._fm_set_triage("maybe")).pack(side="left", padx=(0, 3))
+        ttk.Button(acts, text="Skip", command=lambda: self._fm_set_triage("skip")).pack(side="left", padx=(0, 8))
+        ttk.Button(acts, text="+ Send to Montage", command=self._fm_send_to_montage).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="Export Kept to Flashback", command=self._fm_export_kept).pack(side="left", padx=(0, 8))
+        self.fm_count_var = tk.StringVar(value="Load your library world at the top to see moments instantly.")
+        ttk.Label(acts, textvariable=self.fm_count_var, foreground="gray").pack(side="left", fill="x", expand=True)
+
+        # Row 5: Optional Browser 3D Map Viewer (kept compact at the bottom; preserves all hist_* attributes)
+        bbar = ttk.Frame(f)
+        bbar.grid(row=5, column=0, sticky="ew")
         self.hist_replays_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Read player positions from Flashback recordings (first time: a few minutes; "
-                                "then cached)", variable=self.hist_replays_var).grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 3))
         self.hist_tracks_var = tk.BooleanVar(value=False)
         self.hist_tracks_dir = tk.StringVar(value=os.path.join(_documents_dir(), "mcsm-live-tracks"))
-        ttk.Checkbutton(f, text="Also live-map positions from:", variable=self.hist_tracks_var).grid(row=2, column=0, sticky="w", pady=3)
-        ttk.Entry(f, textvariable=self.hist_tracks_dir).grid(row=2, column=1, sticky="ew", padx=4)
-        ttk.Button(f, text="Browse…", command=lambda: self._pick_dir(self.hist_tracks_dir)).grid(row=2, column=2, sticky="w")
         self.hist_all_terrain_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Terrain from every backup (the map shows the world as it was at the time on the "
-                                "slider)", variable=self.hist_all_terrain_var).grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
-        btns = ttk.Frame(f)
-        btns.grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
-        self.hist_start_btn = self._button(btns, "Open history viewer", self._history_start)
+        ttk.Label(bbar, text="Optional 3D Map (browser):", foreground="gray").pack(side="left", padx=(0, 6))
+        self.hist_start_btn = self._button(bbar, "Open history viewer", self._history_start)
         self.hist_start_btn.pack(side="left")
-        self.hist_open_btn = ttk.Button(btns, text="Open page", state="disabled",
+        self.hist_open_btn = ttk.Button(bbar, text="Open page", state="disabled",
                                         command=lambda: self.history_url and appwindow.open_page(self.history_url))
-        self.hist_open_btn.pack(side="left", padx=6)
-        self.hist_stop_btn = ttk.Button(btns, text="Stop", command=self._history_stop, state="disabled")
-        self.hist_stop_btn.pack(side="left")
-        self.hist_status_var = tk.StringVar(value="Not running.")
-        ttk.Label(f, textvariable=self.hist_status_var, foreground="gray", wraplength=660).grid(
-            row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.hist_open_btn.pack(side="left", padx=4)
+        self.hist_stop_btn = ttk.Button(bbar, text="Stop", command=self._history_stop, state="disabled")
+        self.hist_stop_btn.pack(side="left", padx=(0, 8))
+        self.hist_status_var = tk.StringVar(value="Keys in table: K = Keep, M = Maybe, S = Skip, Enter/Double-Click = Watch in Flashback.")
+        ttk.Label(bbar, textvariable=self.hist_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
+
+        self.fm_all_moments: list[dict] = []
+        self.fm_filtered: list[dict] = []
+        self.fm_triage_map: dict[str, dict] = {}
+        self.fm_kept_ids: set[str] = set()
+        self.fm_tl_span: tuple[int, int] = (0, 1)
         return f
+
+    def _fm_scan(self) -> None:
+        """Load moments + triage + highlights natively (instant, no browser)."""
+        if self.data is None:
+            self.fm_count_var.set("Load a server or library world first (top bar or Library tab).")
+            return
+        from datetime import datetime
+        from . import moments as mo
+
+        def work(data):
+            moms = mo.find_moments(data)
+            hl_store, tri_store = mo.world_stores(data)
+            return moms, hl_store.list(), tri_store.all()
+
+        def after(res):
+            moms, hls, tri = res
+            self.fm_all_moments = moms
+            self.fm_triage_map = tri
+            self.fm_kept_ids = {h.get("moment") for h in hls if h.get("moment")}
+            years = sorted({str(datetime.fromtimestamp(m["start"] / 1000).year) for m in moms if m.get("start")}, reverse=True)
+            self.fm_year_cb.configure(values=["All years", *years])
+            if self.fm_year_var.get() not in ["All years", *years]:
+                self.fm_year_var.set("All years")
+            players = sorted({p for m in moms for p in (m.get("players") or [])}, key=str.lower)
+            self.fm_who_cb.configure(values=["Everyone", *players])
+            vers = sorted({m["mc"] for m in moms if m.get("mc")}, reverse=True)
+            self.fm_ver_cb.configure(values=["Any MC", *vers])
+            self._fm_apply_filter()
+
+        self._run("Scanning moments…", work, after, quiet=True, exclusive=False)
+
+    def _fm_apply_filter(self) -> None:
+        from datetime import datetime
+        moms = self.fm_all_moments
+        if not moms:
+            return
+        yr = self.fm_year_var.get()
+        kind = self.fm_kind_var.get()
+        tri = self.fm_tri_var.get()
+        who = self.fm_who_var.get()
+        ver = self.fm_ver_var.get()
+        ord_v = self.fm_ord_var.get()
+        q = self.fm_search_var.get().strip().lower()
+        rec_only = self.fm_rec_var.get()
+
+        kind_key = {
+            "Deaths": "death", "Advancements": "advancement", "First joins": "first_join",
+            "Chat": "chat", "Celebrations": "celebration", "Gatherings": "gathering",
+            "Markers": "marker", "Sad": "sad",
+        }.get(kind, "")
+
+        out = []
+        for m in moms:
+            if rec_only and not m.get("recordings"):
+                continue
+            if yr != "All years" and str(datetime.fromtimestamp(m["start"] / 1000).year) != yr:
+                continue
+            if ver != "Any MC" and (m.get("mc") or "") != ver:
+                continue
+            if who != "Everyone" and who not in (m.get("players") or []) and who not in (m.get("online") or []):
+                continue
+            if kind_key:
+                ks = m.get("kinds") or {}
+                if not ks.get(kind_key) and m.get("mood") != kind_key:
+                    continue
+            st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
+            if m["id"] in self.fm_kept_ids:
+                st = "keep"
+            if tri == "Active (no skip)" and st == "skip":
+                continue
+            if tri == "Unreviewed" and st != "":
+                continue
+            if tri == "Kept" and st != "keep":
+                continue
+            if tri == "Maybe" and st != "maybe":
+                continue
+            if tri == "Skipped" and st != "skip":
+                continue
+            if q:
+                hay = (m.get("title", "") + " " + " ".join(m.get("players") or []) + " "
+                       + " ".join(e.get("text", "") for e in (m.get("events") or [])[:8])).lower()
+                if q not in hay:
+                    continue
+            out.append(m)
+
+        if ord_v == "Oldest first":
+            out.sort(key=lambda x: x["start"])
+        elif ord_v == "Newest first":
+            out.sort(key=lambda x: x["start"], reverse=True)
+        else:
+            out.sort(key=lambda x: (-float(x.get("score") or 0), x["start"]))
+
+        self.fm_filtered = out
+        tree = self.fm_tree
+        keep_sel = tree.selection()[0] if tree.selection() else None
+        tree.delete(*tree.get_children())
+        kept_n = 0
+        for i, m in enumerate(out, 1):
+            st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
+            if m["id"] in self.fm_kept_ids:
+                st = "keep"
+            if st == "keep":
+                kept_n += 1
+            st_lbl = {"keep": "Kept ✓", "maybe": "Maybe", "skip": "Skipped"}.get(st, "—")
+            dt = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H:%M")
+            tree.insert("", "end", iid=m["id"], values=(
+                str(i),
+                dt,
+                st_lbl,
+                f"{m.get('score', 0):.1f}",
+                m.get("title", ""),
+                ", ".join((m.get("players") or [])[:3]),
+                m.get("mc") or "—",
+                str(len(m.get("recordings") or [])),
+            ))
+        if keep_sel and tree.exists(keep_sel):
+            tree.selection_set(keep_sel)
+        elif tree.get_children():
+            tree.selection_set(tree.get_children()[0])
+        self.fm_count_var.set(f"{len(out)} moment(s) shown ({kept_n} kept) — {len(moms)} total in server.")
+        self._fm_on_select()
+
+    def _fm_selected(self) -> dict | None:
+        sel = self.fm_tree.selection()
+        if not sel:
+            return None
+        mid = sel[0]
+        return next((m for m in self.fm_filtered if m["id"] == mid), None)
+
+    def _fm_on_select(self) -> None:
+        from datetime import datetime
+        m = self._fm_selected()
+        box = self.fm_detail
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        if m is None:
+            box.insert("1.0", "Select a moment to see its chat/events and recordings. Double-click or press Enter to Watch in Flashback.")
+        else:
+            povs = sorted({r.get("player") or "?" for r in (m.get("recordings") or [])})
+            dur_s = max(1, int((m["end"] - m["start"]) / 1000))
+            hdr = (f"{m.get('title', '')}  |  Length: {dur_s // 60}:{dur_s % 60:02d}  |  "
+                   f"Recordings ({len(m.get('recordings') or [])}): {', '.join(povs) or 'none'}  |  "
+                   f"Why: {'; '.join((m.get('why') or [])[:4])}\n")
+            ev_lines = []
+            for e in (m.get("events") or [])[:6]:
+                ts = datetime.fromtimestamp(e["t"] / 1000).strftime("%H:%M:%S")
+                ev_lines.append(f"[{ts}] {e.get('text', '')}")
+            box.insert("1.0", hdr + ("  ·  ".join(ev_lines) if ev_lines else "(no log text)"))
+        box.configure(state="disabled")
+        self._fm_draw_timeline()
+
+    def _fm_draw_timeline(self) -> None:
+        from datetime import datetime
+        cv = self.fm_canvas
+        cv.delete("all")
+        w = max(200, cv.winfo_width())
+        h = max(36, cv.winfo_height())
+        moms = self.fm_filtered
+        if not moms:
+            cv.create_text(w // 2, h // 2, text="Timeline (click any bar to jump to that moment)", fill="#8b949e", font=("", 9))
+            return
+        t0 = min(m["start"] for m in moms)
+        t1 = max(m["end"] for m in moms)
+        if t1 <= t0:
+            t1 = t0 + 60_000
+        self.fm_tl_span = (t0, t1)
+        pad = 12
+        span = max(1, t1 - t0)
+        cv.create_line(pad, h - 16, w - pad, h - 16, fill="#30363d", width=2)
+        sel = self._fm_selected()
+        sel_id = sel["id"] if sel else None
+        for m in moms:
+            x = pad + ((m["start"] - t0) / span) * (w - 2 * pad)
+            st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
+            if m["id"] in self.fm_kept_ids:
+                st = "keep"
+            col = {"keep": "#3fb950", "maybe": "#d29922", "skip": "#6e7681"}.get(st, "#58a6ff")
+            bar_h = min(h - 20, max(6, int(float(m.get("score") or 5) * 1.1)))
+            cv.create_line(x, h - 16, x, h - 16 - bar_h, fill=col, width=2)
+        if sel is not None:
+            sx = pad + ((sel["start"] - t0) / span) * (w - 2 * pad)
+            cv.create_line(sx, 2, sx, h - 14, fill="#ff9f1c", width=3)
+            cv.create_oval(sx - 4, 2, sx + 4, 10, fill="#ff9f1c", outline="#ffffff")
+        fmt_d = lambda ms: datetime.fromtimestamp(ms / 1000).strftime("%d %b %Y")
+        cv.create_text(pad, h - 7, anchor="w", text=fmt_d(t0), fill="#8b949e", font=("", 8))
+        cv.create_text(w // 2, h - 7, anchor="center", text=fmt_d((t0 + t1) // 2), fill="#8b949e", font=("", 8))
+        cv.create_text(w - pad, h - 7, anchor="e", text=fmt_d(t1), fill="#8b949e", font=("", 8))
+
+    def _fm_timeline_click(self, ev) -> None:
+        moms = self.fm_filtered
+        if not moms:
+            return
+        w = max(200, self.fm_canvas.winfo_width())
+        pad = 12
+        t0, t1 = self.fm_tl_span
+        frac = max(0.0, min(1.0, (ev.x - pad) / max(1, w - 2 * pad)))
+        target = t0 + frac * (t1 - t0)
+        best = min(moms, key=lambda m: abs(m["start"] - target))
+        if self.fm_tree.exists(best["id"]):
+            self.fm_tree.selection_set(best["id"])
+            self.fm_tree.see(best["id"])
+            self._fm_on_select()
+
+    def _fm_set_triage(self, status: str) -> None:
+        if self.data is None:
+            return
+        m = self._fm_selected()
+        if m is None:
+            return
+        from . import moments as mo
+        hl_store, tri_store = mo.world_stores(self.data)
+        cur = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
+        nxt = None if (cur == status and status != "keep") else status
+        self.fm_triage_map = tri_store.set(m["id"], nxt)
+        if nxt == "keep":
+            span = m.get("clip") or [m["start"], m["end"]]
+            try:
+                hl_store.put({"title": m["title"], "start": span[0], "end": span[1], "moment": m["id"]},
+                             players=m.get("players"))
+                self.fm_kept_ids.add(m["id"])
+            except ValueError:
+                pass
+        # Advance selection to the next visible row when skipping so keyboard triaging flies!
+        children = list(self.fm_tree.get_children())
+        next_iid = None
+        if nxt == "skip" and m["id"] in children:
+            idx = children.index(m["id"])
+            if idx + 1 < len(children):
+                next_iid = children[idx + 1]
+        self._fm_apply_filter()
+        if next_iid and self.fm_tree.exists(next_iid):
+            self.fm_tree.selection_set(next_iid)
+            self.fm_tree.see(next_iid)
+            self._fm_on_select()
+
+    def _fm_watch_flashback(self) -> None:
+        if self.data is None:
+            messagebox.showinfo(APP_NAME, "Load your server or library world first.")
+            return
+        m = self._fm_selected()
+        if m is None:
+            messagebox.showinfo(APP_NAME, "Select a moment first.")
+            return
+        if not m.get("recordings"):
+            messagebox.showinfo(APP_NAME, "No Flashback recording covers this moment.")
+            return
+        from . import moments as mo
+
+        def work(data):
+            return mo.watch_moment_in_flashback(data, m, launch=True, say=print)
+
+        def after(res):
+            msg = (f"Ready in {res['instance'] or res['flashback']} (MC {res['minecraft'] or '?'}): "
+                   f"open replay '{res['name']}' in Flashback.")
+            if res.get("started"):
+                msg += f" ({res['started']})"
+            self.hist_status_var.set(msg)
+            self.log(msg + "\n")
+            self._vid_refresh_panels()
+
+        self._run(f"Opening '{m['title'][:30]}' in Flashback…", work, after)
+
+    def _fm_send_to_montage(self) -> None:
+        from datetime import datetime
+        from . import montage as mo_proj
+        m = self._fm_selected()
+        if m is None or not self.mon_current:
+            messagebox.showinfo(APP_NAME, "Select a moment first.")
+            return
+        dt = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H:%M")
+        self.mon_current["clips"].append(mo_proj.new_clip(
+            title=m.get("title") or "Moment",
+            date=dt,
+            mc_version=m.get("mc") or "",
+            highlight_id=m["id"],
+            transition=self.mon_current.get("default_transition", "fade"),
+        ))
+        mo_proj.save_project(self.mon_current)
+        self._mon_render_tables()
+        self.hist_status_var.set(f"Added '{m['title']}' to '{self.mon_current['name']}' (Montage tab).")
+
+    def _fm_export_kept(self) -> None:
+        if self.data is None:
+            messagebox.showinfo(APP_NAME, "Load your server or library world first.")
+            return
+        from . import fbpanel, flashback as fbm, highlights as hl, moments as mo
+
+        def work(data):
+            hl_store, _tri = mo.world_stores(data)
+            items = hl_store.list()
+            if not items:
+                raise ValueError("No Kept highlights yet — click 'Keep' (or press K) on moments first.")
+            out_dir = os.path.dirname(os.path.abspath(hl_store.path))
+            res = hl.export(
+                data, items, lambda r: cli._replay_file(data, r), out_dir, None,
+                data.world.get("level_name") or "world",
+                progress=print,
+                pick_dir=lambda r: fbm.find_flashback_dir(None, r.mc_version, exact=True),
+            )
+            fb_dirs = sorted({os.path.dirname(os.path.dirname(c["file"]))
+                              for c in (res.get("copies") or []) if c.get("file")})
+            if fb_dirs:
+                fbpanel.write_all(data, fb_dirs, say=print)
+            return res
+
+        def after(res):
+            n = len(res.get("copies") or [])
+            msg = f"Exported {n} safe copy(s) to their matching Flashback instances (events synced)."
+            self.hist_status_var.set(msg)
+            self.log(msg + "\n")
+            self._vid_refresh_panels()
+
+        self._run("Exporting Kept highlights to Flashback…", work, after)
 
     def _history_start(self, story: bool = False) -> None:
         if self.history is not None and self.history_url:
@@ -2331,6 +2739,7 @@ class App(ttk.Frame):
                                 + ("  (saved result: nothing changed since last time)"
                                    if getattr(data, "loaded_from_cache", False) else ""))
             self._fill_replays()
+            self._fm_scan()
             self._set_busy(False)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
