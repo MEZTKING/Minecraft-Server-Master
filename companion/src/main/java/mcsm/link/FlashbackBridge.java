@@ -783,6 +783,69 @@ public final class FlashbackBridge {
         }
     }
 
+    /**
+     * Drops a Flashback Camera Keyframe at the current playhead tick using the exact current
+     * camera position/rotation (auto-creating a Camera track if none exists yet). Works on both
+     * Flashback 0.39.x (MC 1.21.5–1.21.11) and 0.40+ (MC 26.1+).
+     *
+     * @return empty string on success, or an error message on failure.
+     */
+    @SuppressWarnings("unchecked")
+    public static String addCameraKeyframeAtPlayhead() {
+        ensureResolved();
+        Object es = editorState();
+        if (es == null) return "No replay open";
+        if (mAcquireWrite == null || mRelease == null || mGetCurrentScene == null
+                || fSceneTracks == null || fTrackType == null || ctorKeyframeTrack == null) {
+            return "Flashback scene API unavailable";
+        }
+        int tick = currentTick();
+        long stamp = 0L;
+        try {
+            Class<?> camTypeCls = Class.forName("com.moulberry.flashback.keyframe.types.CameraKeyframeType");
+            Object camType = camTypeCls.getField("INSTANCE").get(null);
+            Object kf = camTypeCls.getMethod("createDirect").invoke(camType);
+            if (kf == null) return "Could not capture camera keyframe";
+
+            Class<?> kfBaseCls = Class.forName("com.moulberry.flashback.keyframe.Keyframe");
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return "No active Flashback scene";
+
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            int chosenIdx = -1;
+            int fallbackIdx = -1;
+            for (int i = 0; i < tracks.size(); i++) {
+                Object tr = tracks.get(i);
+                Object kt = fTrackType.get(tr);
+                if (kt == camType) {
+                    if (fTrackEnabled == null || fTrackEnabled.getBoolean(tr)) {
+                        chosenIdx = i;
+                        break;
+                    }
+                    if (fallbackIdx < 0) fallbackIdx = i;
+                }
+            }
+            if (chosenIdx < 0) chosenIdx = fallbackIdx;
+            if (chosenIdx < 0) {
+                Object newTrack = ctorKeyframeTrack.newInstance(camType);
+                tracks.add(newTrack);
+                chosenIdx = tracks.size() - 1;
+            }
+            Method setKf = scene.getClass().getMethod("setKeyframe", int.class, int.class, kfBaseCls);
+            setKf.invoke(scene, chosenIdx, tick, kf);
+            if (mMarkDirty != null) mMarkDirty.invoke(es);
+            return "";
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return "Camera keyframe failed: " + c.getMessage();
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Replaces {@code trackName} with multiple (tick -> audioPath) clips (used for Split at playhead). */
     public static String replaceMcsmTrackClips(java.util.Map<Integer, String> clips) {
         return replaceTrackClips("mcsm music", clips);

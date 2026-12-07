@@ -492,15 +492,16 @@ class App(ttk.Frame):
                    "  • Right-Click a player                           ->  Spectate / follow them\n\n"
                    "Animating a smooth Camera Path (4 quick steps):\n"
                    "  1. Scrub the timeline to where your clip starts and press  I  (sets blue Export Start).\n"
-                   "  2. Fly to your starting camera angle, then click the  +  button on the 'Camera' track\n"
-                   "     (bottom-left of timeline) to drop Keyframe #1.\n"
-                   "  3. Scrub forward a few seconds, fly to your next angle, and click  +  on 'Camera' again.\n"
+                   "  2. Fly to your starting camera angle and press  K  (MCSM hotkey — works on ALL MC\n"
+                   "     versions! Auto-creates the Camera track if needed, or click  +  on Camera).\n"
+                   "  3. Scrub forward a few seconds, fly to your next angle, and press  K  again.\n"
                    "     Flashback automatically draws a smooth yellow flight path between keyframes!\n"
                    "     (Right-click any keyframe dot to switch Smooth / Linear / Hold or delete it.)\n"
                    "  4. Scrub to where your clip ends, press  O  (sets Export End), then File -> Export.\n"),
-            ("tip", "Tip: In Flashback's top bar -> Keybinds, you can assign a shortcut to 'Add Camera Keyframe' (unbound by default) to drop keyframes even faster!\n"),
+            ("tip", "Tip: Press K anywhere in Flashback (as long as you aren't typing in a text box) to drop a Camera Keyframe on 1.21.5–26.2! On 26.1+, Flashback also has a Keybinds button on the top menu bar.\n"),
 
             ("h1", "3. FLASHBACK EDITOR HOTKEYS (DEFAULTS)\n"),
+            ("key", "  K  (MCSM)"), ("", "          Add Camera Keyframe right where you are (ALL MC versions!)\n"),
             ("key", "  P"), ("", "                  Play / Pause replay\n"),
             ("key", "  Left / Right"), ("", "       Step 1 tick back / forward (hold Ctrl for 5 ticks)\n"),
             ("key", "  Up / Down"), ("", "          Jump to next / previous keyframe or In/Out mark\n"),

@@ -52,10 +52,12 @@ public final class ImGuiBridge {
     private static Method mGetIO;
     private static Method mIsMouseClicked;
     private static Method mIsMouseDown;
+    private static Method mIsKeyPressed;
     private static Method mIoMouseWheel;
     private static Method mIoKeyCtrl;
     private static Method mIoKeyShift;
     private static Method mIoKeyAlt;
+    private static Method mIoWantTextInput;
 
     private ImGuiBridge() {}
 
@@ -105,11 +107,13 @@ public final class ImGuiBridge {
                     mGetIO = cImGui.getMethod("getIO");
                     mIsMouseClicked = cImGui.getMethod("isMouseClicked", int.class);
                     mIsMouseDown = cImGui.getMethod("isMouseDown", int.class);
+                    mIsKeyPressed = cImGui.getMethod("isKeyPressed", int.class, boolean.class);
                     Class<?> cIO = Class.forName(pkg + ".ImGuiIO");
                     mIoMouseWheel = cIO.getMethod("getMouseWheel");
                     mIoKeyCtrl = cIO.getMethod("getKeyCtrl");
                     mIoKeyShift = cIO.getMethod("getKeyShift");
                     mIoKeyAlt = cIO.getMethod("getKeyAlt");
+                    mIoWantTextInput = cIO.getMethod("getWantTextInput");
                 } catch (Throwable ignored) {}
 
                 ready = true;
@@ -212,6 +216,11 @@ public final class ImGuiBridge {
     public static boolean isCtrlDown() { return ioFlag(mIoKeyCtrl); }
     public static boolean isShiftDown() { return ioFlag(mIoKeyShift); }
     public static boolean isAltDown() { return ioFlag(mIoKeyAlt); }
+    public static boolean wantTextInput() { return ioFlag(mIoWantTextInput); }
+
+    public static boolean isKeyPressed(int key) {
+        return mIsKeyPressed != null && callBool(mIsKeyPressed, key, false);
+    }
 
     private static boolean ioFlag(Method m) {
         if (mGetIO == null || m == null) return false;

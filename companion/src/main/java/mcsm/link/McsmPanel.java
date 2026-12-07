@@ -53,6 +53,8 @@ public final class McsmPanel {
     private static volatile boolean audioRendering = false;
     private static String pendingAutoApplySongId = "";
     private static long pendingAutoApplyAtMs = 0L;
+    private static String camKeyToast = "";
+    private static long camKeyToastUntilMs = 0L;
     private static final java.util.concurrent.ExecutorService AUDIO_WORKER =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "mcsm-audio-dsp");
@@ -79,6 +81,9 @@ public final class McsmPanel {
                 }
                 if (FlashbackBridge.isReplayOpen()) {
                     ImGuiBridge.separator();
+                    if (ImGuiBridge.menuItem("+ Add Camera Keyframe (K)")) {
+                        triggerAddCameraKeyframe();
+                    }
                     if (ImGuiBridge.menuItem("+ Place In-World Caption Where Looking")) {
                         SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", true);
                         selectedCaptionId = c.id;
@@ -120,6 +125,13 @@ public final class McsmPanel {
             // If Flashback's own timeline has an enabled AUDIO track, mute MCSM's separate player to avoid double audio
             boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
             MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), FlashbackBridge.isExporting(), videoSec);
+
+            // Global 1-key shortcut: press K (when not typing in a text box) to drop a Camera Keyframe!
+            if (!ImGuiBridge.wantTextInput()
+                    && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()
+                    && ImGuiBridge.isKeyPressed(75 /* GLFW_KEY_K */)) {
+                triggerAddCameraKeyframe();
+            }
 
             if (!panelOpen) return;
 
@@ -177,9 +189,16 @@ public final class McsmPanel {
             captionTextSyncedId = "";
         }
         ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Cam Key (K)")) {
+            triggerAddCameraKeyframe();
+        }
+        ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("Reload")) {
             WorldCaptionManager.forceReload();
             captionTextSyncedId = "";
+        }
+        if (!camKeyToast.isEmpty() && System.currentTimeMillis() < camKeyToastUntilMs) {
+            ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, camKeyToast);
         }
         if (WorldCaptionManager.isDirty()) {
             ImGuiBridge.sameLine();
@@ -1729,18 +1748,19 @@ public final class McsmPanel {
 
         ImGuiBridge.separator();
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "CAMERA & FLYING");
+        drawKeyRow("K  (MCSM hotkey)", "Drop Camera Keyframe here (all MC vers!)");
         drawKeyRow("Hold LMB + Mouse", "Look around in 3D view");
         drawKeyRow("W A S D", "Fly horizontally");
         drawKeyRow("Space / Shift", "Fly up / down");
         drawKeyRow("Scroll (flying)", "Faster / slower fly speed");
         drawKeyRow("Right-Click player", "Spectate / follow them");
-        ImGuiBridge.textColored(0.70f, 0.70f, 0.75f, 1.0f, "Tip: Bind 'Add Camera Keyframe' in Preferences -> Keybinds.");
+        ImGuiBridge.textColored(0.70f, 0.70f, 0.75f, 1.0f, "Tip: On 26.1+ you can also bind keys in top bar -> Keybinds.");
 
         ImGuiBridge.separator();
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "QUICK 4-STEP CAMERA PATH & EXPORT");
         ImGuiBridge.textWrapped("1. Scrub to clip start -> press I (sets Export Start).");
-        ImGuiBridge.textWrapped("2. Fly to starting angle -> click + on Camera track (bottom-left).");
-        ImGuiBridge.textWrapped("3. Scrub forward, move camera -> click + again (right-click dots for Smooth/Linear/Hold).");
+        ImGuiBridge.textWrapped("2. Fly to starting angle -> press K (auto-creates Camera track!).");
+        ImGuiBridge.textWrapped("3. Scrub forward, move camera -> press K again (right-click dots for Smooth/Linear/Hold).");
         ImGuiBridge.textWrapped("4. Scrub to clip end -> press O (Export End) -> File -> Export Video.");
 
         ImGuiBridge.separator();
@@ -1758,6 +1778,17 @@ public final class McsmPanel {
         ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-18s", key));
         ImGuiBridge.sameLine();
         ImGuiBridge.textWrapped(desc);
+    }
+
+    private static void triggerAddCameraKeyframe() {
+        String err = FlashbackBridge.addCameraKeyframeAtPlayhead();
+        int t = FlashbackBridge.currentTick();
+        if (err.isEmpty()) {
+            camKeyToast = "Added Camera keyframe at tick " + t + " (" + fmtTick(t) + ")";
+        } else {
+            camKeyToast = err;
+        }
+        camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
     }
 
     private static String fmtTick(int tick) {
