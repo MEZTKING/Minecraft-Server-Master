@@ -15,6 +15,28 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07 (4):** Fable's sixth audit (42c4003; the Ledger, search, maps, heads, effects, the jar
+readers); fixed:
+1. `recording_state` and `world_at` didn't use round 5's bad-part memo (a bad part failed every moment piece at that
+   time, re-read each time): one `moment._part` for all three readers; a failing recording skipped in `world_at`.
+2. zlib errors still escaped in the search index, map updates and skins scans: caught (map updates keep what was
+   read before the damage).
+3. Effects and mob animations were read from the jar with the newest file date (an older game installed later would
+   win, giving none): the newest readable game's (`history._game_jar`, as the mob models).
+4. The search index's shared part file: each writer's own.
+5. A Ledger that failed to open was never tried again, and a replaced file kept its old ids: keyed by size and time,
+   a failure retried after 5 minutes, any error caught.
+6. The GET catch-all could write a 500 into an answer already begun: only the connection closed then; a short file
+   read closes it too.
+7. The HUD: no experience bar or level in creative or spectator, no hotbar in spectator.
+8. The mob model reader: an unknown instruction in a newer game keeps what was built; read once (locked); written
+   safely.
+9. The map palette's "no readable game" remembered 5 minutes (it opened every jar on every map request).
+10. One writer for cache files (`mcsm/safeio.write_new`: a part file per thread) for map pictures, mob textures, the
+    font and the models.
+Not changed: Ledger queries over the whole time range for `momentchanges` (no database here to time; a time index
+check is in the backlog).
+
 **Owner, 2026-12-07 (3):** Fable's fifth audit (95f91c4's wrap and checks confirmed; players, mobs, HUD, skins,
 routes); fixed:
 1. A refused POST (403) or a bad one (400) left its body unread on the kept-alive connection, so a body crafted as

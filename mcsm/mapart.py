@@ -101,6 +101,9 @@ def palette(cache_dir: str | None = None) -> list | None:
     from .mobmodels import readable_jars
     if "*" in _PALETTE:                                  # found already (finding the game is slow)
         return _PALETTE["*"]
+    import time
+    if time.time() - _PALETTE_MISS[0] < 300:            # (none a moment ago: not looked for again for 5 minutes)
+        return None
     for jar in readable_jars():
         key = os.path.basename(jar)
         if key in _PALETTE:
@@ -131,7 +134,12 @@ def palette(cache_dir: str | None = None) -> list | None:
             with open(f, "w", encoding="utf-8") as fh:
                 json.dump(table, fh)
         return table
+    import time
+    _PALETTE_MISS[0] = time.time()
     return None
+
+
+_PALETTE_MISS = [0.0]
 
 
 # --- maps ------------------------------------------------------------------------------------------------------
@@ -296,8 +304,7 @@ def map_png_file(world: str, mid: int, cache_dir: str) -> str | None:
         m = read_map(f)
         if not m:
             return None
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out + ".part", "wb") as fh:
-            fh.write(png(m["colors"], table))
-        os.replace(out + ".part", out)
+        from .safeio import write_new
+        if not write_new(out, png(m["colors"], table)) and not os.path.isfile(out):
+            return None
     return out

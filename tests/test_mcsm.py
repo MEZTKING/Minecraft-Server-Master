@@ -1329,6 +1329,19 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round6_fixes(self):
+        """Round 6: one safe writer, parts read one way, the newest readable game's jar, the Ledger reopened."""
+        import tempfile
+        from mcsm import safeio, moment, history
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "a", "x.bin")
+        self.assertTrue(safeio.write_new(f, b"abc"))
+        self.assertEqual(open(f, "rb").read(), b"abc")
+        self.assertTrue(hasattr(moment, "_part"))
+        self.assertTrue(callable(history._game_jar))
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("(gmode === 3 ? [] : slots).forEach", page)
+
     def test_audit_round5_fixes(self):
         """Round 5: refused posts close the connection, bad parts kept apart, skins written safely side by side."""
         import tempfile

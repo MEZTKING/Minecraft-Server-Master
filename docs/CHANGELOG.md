@@ -136,6 +136,9 @@ at the top.
 
 ## Entries
 
+- **2026-12-07:** Audit round 6: moment pieces survive damaged recordings, cache files written safely, effects and
+  animations from the newest game, the Ledger reopened when it changes, HUD by game mode completed.
+
 - **2026-12-07:** Audit round 5: refused requests close their connection, bad parts no longer break moment pieces,
   skins downloaded safely, the scoreboard worked out once a frame, spectators' figures, HUD by game mode.
 

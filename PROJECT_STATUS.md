@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (audit round 5: the local server closes refused requests, skins downloaded safely, the HUD
-by game mode; round 4: mobs typed right after a hit again, local-only server, damaged recordings skipped). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (audit round 6: damaged recording parts no longer break moment pieces, cache files written
+safely, effects and animations from the newest game, the Ledger reopened; round 5: server, skins, HUD by game mode). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
@@ -461,6 +461,10 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **After the sixth audit:** in creative no experience bar or level, in spectator no hotbar (as the game); a damaged
+  recording no longer stops the blocks at a moment showing (the other recordings and the backup serve); effects
+  and mob animations always from your newest game, not an older one installed later; a Ledger log copied while it
+  was being written is read again later instead of never.
 - **After the fifth audit:** a player's own skin always shows (two downloads at once no longer fail); spectators
   stay see-through after their skin arrives; in creative or spectator the HUD has no hearts, food, armour, air or
   experience (as the game); the viewer stays smooth with many name plates and a busy scoreboard.

@@ -301,6 +301,18 @@ def change_row(t: int, x: int, y: int, z: int, state: str) -> list:
             return [t, x, y, z, name, 1 if props[key] == "true" else 0]
     return [t, x, y, z, name]
 
+
+
+def _game_jar() -> str | None:
+    """The newest readable game's jar (the one the mob models come from), else the newest jar on disk: an older
+    game installed later mustn't be taken for it."""
+    from . import blockmesh as bm, mobmodels
+    try:
+        jars = mobmodels.readable_jars()
+    except Exception:
+        jars = []
+    return jars[0] if jars else bm.find_client_jar(None)
+
 class HistoryMap(TerrainServer):
     PAGE = "history.html"
 
@@ -583,7 +595,7 @@ class HistoryMap(TerrainServer):
             if cache is None:
                 from . import blockmesh as bm, effects as eff_mod
                 try:
-                    cache = eff_mod.read_effects(bm.find_client_jar(None))
+                    cache = eff_mod.read_effects(_game_jar())
                 except (OSError, TypeError, ValueError):
                     cache = {}
                 self.__dict__["_effects"] = cache
@@ -599,7 +611,7 @@ class HistoryMap(TerrainServer):
             if cache is None:
                 from . import blockmesh as bm, mobanims
                 try:
-                    cache = mobanims.read_animations(bm.find_client_jar(None))
+                    cache = mobanims.read_animations(_game_jar())
                 except (OSError, TypeError, ValueError):
                     cache = {}
                 self.__dict__["_mobanims"] = cache
@@ -1195,10 +1207,9 @@ class HistoryMap(TerrainServer):
                 if 0 <= z + r < 128:
                     row = data[r * w:(r + 1) * w]
                     cols[(z + r) * 128 + x:(z + r) * 128 + min(128, x + w)] = row[:128 - x]
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out + ".part", "wb") as fh:
-            fh.write(mapart.png(bytes(cols), table))
-        os.replace(out + ".part", out)
+        from .safeio import write_new
+        if not write_new(out, mapart.png(bytes(cols), table)) and not os.path.isfile(out):
+            return None
         return out
 
     def moment_changes(self, dim: str, t0: int, t1: int) -> dict:
@@ -1800,10 +1811,9 @@ class HistoryMap(TerrainServer):
                 data = mcfont.game_font(jar)
                 if not data:
                     return None
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with open(out + ".part", "wb") as fh:
-                    fh.write(data)
-                os.replace(out + ".part", out)
+                from .safeio import write_new
+                if not write_new(out, data) and not os.path.isfile(out):
+                    return None
             return out
         if path == "/review" or path.startswith("/review/"):
             return os.path.join(os.path.dirname(__file__), "assets", "web", "review.html")

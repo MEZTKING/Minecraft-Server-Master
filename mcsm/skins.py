@@ -146,7 +146,7 @@ def recording_skins(zip_path: str) -> list[dict]:
     try:
         with zipfile.ZipFile(zip_path) as z, z.open("c0.flashback") as fh:
             head = fh.read(HEAD_BYTES)
-    except (OSError, KeyError, zipfile.BadZipFile):
+    except (OSError, KeyError, zipfile.BadZipFile, EOFError, ValueError, __import__("zlib").error):
         return []
     out, seen = [], set()
     pos = head.find(b"textures")

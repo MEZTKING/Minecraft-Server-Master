@@ -709,8 +709,13 @@ def extract(jar_path: str) -> dict:
             it.run(c, m, [])
         except _Stop:
             pass                                      # e.g. the check for missing layers at the end
+        except Exception:                             # (something a newer game does that isn't taught: what was
+            pass                                      # built up to there is kept)
         found = {name: lay for built in it.maps for name, lay in built.items.items() if isinstance(lay, Layer)}
-        _pose_at_rest(it, found)
+        try:
+            _pose_at_rest(it, found)
+        except Exception:
+            pass
     layers = {name: {"tw": lay.tw, "th": lay.th, "scale": round(lay.scale, 5), "root": lay.mesh.root.json()}
               for name, lay in found.items()}
     return {"jar": os.path.basename(jar_path), "layers": layers}
@@ -764,10 +769,8 @@ def models(cache_dir: str | None = None) -> dict:
     out["jar_path"] = jar
     if path:
         os.makedirs(cache_dir, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(out, fh, separators=(",", ":"))
-        os.replace(tmp, path)
+        from .safeio import write_new
+        write_new(path, json.dumps(out, separators=(",", ":")))
     return out
 
 
@@ -781,9 +784,16 @@ _MODELS: dict = {}
 
 def cached_models() -> dict:
     """``models()`` for the default cache, kept in memory."""
-    if "m" not in _MODELS:
-        _MODELS["m"] = models(default_cache_dir())
+    with _MODELS_LOCK:                                # (read once, even when several requests ask at the start)
+        if "m" not in _MODELS:
+            try:
+                _MODELS["m"] = models(default_cache_dir())
+            except Exception:
+                _MODELS["m"] = {"layers": {}}
     return _MODELS["m"]
+
+
+_MODELS_LOCK = __import__("threading").Lock()
 
 
 def texture(name: str) -> str | None:
@@ -800,8 +810,7 @@ def texture(name: str) -> str | None:
                 data = z.read(f"assets/minecraft/textures/{name}.png")
         except (KeyError, OSError, zipfile.BadZipFile):
             return None
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out + ".part", "wb") as fh:
-            fh.write(data)
-        os.replace(out + ".part", out)
+        from .safeio import write_new
+        if not write_new(out, data) and not os.path.isfile(out):
+            return None
     return out

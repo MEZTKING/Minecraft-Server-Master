@@ -7170,9 +7170,11 @@ function hudStep(now) {
         if (im.dataset.item) ICON_SRC.set(im.dataset.item, "data:image/gif;base64,R0lGODlhAQABAAAAACw="); };
       els.push(im); return im; };
     const Y = 110 - 44;                                   // the hotbar's top (22 game pixels tall)
+    if (gmode !== 3) {                                    // (spectator: no hotbar, as the game)
     img(hudSprite("hotbar"), 0, Y, 364, 44);
     img(hudSprite("hotbar_selection"), -2 + sel * 40, Y - 2, 48, 46);
-    slots.forEach((v, i) => {
+    }
+    (gmode === 3 ? [] : slots).forEach((v, i) => {
       if (!v || !v[0]) return;
       const im = img(iconSrc(v[0]), 6 + i * 40, Y + 6, 32, 32); im.dataset.item = v[0];
       im.style.objectFit = "cover"; im.style.objectPosition = "top";
@@ -7192,10 +7194,10 @@ function hudStep(now) {
     // the rider's own key, not recorded)
     const veh = stateAt(who, "r", T, ""), mount = veh ? stateAt(who, "rv", T, "") : "";
     if (JUMP_MOUNTS.has(veh)) img(hudSprite("jump_bar_background"), 0, XY, 364, 10);
-    else img(hudSprite("experience_bar_background"), 0, XY, 364, 10);
+    else if (survival) img(hudSprite("experience_bar_background"), 0, XY, 364, 10);   // (creative, spectator: none)
     if (xp && xp[0] > 0 && !JUMP_MOUNTS.has(veh)) { const pr = img(hudSprite("experience_bar_progress"), 0, XY, Math.round(xp[0] * 182) * 2, 10);   // (when recorded)
       pr.style.objectFit = "cover"; pr.style.objectPosition = "left"; }
-    const lvl = xp ? xp[1] : b && b.available ? b.xp_level : 0;
+    const lvl = !survival ? 0 : xp ? xp[1] : b && b.available ? b.xp_level : 0;
     if (lvl) { const l = document.createElement("div"); l.className = "lvl"; l.style.top = `${XY - 14}px`;
       l.textContent = lvl; els.push(l); }
     const RY = XY - 22;                                   // hearts on the left, food on the right (9 x 9, 8 apart)

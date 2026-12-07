@@ -219,7 +219,7 @@ def exact_of(cache: str, key: str, version: int) -> dict | None:
     try:
         with gzip.open(path, "rt", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, ValueError, EOFError):
+    except (OSError, ValueError, EOFError, __import__("zlib").error):
         return None
 
 
@@ -227,14 +227,22 @@ def load_index(path: str) -> list | None:
     try:
         with gzip.open(path, "rt", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, ValueError, EOFError):
+    except (OSError, ValueError, EOFError, __import__("zlib").error):
         return None
 
 
 def save_index(path: str, rows: list) -> None:
-    with gzip.open(path + ".part", "wt", encoding="utf-8") as fh:
+    import threading
+    part = f"{path}.{threading.get_ident()}.part"         # (this thread's own: two searches at once don't spoil it)
+    with gzip.open(part, "wt", encoding="utf-8") as fh:
         json.dump(rows, fh, separators=(",", ":"))
-    os.replace(path + ".part", path)
+    try:
+        os.replace(part, path)
+    except OSError:                                    # (another's copy, the same index, in use just now)
+        try:
+            os.remove(part)
+        except OSError:
+            pass
 
 
 def terms_of(q: str) -> list[str]:

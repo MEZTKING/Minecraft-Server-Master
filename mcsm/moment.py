@@ -389,14 +389,31 @@ def recording_state(zip_path: str, tick: int) -> dict | None:
         start += d
     if part is None:
         return None
-    key = (zip_path, part)
-    data = _PARTS.get(key) or _remember(_PARTS, key, _read_part(zip_path, meta, part, part_start), 48)
+    data = _part(zip_path, meta, part, part_start)
     if data is None:
         return None
     since = max([r for r in data["respawns"] if r <= tick], default=-1)   # a new dimension: everything unloaded
     return {"proto": data["proto"], "version": data["version"], "biomes": data["biomes"], "part": part,
             "loads": [ld for ld in data["loads"] if since <= ld[1] <= tick and ld[0] is not None],
             "edits": [e for e in data["edits"] if since <= e[0] <= tick and e[1] is not None]}
+
+
+def _part(zip_path: str, meta: dict, part: str, start: int) -> dict | None:
+    """A part of a recording read once (kept); a part that can't be read kept apart and not read again (a passing
+    error, a file gone, tried again)."""
+    key = (zip_path, part)
+    data = _PARTS.get(key)
+    if data is not None or key in _BAD_PARTS:
+        return data
+    try:
+        data = _read_part(zip_path, meta, part, start)
+    except (struct.error, IndexError, ValueError, KeyError, EOFError, __import__("zlib").error):
+        data = None
+    if data is not None:
+        _remember(_PARTS, key, data, 48)
+    elif os.path.isfile(zip_path):
+        _remember(_BAD_PARTS, key, True, 256)
+    return data
 
 
 def _read_part(zip_path: str, meta: dict, part: str, start: int) -> dict | None:
@@ -516,7 +533,10 @@ def world_at(recordings: list[dict], chunks_wanted: set[tuple[int, int]], dim: s
     states_of: dict[int, tuple[list[str], list[str]]] = {}
     for rec in recordings:
         sk = (rec["zip"], rec["tick"])
-        st = _STATES.get(sk) or _remember(_STATES, sk, recording_state(*sk), 12)
+        try:
+            st = _STATES.get(sk) or _remember(_STATES, sk, recording_state(*sk), 12)
+        except Exception:                               # (that recording damaged: the others and the backup serve)
+            st = None
         if not st:
             continue
         proto = st["proto"]
@@ -606,8 +626,8 @@ def map_updates(zip_path: str) -> list[tuple]:
                             if up:
                                 out.append((tick,) + up)
                     i += size
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile, IndexError):
-        pass
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, IndexError, struct.error, EOFError, __import__("zlib").error):
+        pass                                            # (what was read before the damage is kept)
     _remember(_MAPUPS, zip_path, out, 24)
     return out
 
@@ -661,17 +681,7 @@ def edits_between(zip_path: str, tick0: int, tick1: int) -> list[list]:
     for n in names:                                    # (each part's own edits: a death or a portal inside the span
         end = start + int(((meta.get("chunks") or {}).get(n) or {}).get("duration") or 6000)   # doesn't hide the ones
         if end > tick0 and start <= tick1:                                                       # before it)
-            key = (zip_path, n)
-            data = _PARTS.get(key)
-            if data is None and key not in _BAD_PARTS:
-                try:
-                    data = _read_part(zip_path, meta, n, start)
-                except (struct.error, IndexError, ValueError, KeyError):
-                    data = None
-                if data is not None:
-                    _remember(_PARTS, key, data, 48)
-                elif os.path.isfile(zip_path):          # (damaged or not readable here: not read again; a passing
-                    _remember(_BAD_PARTS, key, True, 256)   # error, a file gone, is tried again)
+            data = _part(zip_path, meta, n, start)
             if data:
                 out += [e for e in data["edits"] if tick0 <= e[0] <= tick1 and e[1] is not None]
         start = end

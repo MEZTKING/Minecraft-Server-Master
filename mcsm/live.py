@@ -559,6 +559,10 @@ def _make_handler(live: LiveMap):
         def log_message(self, *args):  # keep the console quiet
             pass
 
+        def end_headers(self):                         # (noted: an error after this can't be a new answer)
+            self._headers_sent = True
+            super().end_headers()
+
         def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -582,6 +586,7 @@ def _make_handler(live: LiveMap):
             return self.headers.get("Sec-Fetch-Site", "") != "cross-site"
 
         def do_GET(self):  # noqa: N802
+            self._headers_sent = False                 # (this request's own: the handler serves a connection's many)
             if not self._local_ok():
                 return self._send(403, b"forbidden", "text/plain")
             path = unquote(urlparse(self.path).path)
@@ -615,6 +620,9 @@ def _make_handler(live: LiveMap):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as exc:  # noqa: BLE001 -- answered (500), not a dropped connection
+                if getattr(self, "_headers_sent", False):  # (an answer already begun: only closed)
+                    self.close_connection = True
+                    return
                 try:
                     self._send(500, json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode(), "application/json")
                 except OSError:
@@ -693,7 +701,8 @@ def _make_handler(live: LiveMap):
                 left = end - start + 1
                 while left > 0:
                     chunk = fh.read(min(left, 1 << 20))
-                    if not chunk:
+                    if not chunk:                      # (shorter than promised: this connection can't go on)
+                        self.close_connection = True
                         break
                     self.wfile.write(chunk)
                     left -= len(chunk)

@@ -160,12 +160,21 @@ def open_ledger(path: str | None) -> Ledger | None:
     """A Ledger database, opened once (None when there is none or it can't be read)."""
     if not path:
         return None
-    if path not in _OPEN:
-        try:
-            _OPEN[path] = Ledger(path)
-        except (sqlite3.Error, OSError, ValueError):
-            _OPEN[path] = None
-    return _OPEN[path]
+    import time
+    try:
+        st = os.stat(path)
+        stamp = (st.st_size, st.st_mtime)
+    except OSError:
+        return None
+    got = _OPEN.get(path)
+    if got is not None and (got[0] == stamp and (got[1] is not None or time.time() - got[2] < 300)):
+        return got[1]                                    # (the same file; a failure tried again after 5 minutes)
+    try:
+        lg = Ledger(path)
+    except Exception:                                    # (copied half-way, locked, damaged: none for now)
+        lg = None
+    _OPEN[path] = (stamp, lg, time.time())
+    return lg
 
 
 # ---------------------------------------------------------------- who built what
