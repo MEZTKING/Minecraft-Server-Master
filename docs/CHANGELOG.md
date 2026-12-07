@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **1-key Keyframe Hotkeys for ALL elements (`0.7.5`, all MC versions `1.21.5`–`26.2`)**: press `K` (Camera),
+    `R` (Camera Orbit), `E` (Track Entity), `H` (Camera Shake), `V` (FOV), `G` (Speed), `L` (Timelapse), `T`
+    (Time of day), or `F` (Freeze) anywhere in Flashback (or click them in `Keys & Guide` / `MCSM -> + Add Keyframe`).
+    Direct types drop immediately; interactive types open Flashback's native value popup, auto-create the track,
+    integrate with Flashback Undo/Redo, and ignore typing in text fields (Audio Track intentionally skipped).
   - **1-key `K` Camera Keyframe shortcut (`0.7.4`)**: press `K` anywhere in Flashback (or click `+ Cam Key (K)` in the
     MCSM header/menu) to drop a native Flashback Camera Keyframe at the playhead — auto-creates the Camera track if
     needed, integrates with Flashback Undo/Redo, ignores typing in text fields, and works across ALL MC versions

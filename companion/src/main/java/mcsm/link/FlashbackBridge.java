@@ -783,31 +783,104 @@ public final class FlashbackBridge {
         }
     }
 
+    public static final class KeyframeTriggerResult {
+        public final String error;
+        public final boolean inserted;
+        public final Object popup;
+        public final int tick;
+        public final String typeSimpleName;
+
+        KeyframeTriggerResult(String error, boolean inserted, Object popup, int tick, String typeSimpleName) {
+            this.error = error;
+            this.inserted = inserted;
+            this.popup = popup;
+            this.tick = tick;
+            this.typeSimpleName = typeSimpleName;
+        }
+    }
+
     /**
-     * Drops a Flashback Camera Keyframe at the current playhead tick using the exact current
-     * camera position/rotation (auto-creating a Camera track if none exists yet). Works on both
-     * Flashback 0.39.x (MC 1.21.5–1.21.11) and 0.40+ (MC 26.1+).
-     *
-     * @return empty string on success, or an error message on failure.
+     * Triggers creation of any Flashback keyframe type at the current playhead tick.
+     * Direct types (Camera, first Timelapse) are inserted immediately; interactive types
+     * (Orbit, Track Entity, Shake, FOV, Speed, Time of Day, Freeze, 2nd+ Timelapse) return
+     * Flashback's native {@code KeyframeCreatePopup} to be rendered cleanly in ImGui.
+     * Works identically on Flashback 0.39.x (MC 1.21.5–1.21.11) and 0.40+ (MC 26.1+).
      */
     @SuppressWarnings("unchecked")
-    public static String addCameraKeyframeAtPlayhead() {
+    public static KeyframeTriggerResult triggerKeyframeAtPlayhead(String typeSimpleName) {
+        ensureResolved();
+        Object es = editorState();
+        if (es == null) return new KeyframeTriggerResult("No replay open", false, null, 0, typeSimpleName);
+        if (mAcquireWrite == null || mRelease == null || mGetCurrentScene == null
+                || fSceneTracks == null || fTrackType == null || ctorKeyframeTrack == null) {
+            return new KeyframeTriggerResult("Flashback scene API unavailable", false, null, 0, typeSimpleName);
+        }
+        int tick = currentTick();
+        try {
+            Class<?> typeCls = Class.forName("com.moulberry.flashback.keyframe.types." + typeSimpleName);
+            Object typeInst = typeCls.getField("INSTANCE").get(null);
+            Object direct = typeCls.getMethod("createDirect").invoke(typeInst);
+            if (direct != null) {
+                String err = insertKeyframeOnTrack(typeSimpleName, tick, direct);
+                return new KeyframeTriggerResult(err, err.isEmpty(), null, tick, typeSimpleName);
+            }
+            // Mirror Flashback's TimelineWindow: first Timelapse keyframe drops tick 0 directly
+            if ("TimelapseKeyframeType".equals(typeSimpleName) && isTrackEmptyForType(es, typeInst)) {
+                Class<?> tlCls = Class.forName("com.moulberry.flashback.keyframe.impl.TimelapseKeyframe");
+                Object tlKf = tlCls.getConstructor(int.class).newInstance(0);
+                String err = insertKeyframeOnTrack(typeSimpleName, tick, tlKf);
+                return new KeyframeTriggerResult(err, err.isEmpty(), null, tick, typeSimpleName);
+            }
+            Object popup = typeCls.getMethod("createPopup").invoke(typeInst);
+            if (popup != null) {
+                return new KeyframeTriggerResult("", false, popup, tick, typeSimpleName);
+            }
+            return new KeyframeTriggerResult("Keyframe type '" + typeSimpleName + "' cannot be created directly", false, null, tick, typeSimpleName);
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return new KeyframeTriggerResult("Keyframe failed: " + c.getMessage(), false, null, tick, typeSimpleName);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean isTrackEmptyForType(Object es, Object typeInst) {
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return true;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            for (Object tr : tracks) {
+                if (fTrackType.get(tr) == typeInst) {
+                    java.util.Map<?, ?> kfs = (java.util.Map<?, ?>) fTrackKeyframes.get(tr);
+                    return kfs == null || kfs.isEmpty();
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return true;
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Inserts a constructed Flashback {@code Keyframe} onto the matching track (auto-creating
+     * the track if none exists yet), registering it with Flashback's Undo/Redo history.
+     */
+    @SuppressWarnings("unchecked")
+    public static String insertKeyframeOnTrack(String typeSimpleName, int tick, Object keyframe) {
         ensureResolved();
         Object es = editorState();
         if (es == null) return "No replay open";
-        if (mAcquireWrite == null || mRelease == null || mGetCurrentScene == null
-                || fSceneTracks == null || fTrackType == null || ctorKeyframeTrack == null) {
-            return "Flashback scene API unavailable";
-        }
-        int tick = currentTick();
         long stamp = 0L;
         try {
-            Class<?> camTypeCls = Class.forName("com.moulberry.flashback.keyframe.types.CameraKeyframeType");
-            Object camType = camTypeCls.getField("INSTANCE").get(null);
-            Object kf = camTypeCls.getMethod("createDirect").invoke(camType);
-            if (kf == null) return "Could not capture camera keyframe";
-
+            Class<?> typeCls = Class.forName("com.moulberry.flashback.keyframe.types." + typeSimpleName);
+            Object typeInst = typeCls.getField("INSTANCE").get(null);
             Class<?> kfBaseCls = Class.forName("com.moulberry.flashback.keyframe.Keyframe");
+
             stamp = (long) mAcquireWrite.invoke(es);
             Object scene = mGetCurrentScene.invoke(es, stamp);
             if (scene == null) return "No active Flashback scene";
@@ -817,8 +890,7 @@ public final class FlashbackBridge {
             int fallbackIdx = -1;
             for (int i = 0; i < tracks.size(); i++) {
                 Object tr = tracks.get(i);
-                Object kt = fTrackType.get(tr);
-                if (kt == camType) {
+                if (fTrackType.get(tr) == typeInst) {
                     if (fTrackEnabled == null || fTrackEnabled.getBoolean(tr)) {
                         chosenIdx = i;
                         break;
@@ -828,22 +900,26 @@ public final class FlashbackBridge {
             }
             if (chosenIdx < 0) chosenIdx = fallbackIdx;
             if (chosenIdx < 0) {
-                Object newTrack = ctorKeyframeTrack.newInstance(camType);
+                Object newTrack = ctorKeyframeTrack.newInstance(typeInst);
                 tracks.add(newTrack);
                 chosenIdx = tracks.size() - 1;
             }
             Method setKf = scene.getClass().getMethod("setKeyframe", int.class, int.class, kfBaseCls);
-            setKf.invoke(scene, chosenIdx, tick, kf);
+            setKf.invoke(scene, chosenIdx, tick, keyframe);
             if (mMarkDirty != null) mMarkDirty.invoke(es);
             return "";
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
-            return "Camera keyframe failed: " + c.getMessage();
+            return "Keyframe insert failed: " + c.getMessage();
         } finally {
             if (stamp != 0L) {
                 try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
             }
         }
+    }
+
+    public static String addCameraKeyframeAtPlayhead() {
+        return triggerKeyframeAtPlayhead("CameraKeyframeType").error;
     }
 
     /** Replaces {@code trackName} with multiple (tick -> audioPath) clips (used for Split at playhead). */

@@ -39,11 +39,11 @@ A complete log of the real-world issues hit while building and using **Minecraft
 - **Root cause:** `fbpanel.set_music(..., None)` only cleared legacy `doc["music"]` and left `doc["songs"]` intact, and only removed `"mcsm music"` from `editor_states` instead of all `"mcsm: ..."` tracks.
 - **Solution (`mcsm/fbpanel.py`, `mcsm/videomusic.py`):** Cleared both `doc["music"]` and `doc["songs"]`, and removed all `mcsm*` audio tracks from `editor_states`, verified with a regression test.
 
-### 1.6 No fast keyboard shortcut to add Camera Keyframes (especially on `1.21.5`–`1.21.11`)
-- **Problem:** Trying to bind `Add Camera Keyframe` under `Preferences` showed only Export Filename / Interpolation / Advanced settings; older Flashback `0.39.10` (`1.21.5`–`1.21.11`) didn't even have a `Keybinds` menu at all, and on `0.40+` (`26.1+`) `Keybinds` is its own top-bar menu item where `Add Camera Keyframe` is unbound by default.
-- **Solution (`0.7.4`, commit `e8d5a5c`):**
-  - Built a native **1-key `K` shortcut** (plus `+ Cam Key (K)` button in the MCSM panel header and top `MCSM` menu) directly into `mcsm-link` (`FlashbackBridge.addCameraKeyframeAtPlayhead()` + `ImGuiBridge.isKeyPressed` / `wantTextInput`).
-  - Works identically on **all** MC versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`), auto-creates a `Camera` track if needed, integrates with Flashback's native `Ctrl+Z`/`Ctrl+Y` Undo/Redo, and ignores keystrokes while typing in text fields.
+### 1.6 No fast keyboard shortcuts to add Keyframes (especially on `1.21.5`–`1.21.11`)
+- **Problem:** Trying to bind `Add Camera Keyframe` under `Preferences` showed only Export Filename / Interpolation / Advanced settings; older Flashback `0.39.10` (`1.21.5`–`1.21.11`) didn't even have a `Keybinds` menu at all, and on `0.40+` (`26.1+`) `Keybinds` is its own top-bar menu item where only Camera had a bindable slot.
+- **Solution (`0.7.4`–`0.7.5`):**
+  - Built native **1-key hotkeys for all 9 Flashback keyframe types** (excluding Audio Track) directly into `mcsm-link` (`FlashbackBridge.triggerKeyframeAtPlayhead()` + `McsmPanel` floating popup renderer): `K` (Camera), `R` (Camera Orbit), `E` (Track Entity), `H` (Camera Shake), `V` (FOV), `G` (Speed), `L` (Timelapse), `T` (Time of day), and `F` (Freeze).
+  - Works identically on **all** MC versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`), auto-creates tracks if needed, integrates with Flashback's native `Ctrl+Z`/`Ctrl+Y` Undo/Redo, and ignores keystrokes while typing in text fields.
 
 ### 1.7 Missing custom item texture (`hsj:queens_eye`) in Flashback `26.1.2` and `26.2`
 - **Problem:** Custom Hero's Journey items showed missing pink/black textures when playing back server replays in Flashback.

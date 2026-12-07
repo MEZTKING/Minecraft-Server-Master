@@ -55,6 +55,25 @@ public final class McsmPanel {
     private static long pendingAutoApplyAtMs = 0L;
     private static String camKeyToast = "";
     private static long camKeyToastUntilMs = 0L;
+
+    // Active Flashback native keyframe creation popup (for Orbit, Track Entity, Shake, FOV, Speed, Timelapse, Time of Day, Freeze)
+    private static Object activeKfPopup = null;
+    private static String activeKfLabel = "";
+    private static String activeKfTypeSimple = "";
+    private static int activeKfTick = 0;
+
+    private record KfShortcut(String keyLabel, int glfwKey, String label, String typeSimpleName, String desc) {}
+    private static final KfShortcut[] KF_SHORTCUTS = {
+            new KfShortcut("K", 75, "Camera", "CameraKeyframeType", "Drop Camera keyframe here"),
+            new KfShortcut("R", 82, "Camera Orbit", "CameraOrbitKeyframeType", "Add Camera Orbit keyframe"),
+            new KfShortcut("E", 69, "Track Entity", "TrackEntityKeyframeType", "Add Track Entity keyframe"),
+            new KfShortcut("H", 72, "Camera Shake", "CameraShakeKeyframeType", "Add Camera Shake keyframe"),
+            new KfShortcut("V", 86, "FOV", "FOVKeyframeType", "Add FOV keyframe"),
+            new KfShortcut("G", 71, "Speed", "SpeedKeyframeType", "Add Speed keyframe"),
+            new KfShortcut("L", 76, "Timelapse", "TimelapseKeyframeType", "Add Timelapse keyframe"),
+            new KfShortcut("T", 84, "Time of day", "TimeOfDayKeyframeType", "Add Time of Day keyframe"),
+            new KfShortcut("F", 70, "Freeze", "FreezeKeyframeType", "Add Freeze keyframe"),
+    };
     private static final java.util.concurrent.ExecutorService AUDIO_WORKER =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "mcsm-audio-dsp");
@@ -81,8 +100,13 @@ public final class McsmPanel {
                 }
                 if (FlashbackBridge.isReplayOpen()) {
                     ImGuiBridge.separator();
-                    if (ImGuiBridge.menuItem("+ Add Camera Keyframe (K)")) {
-                        triggerAddCameraKeyframe();
+                    if (ImGuiBridge.beginMenu("+ Add Keyframe")) {
+                        for (KfShortcut s : KF_SHORTCUTS) {
+                            if (ImGuiBridge.menuItem(s.label + "  (" + s.keyLabel + ")")) {
+                                triggerKeyframeShortcut(s);
+                            }
+                        }
+                        ImGuiBridge.endMenu();
                     }
                     if (ImGuiBridge.menuItem("+ Place In-World Caption Where Looking")) {
                         SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", true);
@@ -126,12 +150,20 @@ public final class McsmPanel {
             boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
             MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), FlashbackBridge.isExporting(), videoSec);
 
-            // Global 1-key shortcut: press K (when not typing in a text box) to drop a Camera Keyframe!
-            if (!ImGuiBridge.wantTextInput()
-                    && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()
-                    && ImGuiBridge.isKeyPressed(75 /* GLFW_KEY_K */)) {
-                triggerAddCameraKeyframe();
+            // Global 1-key keyframe hotkeys (works on ALL MC versions 1.21.5–26.2; ignores typing & modifiers)
+            if (activeKfPopup == null
+                    && !ImGuiBridge.wantTextInput()
+                    && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()) {
+                for (KfShortcut s : KF_SHORTCUTS) {
+                    if (ImGuiBridge.isKeyPressed(s.glfwKey)) {
+                        triggerKeyframeShortcut(s);
+                        break;
+                    }
+                }
             }
+
+            // Render active Flashback keyframe creation popup (if any) even if main MCSM panel is closed
+            renderActiveKeyframePopup();
 
             if (!panelOpen) return;
 
@@ -1731,6 +1763,22 @@ public final class McsmPanel {
             ImGuiBridge.endChild();
             return;
         }
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "MCSM KEYFRAME HOTKEYS (ALL MC VERSIONS)");
+        for (int i = 0; i < KF_SHORTCUTS.length; i++) {
+            KfShortcut s = KF_SHORTCUTS[i];
+            ImGuiBridge.pushID(9100 + i);
+            if (ImGuiBridge.smallButton(s.keyLabel)) {
+                triggerKeyframeShortcut(s);
+            }
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-14s", s.label));
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textWrapped(s.desc);
+            ImGuiBridge.popID();
+        }
+        ImGuiBridge.textColored(0.70f, 0.70f, 0.75f, 1.0f, "Click any key button above or press the key while flying (ignored while typing).");
+
+        ImGuiBridge.separator();
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "FLASHBACK TIMELINE & PLAYBACK");
         drawKeyRow("P", "Play / Pause replay");
         drawKeyRow("Left / Right", "Step 1 tick (Ctrl = 5 ticks)");
@@ -1781,14 +1829,59 @@ public final class McsmPanel {
     }
 
     private static void triggerAddCameraKeyframe() {
-        String err = FlashbackBridge.addCameraKeyframeAtPlayhead();
-        int t = FlashbackBridge.currentTick();
-        if (err.isEmpty()) {
-            camKeyToast = "Added Camera keyframe at tick " + t + " (" + fmtTick(t) + ")";
-        } else {
-            camKeyToast = err;
+        triggerKeyframeShortcut(KF_SHORTCUTS[0]);
+    }
+
+    private static void triggerKeyframeShortcut(KfShortcut s) {
+        FlashbackBridge.KeyframeTriggerResult res = FlashbackBridge.triggerKeyframeAtPlayhead(s.typeSimpleName);
+        if (!res.error.isEmpty()) {
+            camKeyToast = res.error;
+            camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+            return;
         }
-        camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        if (res.inserted) {
+            camKeyToast = "Added " + s.label + " keyframe at tick " + res.tick + " (" + fmtTick(res.tick) + ")";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+            return;
+        }
+        if (res.popup != null) {
+            activeKfPopup = res.popup;
+            activeKfLabel = s.label;
+            activeKfTypeSimple = s.typeSimpleName;
+            activeKfTick = res.tick;
+        }
+    }
+
+    private static void renderActiveKeyframePopup() {
+        if (activeKfPopup == null) return;
+        if (ImGuiBridge.isKeyPressed(256 /* GLFW_KEY_ESCAPE */)) {
+            activeKfPopup = null;
+            return;
+        }
+        ImGuiBridge.setNextWindowSizeFirstUse(310f, 220f);
+        if (ImGuiBridge.begin("Add " + activeKfLabel + " Keyframe (" + fmtTick(activeKfTick) + ")###mcsm_kf_popup")) {
+            try {
+                Object created = activeKfPopup.getClass().getMethod("render").invoke(activeKfPopup);
+                if (created != null) {
+                    String err = FlashbackBridge.insertKeyframeOnTrack(activeKfTypeSimple, activeKfTick, created);
+                    camKeyToast = err.isEmpty()
+                            ? ("Added " + activeKfLabel + " keyframe at tick " + activeKfTick + " (" + fmtTick(activeKfTick) + ")")
+                            : err;
+                    camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+                    activeKfPopup = null;
+                }
+            } catch (Throwable t) {
+                Throwable c = t.getCause() != null ? t.getCause() : t;
+                camKeyToast = "Popup error: " + c.getMessage();
+                camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                activeKfPopup = null;
+            }
+            ImGuiBridge.separator();
+            if (ImGuiBridge.smallButton("Cancel (Esc)")) {
+                activeKfPopup = null;
+            }
+        }
+        ImGuiBridge.end();
     }
 
     private static String fmtTick(int tick) {
