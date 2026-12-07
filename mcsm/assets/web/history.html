@@ -45,11 +45,13 @@ input[type=text] { font: inherit; padding: 4px 8px; border-radius: 6px; border: 
 button:disabled { opacity: .5; cursor: default; }
 #hl li, #moments li { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); margin-top: 6px; }
 #moments li.active { border-color: var(--accent); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
-#moments li.viewed:not(.active) { border-left: 3px solid color-mix(in srgb, var(--text-2) 55%, transparent); }
+#moments li.live:not(.active) { border-color: #3fb950; border-left: 3px solid #3fb950; background: color-mix(in srgb, #3fb950 14%, transparent); }
+#moments li.viewed:not(.active):not(.live) { border-left: 3px solid color-mix(in srgb, var(--text-2) 55%, transparent); }
 #moments li.norec { opacity: .55; }
 #moments .mood { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 6px; margin-right: 5px;
   vertical-align: 1px; text-transform: uppercase; letter-spacing: .03em; }
 #moments .mood.now { background: var(--accent); color: #fff; }
+#moments .mood.live { background: #2ea043; color: #fff; }
 #moments .mood.seen { background: var(--chip); color: var(--text-2); }
 #mActiveBar { position: sticky; top: 0; z-index: 3; margin-top: 8px; padding: 6px 8px; border-radius: 6px;
   border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 20%, #1b1e24); font-size: 12px; }
@@ -4473,6 +4475,7 @@ function renderPanel() {
   }
   if (!recs.children.length) recs.innerHTML = `<li class="empty">No recording covers this moment.</li>`;
   renderServerAt(T);
+  if (typeof syncPlayingMoment === "function") syncPlayingMoment();
 }
 
 // What the server ran at time T: the first backup taken at or after T (as for the terrain),
@@ -5016,6 +5019,42 @@ async function loadMoments() {
   renderMoments();
 }
 let activeMomentId = null, activeMomentMode = "", viewedMoments = new Set(), lastMomentList = [];
+let liveMomentIds = new Set(), liveMomentKey = "", livePrimaryId = null;
+function currentPlayheadMoments() {
+  const src = lastMomentList.length ? lastMomentList : MOM;
+  const hits = src.filter(m => T >= m.start && T <= m.end);
+  // Most specific (shortest) moment first so a 45s event wins over a 1h journey
+  hits.sort((a, b) => (a.end - a.start) - (b.end - b.start));
+  return hits;
+}
+function syncPlayingMoment() {
+  const hits = currentPlayheadMoments();
+  const isMoving = !!(playing || RELIVE.on);
+  const key = (isMoving ? "1:" : "0:") + hits.map(m => m.id).join(",");
+  if (key === liveMomentKey) return;
+  liveMomentKey = key;
+  liveMomentIds = new Set(hits.map(m => m.id));
+  livePrimaryId = hits.length ? hits[0].id : null;
+  for (const li of document.querySelectorAll("#moments li[data-mid]")) {
+    const mid = li.dataset.mid;
+    const isLive = liveMomentIds.has(mid);
+    const isAct = mid === activeMomentId;
+    li.classList.toggle("live", isLive);
+    let badge = li.querySelector(".mood.live");
+    if (isLive && !isAct) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "mood live";
+        const tDiv = li.querySelector(".t");
+        if (tDiv) tDiv.insertBefore(badge, tDiv.querySelector(".score")?.nextSibling || tDiv.firstChild);
+      }
+      badge.textContent = isMoving ? "▶ playing now" : "● here now";
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+  updateActiveMomentBar();
+}
 function playMomentItem(m) {
   setActiveMoment(m, "Playing");
   const who = momentPlayer(m);
@@ -5038,13 +5077,20 @@ function setActiveMoment(m, mode) {
 function updateActiveMomentBar() {
   const bar = $("#mActiveBar");
   if (!bar) return;
-  if (!activeMomentId) { bar.hidden = true; return; }
-  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
-  const m = idx >= 0 ? lastMomentList[idx] : MOM.find(x => x.id === activeMomentId);
+  // Show clicked moment if still active at T (or nothing else is at T), else show the live moment at T!
+  const clickedHere = activeMomentId && liveMomentIds.has(activeMomentId);
+  const showId = (clickedHere || !livePrimaryId) ? (activeMomentId || livePrimaryId) : livePrimaryId;
+  if (!showId) { bar.hidden = true; return; }
+  const idx = lastMomentList.findIndex(x => x.id === showId);
+  const m = idx >= 0 ? lastMomentList[idx] : MOM.find(x => x.id === showId);
   if (!m) { bar.hidden = true; return; }
   bar.hidden = false;
+  bar.dataset.mid = m.id;
   const posTag = idx >= 0 ? `#${idx + 1} of ${lastMomentList.length}` : "outside filter";
-  $("#mActiveTitle").textContent = `${activeMomentMode}: ${m.title}`;
+  const prefix = (showId === activeMomentId && activeMomentMode)
+    ? activeMomentMode
+    : ((playing || RELIVE.on) ? "Playing now" : "At playhead");
+  $("#mActiveTitle").textContent = `${prefix}: ${m.title}`;
   $("#mActiveMeta").textContent = `${posTag} · ${fmtShort(m.start)} · ${hms(m.end - m.start)}` + (m.mc ? ` · MC ${m.mc}` : "");
   const nxt = $("#mActiveNext");
   if (nxt) nxt.disabled = !(idx >= 0 && idx + 1 < lastMomentList.length);
@@ -5081,7 +5127,9 @@ function renderMoments() {
     li.dataset.mid = m.id;
     if (!m.recordings.length) li.classList.add("norec");
     const isAct = m.id === activeMomentId;
+    const isLive = liveMomentIds.has(m.id);
     if (isAct) li.classList.add("active");
+    else if (isLive) li.classList.add("live");
     else if (viewedMoments.has(m.id)) li.classList.add("viewed");
     li.title = m.why.join("\n") + "\n\n" + m.events.slice(0, 12).map(e => `${new Date(e.t).toLocaleTimeString()}  ${e.text}`).join("\n")
       + (m.events.length > 12 ? `\n… ${m.events.length - 12} more` : "");
@@ -5089,6 +5137,7 @@ function renderMoments() {
     const sc = document.createElement("span"); sc.className = "score"; sc.textContent = `#${i + 1} · ${m.score}`;
     t.append(sc);
     if (isAct) { const b = document.createElement("span"); b.className = "mood now"; b.textContent = activeMomentMode === "Reliving" ? "● reliving" : "▶ playing"; t.append(b); }
+    else if (isLive) { const b = document.createElement("span"); b.className = "mood live"; b.textContent = (playing || RELIVE.on) ? "▶ playing now" : "● here now"; t.append(b); }
     else if (viewedMoments.has(m.id)) { const b = document.createElement("span"); b.className = "mood seen"; b.textContent = "seen"; t.append(b); }
     if (m.mood) { const b = document.createElement("span"); b.className = "mood " + m.mood;
       b.textContent = m.mood === "celebration" ? "celebration" : "sad"; b.title = (m.tags || []).join(", "); t.append(b); }
@@ -5137,15 +5186,17 @@ function renderMoments() {
   $("#mMore").hidden = list.length <= momShown;
 }
 if ($("#mActiveScroll")) $("#mActiveScroll").onclick = () => {
-  if (!activeMomentId) return;
-  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
+  const showId = ($("#mActiveBar") && $("#mActiveBar").dataset.mid) || activeMomentId || livePrimaryId;
+  if (!showId) return;
+  const idx = lastMomentList.findIndex(x => x.id === showId);
   if (idx >= momShown) { momShown = idx + 10; renderMoments(); }
-  const el = document.querySelector(`#moments li[data-mid="${CSS.escape(activeMomentId)}"]`);
+  const el = document.querySelector(`#moments li[data-mid="${CSS.escape(showId)}"]`);
   if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
 };
 if ($("#mActiveNext")) $("#mActiveNext").onclick = () => {
-  if (!activeMomentId) return;
-  const idx = lastMomentList.findIndex(x => x.id === activeMomentId);
+  const showId = ($("#mActiveBar") && $("#mActiveBar").dataset.mid) || activeMomentId || livePrimaryId;
+  if (!showId) return;
+  const idx = lastMomentList.findIndex(x => x.id === showId);
   if (idx >= 0 && idx + 1 < lastMomentList.length) {
     if (idx + 1 >= momShown) momShown = idx + 15;
     const nxt = lastMomentList[idx + 1];
