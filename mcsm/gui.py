@@ -137,6 +137,10 @@ BUTTON_TIPS = {
     "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
     "Render Final Montage (.mp4)…": "Render all exported clips into one seamless MP4 with transitions and continuous chapter songs.",
     "Export DaVinci Resolve Timeline (.fcpxml)…": "Export this montage's clip sequence and chapter songs as a Final Cut Pro XML timeline for DaVinci Resolve.",
+    "Flashback only": "Tick only your Flashback-named Minecraft instances.",
+    "Select all": "Tick every supported Minecraft instance.",
+    "Clear": "Untick all instances.",
+    "Install checked": "Install the version-matched mcsm-link mod into every ticked instance.",
 }
 
 
@@ -1825,15 +1829,11 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         win.title("Install the Flashback add-on (mcsm-link)")
         win.transient(self.root)
-        ttk.Label(win, text="Choose a Minecraft instance with Flashback (or install into ALL supported instances at "
-                            "once). MCSM automatically picks the exact build for 1.21.5, 1.21.10, 1.21.11, and 26.1+.",
-                  wraplength=500, justify="left").pack(padx=12, pady=(12, 6), anchor="w")
+        ttk.Label(win, text="Tick one or more Minecraft instances to install into. MCSM automatically picks the "
+                            "exact build for 1.21.5, 1.21.10, 1.21.11, and 26.1+.",
+                  wraplength=520, justify="left").pack(padx=12, pady=(12, 6), anchor="w")
         usable = [i for i in insts if flashlink.bundled_mod(i.get("mc")) is not None]
-        first = next((i for i in usable
-                      if flashlink.installed_version(i["mods"]) !=
-                      os.path.basename(flashlink.bundled_mod(i.get("mc")) or "")[len(flashlink.MOD_PREFIX):-4]),
-                     usable[0] if usable else None)
-        choice = tk.StringVar(value=first["name"] if first else "")
+        checks: list[tuple[dict, tk.BooleanVar]] = []
         for i in insts:
             jar = flashlink.bundled_mod(i.get("mc"))
             have = flashlink.installed_version(i["mods"])
@@ -1842,40 +1842,45 @@ class App(ttk.Frame):
                     else f" — up to date ({have})" if have == bundled
                     else f" — has older ({have}) -> {bundled}" if have
                     else f" — ready ({bundled})")
-            rb = ttk.Radiobutton(win, text=f"{i['name']} (MC {i.get('mc') or '?'}){note}", value=i["name"],
-                                 variable=choice)
+            is_fb = "flashback" in (i["name"] or "").lower()
+            default_on = bool(jar) and (have != bundled) and (is_fb or len(usable) == 1)
+            var = tk.BooleanVar(value=default_on)
+            cb = ttk.Checkbutton(win, text=f"{i['name']} (MC {i.get('mc') or '?'}){note}", variable=var)
             if not jar:
-                rb.state(["disabled"])
-            rb.pack(padx=18, anchor="w")
+                cb.state(["disabled"])
+            else:
+                checks.append((i, var))
+            cb.pack(padx=18, anchor="w")
 
-        def go_one():
-            inst = next((i for i in usable if i["name"] == choice.get()), None)
-            if inst is None:
-                return
-            jar = flashlink.bundled_mod(inst.get("mc"))
-            if not jar:
-                return
-            if not messagebox.askyesno(APP_NAME, f"Copy {os.path.basename(jar)} into\n{inst['mods']}?\n\n"
-                                                 "Restart Minecraft afterwards.", parent=win):
-                return
-            try:
-                dst = flashlink.install_mod(inst["mods"], jar, mc=inst.get("mc"))
-            except (OSError, ValueError) as exc:
-                messagebox.showerror(APP_NAME, str(exc), parent=win)
-                return
-            win.destroy()
-            self.vid_status_var.set(f"Installed {os.path.basename(dst)} in '{inst['name']}'. Restart Minecraft to load it.")
+        # Quick selection helpers
+        qrow = ttk.Frame(win)
+        qrow.pack(padx=12, pady=(8, 0), anchor="w")
 
-        def go_all():
-            if not usable:
+        def _set_sel(mode: str) -> None:
+            for inst, var in checks:
+                if mode == "all":
+                    var.set(True)
+                elif mode == "none":
+                    var.set(False)
+                elif mode == "fb":
+                    var.set("flashback" in (inst["name"] or "").lower())
+
+        ttk.Button(qrow, text="Flashback only", command=lambda: _set_sel("fb")).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="Select all", command=lambda: _set_sel("all")).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="Clear", command=lambda: _set_sel("none")).pack(side="left")
+
+        def go_checked():
+            picked = [inst for inst, var in checks if var.get()]
+            if not picked:
+                messagebox.showinfo(APP_NAME, "Tick at least one instance first.", parent=win)
                 return
             names = "\n".join(f"  • {i['name']} (MC {i.get('mc') or '?'}) -> {os.path.basename(flashlink.bundled_mod(i.get('mc')) or '')}"
-                              for i in usable)
-            if not messagebox.askyesno(APP_NAME, f"Install the matching mcsm-link build into all {len(usable)} supported "
-                                                 f"Flashback instances?\n\n{names}\n\nClose Minecraft first.", parent=win):
+                              for i in picked)
+            if not messagebox.askyesno(APP_NAME, f"Install the matching mcsm-link build into {len(picked)} instance(s)?\n\n"
+                                                 f"{names}\n\nClose Minecraft first.", parent=win):
                 return
             ok_n, errs = 0, []
-            for inst in usable:
+            for inst in picked:
                 jar = flashlink.bundled_mod(inst.get("mc"))
                 try:
                     flashlink.install_mod(inst["mods"], jar, mc=inst.get("mc"))
@@ -1883,7 +1888,7 @@ class App(ttk.Frame):
                 except (OSError, ValueError) as exc:
                     errs.append(f"{inst['name']}: {exc}")
             win.destroy()
-            msg = f"Installed mcsm-link into {ok_n} Flashback instance(s)."
+            msg = f"Installed mcsm-link into {ok_n} instance(s). Restart Minecraft to load it."
             if errs:
                 msg += " Skipped: " + "; ".join(errs)
             self.vid_status_var.set(msg)
@@ -1891,8 +1896,7 @@ class App(ttk.Frame):
 
         row = ttk.Frame(win)
         row.pack(padx=12, pady=12, anchor="e")
-        ttk.Button(row, text="Install selected", command=go_one).pack(side="left", padx=4)
-        ttk.Button(row, text=f"Install into ALL ({len(usable)})", command=go_all).pack(side="left", padx=4)
+        ttk.Button(row, text="Install checked", command=go_checked).pack(side="left", padx=4)
         ttk.Button(row, text="Cancel", command=win.destroy).pack(side="left")
 
     def _vid_world_dir(self) -> str | None:

@@ -35,7 +35,11 @@ at the top.
     **DaVinci Resolve Final Cut Pro XML (`.fcpxml`)** timeline export.
 - **Streamlined 5-tab Desktop UI (`mcsm/gui.py`)**: reorganized into **Library**, **Find Moments**, **Flashback Studio**,
   **Montage**, and **Tools** (grouping Statistics report, Live map, Export data, legacy Flashback markers/timelapse, and
-  Video & music sync) with hover tooltips for every button.
+  Video & music sync) with hover tooltips for every button; multi-select checkboxes (`Flashback only` / `Select all` /
+  `Install checked`) in the Flashback add-on installer dialog.
+- **History Viewer polish (`history.html`)**: left sidebar dynamically stops cleanly above the bottom timeline bar
+  (`ResizeObserver` on `#timeline`) so bottom text is never covered; added **Year filter (`all years` / `2026` / `2025`)**
+  and **oldest first / newest first** sorting in the **Important moments** panel.
 
 ## 2026-12-07 — Native Flashback add-on (`mcsm-link 0.3.0`), fixed in-world captions, gatherings & triage
 

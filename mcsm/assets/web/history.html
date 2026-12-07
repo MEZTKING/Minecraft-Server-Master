@@ -34,7 +34,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
   font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 #scene { position: fixed; inset: 0; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; backdrop-filter: blur(6px); }
-#panel { position: fixed; top: 12px; left: 12px; width: 310px; max-height: calc(100% - 190px); overflow-y: auto; overflow-x: hidden; padding: 12px; }
+#panel { position: fixed; top: 12px; left: 12px; width: 310px; max-height: calc(100% - 250px); overflow-y: auto; overflow-x: hidden; padding: 12px 12px 16px; }
 #panel li, #panel .note { overflow-wrap: anywhere; }
 #panel h1 { font-size: 15px; margin: 0 0 2px; }
 h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); margin: 14px 0 4px; font-weight: 600; }
@@ -533,11 +533,12 @@ body.relive #jobs, body.clean #jobs { display: none !important; }
       <option value="keep">kept</option><option value="maybe">maybe</option><option value="skip">skipped</option>
     </select>
     <select id="mPlayer" title="Only moments with this player"><option value="">everyone</option></select>
+    <select id="mYear" title="Only moments from this year"><option value="">all years</option></select>
     <select id="mVersion" title="Only moments recorded in this Minecraft version (Flashback opens a recording only in its own version)"><option value="">any version</option></select>
   </div>
   <div class="row">
     <label title="Hide moments no recording shows (they can't be made into a video)"><input type="checkbox" id="mRec" checked> with a recording</label>
-    <select id="mOrder" title="How the list is sorted"><option value="score">best first</option><option value="time">by date</option></select>
+    <select id="mOrder" title="How the list is sorted"><option value="score">best first</option><option value="time">oldest first (by date)</option><option value="time_desc">newest first</option></select>
   </div>
   <ul id="moments"></ul>
   <div class="row"><button id="mMore" type="button" title="Show 20 more">Show more</button><span class="meta" id="mCount"></span></div>
@@ -733,6 +734,19 @@ $("#theme").onclick = () => {
 };
 $("#toggle").onclick = () => $("#panel").classList.toggle("collapsed");
 if (matchMedia("(max-width: 720px)").matches) $("#panel").classList.add("collapsed");   // phones: map first
+// Keep left sidebar cleanly above the bottom timeline bar regardless of window size or player row count
+function syncPanelHeight() {
+  const panel = $("#panel"), tl = $("#timeline");
+  if (!panel || !tl) return;
+  const tlTop = tl.getBoundingClientRect().top;
+  const pTop = panel.getBoundingClientRect().top || 12;
+  if (tlTop > pTop + 120) panel.style.maxHeight = Math.floor(tlTop - pTop - 10) + "px";
+}
+addEventListener("resize", syncPanelHeight);
+if (typeof ResizeObserver !== "undefined" && $("#timeline")) {
+  new ResizeObserver(syncPanelHeight).observe($("#timeline"));
+}
+setTimeout(syncPanelHeight, 100);
 
 // ---------- scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });   // kept: for pictures (F2)
@@ -4953,13 +4967,21 @@ async function loadMoments() {
   for (const v of [...new Set(MOM.map(m => m.mc).filter(Boolean))].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))
     vs.appendChild(new Option(`Minecraft ${v}`, v));
   vs.value = keepV;
+  const ys = $("#mYear");
+  if (ys) {
+    const keepY = ys.value; ys.replaceChildren(new Option("all years", ""));
+    const years = [...new Set(MOM.map(m => m.start ? String(new Date(m.start).getFullYear()) : "").filter(Boolean))].sort((a, b) => b.localeCompare(a));
+    for (const y of years) ys.appendChild(new Option(y, y));
+    ys.value = keepY;
+  }
   const sel = $("#mPlayer"), names = [...new Set(MOM.flatMap(m => m.players))].sort((a, b) => a.localeCompare(b));
   for (const n of names) { const o = document.createElement("option"); o.value = o.textContent = n; sel.appendChild(o); }
   renderMoments();
 }
 function renderMoments() {
-  const kind = $("#mKind").value, who = $("#mPlayer").value, rec = $("#mRec").checked, byTime = $("#mOrder").value === "time";
-  const ver = $("#mVersion").value, tri = ($("#mTriage") && $("#mTriage").value) || "";
+  const kind = $("#mKind").value, who = $("#mPlayer").value, rec = $("#mRec").checked, ord = $("#mOrder").value;
+  const byTime = ord === "time" || ord === "time_desc";
+  const ver = $("#mVersion").value, yr = ($("#mYear") && $("#mYear").value) || "", tri = ($("#mTriage") && $("#mTriage").value) || "";
   const kindOk = m => !kind || m.kinds[kind] || ((kind === "celebration" || kind === "sad") && m.mood === kind)
     || (kind === "work" && ["building", "map_art"].includes(m.mode))
     || (kind === "travel" && ["exploring", "searching", "journey"].includes(m.mode));
@@ -4969,9 +4991,12 @@ function renderMoments() {
     if (tri === "unreviewed") return !st;
     return st === tri;
   };
-  let list = MOM.filter(m => kindOk(m) && triOk(m) && (!ver || m.mc === ver) && (!who || m.players.includes(who) || m.online.includes(who))
+  let list = MOM.filter(m => kindOk(m) && triOk(m) && (!ver || m.mc === ver)
+                             && (!yr || (m.start && String(new Date(m.start).getFullYear()) === yr))
+                             && (!who || m.players.includes(who) || m.online.includes(who))
                              && (!rec || m.recordings.length));
-  if (byTime) list = [...list].sort((a, b) => a.start - b.start);
+  if (ord === "time") list = [...list].sort((a, b) => a.start - b.start);
+  else if (ord === "time_desc") list = [...list].sort((a, b) => b.start - a.start);
   const ul = $("#moments"); ul.replaceChildren();
   let day = "";
   for (const m of list.slice(0, momShown)) {
@@ -5026,7 +5051,7 @@ function renderMoments() {
   $("#mCount").textContent = `${Math.min(momShown, list.length)} of ${list.length}`;
   $("#mMore").hidden = list.length <= momShown;
 }
-for (const id of ["#mKind", "#mTriage", "#mPlayer", "#mVersion", "#mRec", "#mOrder"]) if ($(id)) $(id).onchange = () => { momShown = 20; renderMoments(); };
+for (const id of ["#mKind", "#mTriage", "#mPlayer", "#mYear", "#mVersion", "#mRec", "#mOrder"]) if ($(id)) $(id).onchange = () => { momShown = 20; renderMoments(); };
 $("#mMore").onclick = () => { momShown += 20; renderMoments(); };
 
 // ---------- timelapse of a build: look around in 3D, preview, choose the camera, make the copies ----------
