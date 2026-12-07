@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (audit round 7: the app no longer freezes or closes on a job's error or a "-05:00" time
-zone, no holes in the timelapse terrain, originals guarded; round 6: moment pieces, safe cache writes). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (the white first-person view after water or snow fixed; seven rounds of Fable audits
+fixed ~70 issues, see `docs/PARITY_LOG.md`; documents audited and shortened). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
