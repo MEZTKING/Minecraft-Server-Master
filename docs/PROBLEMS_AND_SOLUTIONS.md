@@ -50,6 +50,10 @@ A complete log of the real-world issues hit while building and using **Minecraft
 - **Root cause:** The server used the **Hero's Journey** datapack/resource pack (`hsj:*`), which was not installed or enabled in the local PrismLauncher Flashback instances.
 - **Solution:** Installed `HerosJourney-v2.0.2-Data-Resource-Pack.zip` (pack format `[84, 0]`) into `Flashback 26.1.2` and `HerosJourney-v2.0.3-Data-Resource-Pack.zip` (pack format `[88, 0]`) into `Flashback 26.2`, and enabled them in `options.txt` alongside `"vanilla"`.
 
+### 1.8 Flashback's native Audio Track right-click popup only had `Tick` and `Remove`
+- **Problem:** Right-clicking an audio waveform on Flashback's timeline gave no way to cut before/after the playhead, split, fit to export range, fade, or adjust volume without switching back to a separate panel.
+- **Solution (`0.7.6`):** Added `FlashbackAudioPopupMixin` hooking `AudioKeyframe.renderEditKeyframe` across all MC versions (`1.21.5`–`26.2`), injecting live-applying **Cut BEFORE playhead**, **Cut AFTER playhead**, **Split in 2 at playhead**, **Fit Export (In->Out)**, **Uncut full**, **Move Start**, **Quick Volume**, **Quick Fades**, **Duck 4s here**, and **Open full Audio/EQ/Lyrics panel** directly inside Flashback's timeline right-click menu (and mirrored live-applying cut buttons inside `Music & Beats`).
+
 ---
 
 ## 2. History Viewer (`history.html`) Bugs & Performance

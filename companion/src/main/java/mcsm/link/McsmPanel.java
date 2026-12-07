@@ -1135,22 +1135,20 @@ public final class McsmPanel {
         ImGuiBridge.setNextItemWidth(115f);
         if (ImGuiBridge.dragFloat("Length (0=full)", clen, 0.2f)) { m.clip_length = Math.max(0.0, Math.round(clen[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
 
-        if (ImGuiBridge.smallButton("Trim end at playhead")) {
-            if (clipRelSec > 0.2) {
-                m.clip_length = Math.round(clipRelSec * 10.0) / 10.0;
-                WorldCaptionManager.markDirty();
-                timelineAudioMsg = String.format(Locale.ROOT, "Clip length set to %.1fs (click Apply)", m.clip_length);
-            } else {
-                timelineAudioMsg = "Move playhead past clip start to trim end";
-            }
+        if (ImGuiBridge.smallButton("Cut BEFORE playhead")) {
+            if (!audioRendering) cutBeforePlayhead(doc, m, primaryTick, curTick);
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Fit to export range")) {
-            int[] exp = FlashbackBridge.exportRange();
-            double len = Math.max(0.5, (exp[1] - primaryTick) / 20.0);
-            m.clip_length = Math.round(len * 10.0) / 10.0;
-            WorldCaptionManager.markDirty();
-            timelineAudioMsg = String.format(Locale.ROOT, "Clip length fit to export end (%.1fs — click Apply)", m.clip_length);
+        if (ImGuiBridge.smallButton("Cut AFTER playhead")) {
+            if (!audioRendering) cutAfterPlayhead(doc, m, primaryTick, curTick);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Fit to export (In->Out)")) {
+            if (!audioRendering) fitClipToExport(doc, m, primaryTick);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Uncut full")) {
+            if (!audioRendering) uncutFullSong(doc, m, onTimeline, primaryTick);
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.checkbox("Loop", m.loop)) { m.loop = !m.loop; WorldCaptionManager.markDirty(); }
@@ -1674,6 +1672,246 @@ public final class McsmPanel {
             if (onTimeline) renderAndPlaceOnTimeline(doc, m, 0, true, true);
             else renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
         }
+    }
+
+    /**
+     * Drawn right inside Flashback's native AudioKeyframe right-click popup (via {@code FlashbackAudioPopupMixin}),
+     * giving instant 1-click Cut Before/After Playhead, Split, Fit to Export, Move, Volume, Fades, and Ducking!
+     */
+    public static void renderAudioPopupExtrasSafely(Object audioKeyframe) {
+        if (disabled) return;
+        try {
+            if (!ImGuiBridge.ensureInit() || !FlashbackBridge.isReplayOpen()) return;
+            WorldCaptionManager.ensureReplayLoaded();
+            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+            doc.normalize();
+            List<SidecarData.MusicConfig> songs = doc.songs;
+
+            FlashbackBridge.AudioClipInfo info = FlashbackBridge.findAudioClipInfo(audioKeyframe);
+            if (info == null) return;
+            int curTick = FlashbackBridge.currentTick();
+            int clipStartTick = info.startTick;
+
+            SidecarData.MusicConfig matched = matchSongForAudioClip(songs, info);
+
+            ImGuiBridge.separator();
+            ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f,
+                    "MCSM Audio Tools  (Playhead: " + fmtTick(curTick) + ")");
+
+            if (matched == null) {
+                ImGuiBridge.textColored(0.80f, 0.80f, 0.85f, 1.0f, "Added outside MCSM — adopt to unlock Cut / Fade / Vol:");
+                if (ImGuiBridge.smallButton("Adopt into MCSM")) {
+                    if (!info.path.isEmpty() && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(info.path))) {
+                        SidecarData.MusicConfig nm = new SidecarData.MusicConfig();
+                        nm.id = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+                        nm.file = info.path;
+                        nm.wav = info.path;
+                        nm.timeline_file = info.path;
+                        nm.name = java.nio.file.Path.of(info.path).getFileName().toString();
+                        String baseTr = !info.trackName.isEmpty() ? info.trackName : SidecarData.PanelDoc.makeTrackName(nm.name, nm.id);
+                        String uniqTr = baseTr;
+                        int n = 2;
+                        while (trackNameInUse(songs, uniqTr)) uniqTr = baseTr + " #" + (n++);
+                        nm.track_name = uniqTr;
+                        nm.volume = 0.22;
+                        nm.normalizeFields();
+                        songs.add(nm);
+                        if (doc.music == null) doc.music = nm;
+                        selectedSongId = nm.id;
+                        WorldCaptionManager.saveNow();
+                        timelineAudioMsg = "Adopted '" + nm.name + "' into MCSM!";
+                    }
+                }
+                return;
+            }
+
+            matched.normalizeFields();
+            final SidecarData.MusicConfig m = matched;
+            final String track = m.track_name;
+            final double clipRelSec = Math.max(0.0, (curTick - clipStartTick) / 20.0);
+
+            ImGuiBridge.text("Song: " + m.name);
+
+            // 1) Cut & Trim (all auto-apply immediately!)
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, "Cut & Trim:");
+            if (ImGuiBridge.smallButton(audioRendering ? "Working..." : "Cut BEFORE playhead")) {
+                if (!audioRendering) cutBeforePlayhead(doc, m, clipStartTick, curTick);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Cut AFTER playhead")) {
+                if (!audioRendering) cutAfterPlayhead(doc, m, clipStartTick, curTick);
+            }
+            if (ImGuiBridge.smallButton("Split in 2 at playhead")) {
+                if (!audioRendering) splitAtPlayhead(doc, m, clipStartTick, curTick);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Fit Export (In->Out)")) {
+                if (!audioRendering) fitClipToExport(doc, m, clipStartTick);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Uncut full")) {
+                if (!audioRendering) uncutFullSong(doc, m, true, clipStartTick);
+            }
+
+            // 2) Move clip position
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, "Move Start:");
+            if (ImGuiBridge.smallButton("-> Playhead")) {
+                nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, curTick), "moved to playhead");
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("-> Export In")) {
+                int[] exp = FlashbackBridge.exportRange();
+                nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, exp[0]), "moved to Export In");
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("-1s")) {
+                nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s");
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+1s")) {
+                nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s");
+            }
+
+            // 3) Quick Volume (perceptual 0-100%, auto-applies live)
+            float curPct = gainToSliderPct(m.volume);
+            String dbTxt = m.volume <= 0.0005 ? "Mute" : String.format(Locale.ROOT, "%.0f dB", 20.0 * Math.log10(m.volume));
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "Volume (%.0f%% / %s):", curPct, dbTxt));
+            if (ImGuiBridge.smallButton("Mute")) setVolumeNow(doc, m, true, clipStartTick, 0f);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("25%")) setVolumeNow(doc, m, true, clipStartTick, 25f);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("50%")) setVolumeNow(doc, m, true, clipStartTick, 50f);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("75%")) setVolumeNow(doc, m, true, clipStartTick, 75f);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("100%")) setVolumeNow(doc, m, true, clipStartTick, 100f);
+
+            // 4) Quick Fades & Ducking (auto-applies live)
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "Fades (In %.1fs / Out %.1fs):", m.fade_in, m.fade_out));
+            if (ImGuiBridge.smallButton("Fade In 1.5s")) setFadesNow(doc, m, true, clipStartTick, 1.5, m.fade_out);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Fade Out 2s")) setFadesNow(doc, m, true, clipStartTick, m.fade_in, 2.0);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("No Fades")) setFadesNow(doc, m, true, clipStartTick, 0.0, 0.0);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Duck 4s here")) addDuckHereNow(doc, m, true, clipStartTick, clipRelSec);
+
+            ImGuiBridge.separator();
+            if (ImGuiBridge.smallButton("Open full Audio / EQ / Lyrics panel")) {
+                selectedSongId = m.id;
+                panelOpen = true;
+            }
+            if (!timelineAudioMsg.isEmpty()) {
+                ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static SidecarData.MusicConfig matchSongForAudioClip(List<SidecarData.MusicConfig> songs,
+                                                                 FlashbackBridge.AudioClipInfo info) {
+        if (songs == null || songs.isEmpty() || info == null) return null;
+        if (!info.trackName.isEmpty()) {
+            for (SidecarData.MusicConfig s : songs) {
+                s.normalizeFields();
+                if (info.trackName.equals(s.track_name)) return s;
+            }
+        }
+        if (!info.path.isEmpty()) {
+            String norm = info.path.replace('\\', '/').toLowerCase(Locale.ROOT);
+            for (SidecarData.MusicConfig s : songs) {
+                s.normalizeFields();
+                for (String cand : new String[]{s.timeline_file, s.wav, s.file}) {
+                    if (cand != null && !cand.isEmpty() && norm.equals(cand.replace('\\', '/').toLowerCase(Locale.ROOT))) {
+                        return s;
+                    }
+                }
+                if (s.id != null && !s.id.isEmpty() && norm.contains("-" + s.id.toLowerCase(Locale.ROOT))) {
+                    return s;
+                }
+            }
+        }
+        return songs.size() == 1 ? songs.get(0) : null;
+    }
+
+    private static void cutBeforePlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                          int clipStartTick, int playheadTick) {
+        double cutSec = (playheadTick - clipStartTick) / 20.0;
+        if (cutSec <= 0.1) {
+            timelineAudioMsg = "Move playhead AFTER clip start to cut before it";
+            return;
+        }
+        double spd = Math.max(0.5, m.speed);
+        m.offset = Math.round((m.offset + cutSec * spd) * 10.0) / 10.0;
+        if (m.clip_length > 0.01) {
+            m.clip_length = Math.max(0.5, Math.round((m.clip_length - cutSec) * 10.0) / 10.0);
+        }
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, playheadTick, true, false);
+        timelineAudioMsg = String.format(Locale.ROOT, "Cut %.1fs off start -> now starts at %s!", cutSec, fmtTick(playheadTick));
+    }
+
+    private static void cutAfterPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                         int clipStartTick, int playheadTick) {
+        double keepSec = (playheadTick - clipStartTick) / 20.0;
+        if (keepSec <= 0.2) {
+            timelineAudioMsg = "Move playhead AFTER clip start to cut after it";
+            return;
+        }
+        m.clip_length = Math.round(keepSec * 10.0) / 10.0;
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, clipStartTick, true, true);
+        timelineAudioMsg = String.format(Locale.ROOT, "Cut audio cleanly at %s (length %.1fs)!", fmtTick(playheadTick), m.clip_length);
+    }
+
+    private static void fitClipToExport(SidecarData.PanelDoc doc, SidecarData.MusicConfig m, int clipStartTick) {
+        int[] exp = FlashbackBridge.exportRange();
+        int startTick = (clipStartTick >= exp[0] && clipStartTick < exp[1]) ? clipStartTick : exp[0];
+        double len = Math.max(0.5, (exp[1] - startTick) / 20.0);
+        m.clip_length = Math.round(len * 10.0) / 10.0;
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, startTick, true, false);
+        timelineAudioMsg = String.format(Locale.ROOT, "Fit '%s' to Export (%s -> %s, %.1fs)!",
+                m.name, fmtTick(startTick), fmtTick(exp[1]), m.clip_length);
+    }
+
+    private static void uncutFullSong(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                      boolean onTimeline, int clipStartTick) {
+        m.offset = 0.0;
+        m.clip_length = 0.0;
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, clipStartTick, true, onTimeline);
+        timelineAudioMsg = "Restored full uncut song '" + m.name + "'!";
+    }
+
+    private static void setFadesNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                    boolean onTimeline, int primaryTick, double fadeIn, double fadeOut) {
+        m.fade_in = Math.max(0.0, fadeIn);
+        m.fade_out = Math.max(0.0, fadeOut);
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        if (!audioRendering && FlashbackBridge.isTimelineAudioSupported()) {
+            renderAndPlaceOnTimeline(doc, m, primaryTick, true, onTimeline);
+        }
+    }
+
+    private static void addDuckHereNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                       boolean onTimeline, int primaryTick, double clipRelSec) {
+        SidecarData.DuckRegion dr = new SidecarData.DuckRegion();
+        dr.start_sec = Math.round(clipRelSec * 10.0) / 10.0;
+        dr.end_sec = Math.round((clipRelSec + 4.0) * 10.0) / 10.0;
+        dr.volume = 0.25;
+        dr.ramp_sec = 0.4;
+        m.ducks.add(dr);
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        if (!audioRendering && FlashbackBridge.isTimelineAudioSupported()) {
+            renderAndPlaceOnTimeline(doc, m, primaryTick, true, onTimeline);
+        }
+        timelineAudioMsg = String.format(Locale.ROOT, "Ducked volume to 25%% from +%.1fs to +%.1fs!", dr.start_sec, dr.end_sec);
     }
 
     private static void splitAtPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,

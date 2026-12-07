@@ -9,7 +9,8 @@
     "GameRendererMixin",
     "FlashbackPanelMixin",
     "FlashbackMenuMixin",
-    "FlashbackInputMixin"
+    "FlashbackInputMixin",
+    "FlashbackAudioPopupMixin"
   ],
   "injectors": {
     "defaultRequire": 0

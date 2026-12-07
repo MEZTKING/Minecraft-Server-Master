@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Audio Track Right-Click Cut, Trim & FX Tools (`0.7.6`)**: right-clicking any Audio waveform directly on
+    Flashback's timeline (and in `MCSM -> Music & Beats`) now adds live-applying **Cut BEFORE playhead**,
+    **Cut AFTER playhead**, **Split in 2 at playhead**, **Fit Export (In->Out)**, **Uncut full**, **Move Start**
+    (`-> Playhead`, `-> Export In`, `-1s`/`+1s`), **Quick Volume** (`Mute`/`25%`/`50%`/`75%`/`100%`), **Quick Fades**
+    (`Fade In 1.5s`, `Fade Out 2s`, `No Fades`), **Duck 4s here**, and 1-click **Adopt into MCSM** for non-MCSM clips.
   - **1-key Keyframe Hotkeys for ALL elements (`0.7.5`, all MC versions `1.21.5`–`26.2`)**: press `K` (Camera),
     `R` (Camera Orbit), `E` (Track Entity), `H` (Camera Shake), `V` (FOV), `G` (Speed), `L` (Timelapse), `T`
     (Time of day), or `F` (Freeze) anywhere in Flashback (or click them in `Keys & Guide` / `MCSM -> + Add Keyframe`).

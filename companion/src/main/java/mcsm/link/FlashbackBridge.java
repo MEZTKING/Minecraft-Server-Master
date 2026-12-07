@@ -922,6 +922,77 @@ public final class FlashbackBridge {
         return triggerKeyframeAtPlayhead("CameraKeyframeType").error;
     }
 
+    public static final class AudioClipInfo {
+        public final String trackName;
+        public final int startTick;
+        public final String path;
+
+        AudioClipInfo(String trackName, int startTick, String path) {
+            this.trackName = trackName;
+            this.startTick = startTick;
+            this.path = path;
+        }
+    }
+
+    /** Finds the track name and start tick for a specific Flashback {@code AudioKeyframe} instance. */
+    @SuppressWarnings("unchecked")
+    public static AudioClipInfo findAudioClipInfo(Object audioKeyframe) {
+        ensureResolved();
+        if (audioKeyframe == null) return null;
+        String kfPath = "";
+        try {
+            Object p = audioKeyframe.getClass().getField("path").get(audioKeyframe);
+            if (p != null) kfPath = p.toString();
+        } catch (Throwable ignored) {}
+        Object es = editorState();
+        if (es == null || mAcquireRead == null || mRelease == null || mGetCurrentScene == null) {
+            return new AudioClipInfo("", currentTick(), kfPath);
+        }
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return new AudioClipInfo("", currentTick(), kfPath);
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            AudioClipInfo byPathFallback = null;
+            for (Object tr : tracks) {
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!"audio".equalsIgnoreCase(id)) continue;
+                String trName = String.valueOf(fTrackCustomName.get(tr) == null ? "" : fTrackCustomName.get(tr));
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs == null) continue;
+                for (var e : kfs.entrySet()) {
+                    if (e.getValue() == audioKeyframe) {
+                        return new AudioClipInfo(trName, e.getKey(), kfPath);
+                    }
+                    if (byPathFallback == null && !kfPath.isEmpty() && e.getValue() != null) {
+                        try {
+                            Object p2 = e.getValue().getClass().getField("path").get(e.getValue());
+                            if (p2 != null && kfPath.equalsIgnoreCase(p2.toString())) {
+                                byPathFallback = new AudioClipInfo(trName, e.getKey(), kfPath);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            if (byPathFallback != null) return byPathFallback;
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return new AudioClipInfo("", currentTick(), kfPath);
+    }
+
+    /** Moves an audio track so its first clip starts at {@code targetTick} (preserving relative spacing). */
+    public static String moveAudioTrackToTick(String trackName, int targetTick) {
+        int[] ticks = getAudioTicksForTrack(trackName);
+        if (ticks.length == 0) return "Track not on timeline";
+        return nudgeAudioTrack(trackName, targetTick - ticks[0]);
+    }
+
     /** Replaces {@code trackName} with multiple (tick -> audioPath) clips (used for Split at playhead). */
     public static String replaceMcsmTrackClips(java.util.Map<Integer, String> clips) {
         return replaceTrackClips("mcsm music", clips);
