@@ -66,7 +66,9 @@ public final class AudioProcessor {
         cfg.start = 0.0;
         cfg.offset = 0.0;
         cfg.duration = Math.round(durationSec * 1000.0) / 1000.0;
-        cfg.volume = 1.0;
+        // Start newly added songs at a comfortable montage level (~55% on perceptual bar = ~0.22 gain / -13 dB)
+        // instead of ear-blasting full-scale 0 dBFS mastered loudness.
+        cfg.volume = 0.22;
         cfg.added_at = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
         rebuildBeats(cfg);
         return cfg;

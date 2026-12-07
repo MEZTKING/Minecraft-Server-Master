@@ -692,6 +692,7 @@ public final class FlashbackBridge {
                 kfs.put(tk, ctorAudioKeyframe.newInstance(Path.of(audioPath)));
             }
             mMarkDirty.invoke(es);
+            invalidateFlashbackAudioBuffers();
             return "";
         } catch (Throwable t) {
             return "Failed to update track: " + t.getMessage();

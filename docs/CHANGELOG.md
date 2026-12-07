@@ -19,9 +19,10 @@ at the top.
   - **Non-teleporting 3D Mouse Move**: Left-Drag slides smoothly from the current position (zero jump), Shift+Click
     snaps onto blocks/walls, Scroll adjusts distance in-place, Ctrl+Scroll resizes, Alt+Scroll rotates, Right-Click
     finishes, and `Revert` restores.
-  - **Multi-song Flashback timeline editing & DSP**: add multiple songs on independent named Flashback `AUDIO` tracks
-    with trim, loop, split at playhead, volume/pan, fade curves, ducking zones, 3-band EQ, speed, reverb, muffle, and
-    reverse; beats UI collapsed as optional.
+  - **Multi-song Flashback timeline editing & DSP (`0.7.1`)**: add multiple songs on independent named Flashback `AUDIO`
+    tracks with trim, loop, split at playhead, perceptual logarithmic volume bar (0–100% across the whole bar with live
+    dB readout, comfortable 55% / -13 dB default on import, and automatic live timeline updates on drag/presets), pan,
+    fade curves, ducking zones, 3-band EQ, speed, reverb, muffle, and reverse; beats UI collapsed as optional.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.

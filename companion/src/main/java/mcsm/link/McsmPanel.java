@@ -51,6 +51,8 @@ public final class McsmPanel {
     private static String lastGuardUuid = "";
     private static volatile String timelineAudioMsg = "";
     private static volatile boolean audioRendering = false;
+    private static String pendingAutoApplySongId = "";
+    private static long pendingAutoApplyAtMs = 0L;
     private static final java.util.concurrent.ExecutorService AUDIO_WORKER =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "mcsm-audio-dsp");
@@ -1054,18 +1056,18 @@ public final class McsmPanel {
         // Scrollable controls pane so every audio feature fits neatly above Lyrics & Beats
         ImGuiBridge.beginChild("mcsm_audio_ctrl", 0f, showLyricsOptional ? 210f : 275f, true);
 
-        // One-click presets
+        // One-click presets (auto-apply straight to Flashback timeline!)
         ImGuiBridge.text("Presets:");
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Normal")) { applyPreset(m, 1.0, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false); }
+        if (ImGuiBridge.smallButton("Normal")) { applyPreset(doc, m, onTimeline, primaryTick, 0.45, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("BG 30%")) { applyPreset(m, 0.30, 1.0, 1.5, 0, -2, 0, 1.0, "off", 0.0, false); }
+        if (ImGuiBridge.smallButton("BG Quiet")) { applyPreset(doc, m, onTimeline, primaryTick, 0.09, 1.0, 1.5, 0, -2, 0, 1.0, "off", 0.0, false); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Epic")) { applyPreset(m, 1.15, 0.5, 1.0, 4.0, 0.5, 2.5, 1.0, "off", 0.15, true); }
+        if (ImGuiBridge.smallButton("Epic")) { applyPreset(doc, m, onTimeline, primaryTick, 0.55, 0.5, 1.0, 4.0, 0.5, 2.5, 1.0, "off", 0.15, true); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Muffled")) { applyPreset(m, 0.85, 0.5, 0.5, 2.0, -3.0, -6.0, 1.0, "heavy", 0.25, false); }
+        if (ImGuiBridge.smallButton("Muffled")) { applyPreset(doc, m, onTimeline, primaryTick, 0.28, 0.5, 0.5, 2.0, -3.0, -6.0, 1.0, "heavy", 0.25, false); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Slow+Reverb")) { applyPreset(m, 0.95, 1.0, 1.5, 2.0, 0, -1.0, 0.85, "off", 0.55, false); }
+        if (ImGuiBridge.smallButton("Slow+Reverb")) { applyPreset(doc, m, onTimeline, primaryTick, 0.35, 1.0, 1.5, 2.0, 0, -1.0, 0.85, "off", 0.55, false); }
 
         // Trim & Length
         ImGuiBridge.separator();
@@ -1107,39 +1109,43 @@ public final class McsmPanel {
                     String.format(Locale.ROOT, "Song span: %.1fs -> %.1fs  (next clip Skip Intro = %.1fs)", m.offset, songEnd, songEnd));
         }
 
-        // Volume, Pan & Fades
+        // Volume, Pan & Fades — perceptual audio taper (0-100% across the whole bar, auto-applies live!)
         ImGuiBridge.separator();
-        ImGuiBridge.text("Volume, Pan & Fades:");
-        float[] vol = {(float) m.volume};
-        if (ImGuiBridge.sliderFloat("Volume (0-250%)", vol, 0.0f, 2.5f)) {
-            m.volume = Math.round(vol[0] * 100.0) / 100.0;
+        float curPct = gainToSliderPct(m.volume);
+        String dbTxt = m.volume <= 0.0005 ? "Mute" : String.format(Locale.ROOT, "%.0f dB", 20.0 * Math.log10(m.volume));
+        ImGuiBridge.text(String.format(Locale.ROOT, "Volume: %.0f%% (%s)  [auto-updates timeline]", curPct, dbTxt));
+        float[] volPct = {curPct};
+        if (ImGuiBridge.sliderFloat("##vol_pct", volPct, 0.0f, 100.0f)) {
+            m.volume = sliderPctToGain(volPct[0]);
             WorldCaptionManager.markDirty();
+            scheduleAutoApply(m.id);
         }
-        if (ImGuiBridge.smallButton("Mute")) { m.volume = 0.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("Mute")) { setVolumeNow(doc, m, onTimeline, primaryTick, 0.0f); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("25%")) { m.volume = 0.25; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("20%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 20.0f); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("50%")) { m.volume = 0.50; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("35%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 35.0f); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("75%")) { m.volume = 0.75; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("50%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 50.0f); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("100%")) { m.volume = 1.00; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("75%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 75.0f); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("150%")) { m.volume = 1.50; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.smallButton("100%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 100.0f); }
 
         float[] pan = {(float) m.pan};
         if (ImGuiBridge.sliderFloat("Pan (L -1 .. +1 R)", pan, -1.0f, 1.0f)) {
             m.pan = Math.round(pan[0] * 20.0) / 20.0;
             WorldCaptionManager.markDirty();
+            scheduleAutoApply(m.id);
         }
 
         float[] fin = {(float) m.fade_in};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.sliderFloat("Fade In", fin, 0.0f, 15.0f)) { m.fade_in = Math.round(fin[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Fade In", fin, 0.0f, 15.0f)) { m.fade_in = Math.round(fin[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
         ImGuiBridge.sameLine();
         float[] fout = {(float) m.fade_out};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.sliderFloat("Fade Out", fout, 0.0f, 15.0f)) { m.fade_out = Math.round(fout[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Fade Out", fout, 0.0f, 15.0f)) { m.fade_out = Math.round(fout[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
 
         ImGuiBridge.text("Fade curve:");
         ImGuiBridge.sameLine();
@@ -1220,10 +1226,22 @@ public final class McsmPanel {
 
         ImGuiBridge.endChild();
 
+        // Fire debounced auto-apply ~450ms after releasing Volume/Pan/Fade sliders!
+        if (!audioRendering && pendingAutoApplyAtMs > 0L && m.id.equals(pendingAutoApplySongId)
+                && System.currentTimeMillis() >= pendingAutoApplyAtMs && !ImGuiBridge.isMouseDown(0)) {
+            pendingAutoApplyAtMs = 0L;
+            if (onTimeline) {
+                renderAndPlaceOnTimeline(doc, m, 0, true, true);
+            } else {
+                renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
+            }
+        }
+
         // Big Apply button right outside scroll pane so it is always 1 click away!
         if (FlashbackBridge.isTimelineAudioSupported()) {
-            if (ImGuiBridge.button(audioRendering ? "Rendering audio..." : "Apply all audio edits to timeline track")) {
+            if (ImGuiBridge.button(audioRendering ? "Updating audio..." : "Apply all audio edits to timeline track")) {
                 if (!audioRendering) {
+                    pendingAutoApplyAtMs = 0L;
                     if (onTimeline) {
                         renderAndPlaceOnTimeline(doc, m, 0, true, true);
                     } else {
@@ -1233,10 +1251,9 @@ public final class McsmPanel {
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Reset all")) {
-                applyPreset(m, 1.0, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false);
                 m.offset = 0.0; m.clip_length = 0.0; m.pan = 0.0; m.reverse = false; m.loop = false;
                 m.fade_curve = "smooth"; m.ducks.clear();
-                WorldCaptionManager.markDirty();
+                applyPreset(doc, m, onTimeline, primaryTick, 0.22, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false);
             }
         }
 
@@ -1535,14 +1552,11 @@ public final class McsmPanel {
                         WorldCaptionManager.saveNow();
 
                         // Song 1 defaults to export start; extra songs drop right at the current playhead!
+                        // Render through AudioProcessor right away so the comfortable default volume (55%) applies immediately!
                         int tick = (replaceTarget == null && doc.songs.size() > 1)
                                 ? FlashbackBridge.currentTick()
                                 : FlashbackBridge.tickForVideoSeconds(0.0);
-                        String err = FlashbackBridge.putAudioOnTrack(cfg.track_name, cfg.timeline_file, tick, true);
-                        timelineAudioMsg = err.isEmpty()
-                                ? String.format(Locale.ROOT, "Added '%s' on track '%s' at tick %d!", cfg.name, cfg.track_name, tick)
-                                : err;
-                        audioRendering = false;
+                        renderAndPlaceOnTimeline(doc, cfg, tick, true, false);
                     });
                 } catch (Throwable t) {
                     timelineAudioMsg = "Could not load song: " + t.getMessage();
@@ -1563,14 +1577,48 @@ public final class McsmPanel {
         timelineAudioMsg = err.isEmpty() ? ("Nudged: " + okLabel) : err;
     }
 
-    private static void applyPreset(SidecarData.MusicConfig m, double vol, double fin, double fout,
+    /** Perceptual audio taper: maps linear gain [0..1] <-> smooth slider [0..100%] (gain = (pct/100)^2.5). */
+    private static float gainToSliderPct(double gain) {
+        double g = Math.max(0.0, Math.min(1.0, gain));
+        return (float) (Math.round(Math.pow(g, 1.0 / 2.5) * 100.0 * 2.0) / 2.0);
+    }
+
+    private static double sliderPctToGain(float pct) {
+        double p = Math.max(0.0, Math.min(100.0, pct)) / 100.0;
+        if (p <= 0.001) return 0.0;
+        return Math.round(Math.pow(p, 2.5) * 10000.0) / 10000.0;
+    }
+
+    private static void scheduleAutoApply(String songId) {
+        pendingAutoApplySongId = songId;
+        pendingAutoApplyAtMs = System.currentTimeMillis() + 450L;
+    }
+
+    private static void setVolumeNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                     boolean onTimeline, int primaryTick, float pct) {
+        m.volume = sliderPctToGain(pct);
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        if (!audioRendering && FlashbackBridge.isTimelineAudioSupported()) {
+            if (onTimeline) renderAndPlaceOnTimeline(doc, m, 0, true, true);
+            else renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
+        }
+    }
+
+    private static void applyPreset(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                    boolean onTimeline, int primaryTick,
+                                    double vol, double fin, double fout,
                                     double bass, double mid, double treble, double speed,
                                     String muffle, double reverb, boolean norm) {
         m.volume = vol; m.fade_in = fin; m.fade_out = fout;
         m.bass = bass; m.mid = mid; m.treble = treble;
         m.speed = speed; m.muffle = muffle; m.reverb = reverb; m.normalize = norm;
         WorldCaptionManager.markDirty();
-        timelineAudioMsg = "Preset loaded (click 'Apply all audio edits to timeline track')";
+        pendingAutoApplyAtMs = 0L;
+        if (!audioRendering && FlashbackBridge.isTimelineAudioSupported()) {
+            if (onTimeline) renderAndPlaceOnTimeline(doc, m, 0, true, true);
+            else renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
+        }
     }
 
     private static void splitAtPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
