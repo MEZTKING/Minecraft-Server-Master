@@ -1388,6 +1388,7 @@ class App(ttk.Frame):
         sb.grid(row=0, column=1, sticky="ns")
         self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_panel_music())
         self.fb_panel_tree.bind("<Delete>", lambda _e: self._vid_delete_copy())
+        self.fb_panel_tree.bind("<Button-3>", self._vid_panel_menu)
         self.fb_panel_rows: list[dict] = []
         f.rowconfigure(2, weight=1, minsize=145)
         self.after(300, self._vid_refresh_panels)
@@ -1789,6 +1790,49 @@ class App(ttk.Frame):
             if f"{r['flashback']}|{r['uuid']}" == key:
                 return r
         return None
+
+    def _vid_panel_menu(self, ev) -> None:
+        """Right-click menu on Flashback Studio rows: open replay/exports in Explorer, copy, music, delete."""
+        tree = self.fb_panel_tree
+        iid = tree.identify_row(ev.y)
+        if not iid:
+            return
+        if iid not in tree.selection():
+            tree.selection_set(iid)
+        pick = next((r for r in self.fb_panel_rows if f"{r['flashback']}|{r['uuid']}" == iid), None)
+        if not pick:
+            return
+        replay_zip = os.path.join(pick["flashback"], "replays", pick["file"])
+        exports_dir = os.path.join(pick["flashback"], "exports")
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(
+            label="Open replay in folder",
+            command=lambda: show_in_folder(replay_zip if os.path.isfile(replay_zip) else os.path.join(pick["flashback"], "replays")),
+        )
+        menu.add_command(
+            label="Open Flashback folder",
+            command=lambda: open_path(pick["flashback"]),
+        )
+        if os.path.isdir(exports_dir):
+            menu.add_command(label="Open exported videos folder", command=lambda: open_path(exports_dir))
+        menu.add_separator()
+        menu.add_command(label="Make safe copy", command=self._vid_make_copy)
+        menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
+        menu.add_command(
+            label="Remove song",
+            command=self._vid_panel_clear_music,
+            state="normal" if pick.get("has_music") else "disabled",
+        )
+        menu.add_separator()
+        menu.add_command(
+            label="Delete safe copy",
+            command=self._vid_delete_copy,
+            state="normal" if pick.get("copy") else "disabled",
+        )
+        try:
+            menu.tk_popup(ev.x_root, ev.y_root)
+        finally:
+            menu.grab_release()
 
     def _vid_sync_panel(self) -> None:
         """Write server events & moments sidecars for every replay in all Flashback folders."""
