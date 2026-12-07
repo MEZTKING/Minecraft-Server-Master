@@ -15,6 +15,14 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07 (6):** "why is it so white sometimes" (a washed-out first-person Spectate screenshot, cherry
+grove, day). Found: `fpCamera`'s water, lava, powder snow (0.623, 0.734, 0.785, 0 to 2 blocks), blindness and
+darkness fogs write into the scene's own fog and nothing put it back when they ended; it stayed until `applySky`
+next ran. Now `FPFX.fogged` notes a special fog and the sky's own is made again as soon as none applies (and when
+first person ends). Not reproduced here (no recording of that day on this PC); checked otherwise: Fancy with either
+tone in daylight is not washed out (mean brightness 89-119, saturation 0.38-0.42), the lightning flash is at most
+0.18 and only while a bolt shows, the vignette darkens (inverted, multiplied).
+
 **Owner, 2026-12-07 (5):** Fable's seventh audit (f833d83 correct; the GUI, the CLI, the exports, map3d.js,
 live.html); fixed:
 1. `gui._poll`: an exception in a job's callback skipped the re-arm, so no log, progress or "done" was handled again

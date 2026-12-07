@@ -1329,6 +1329,11 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_special_fog_undone(self):
+        """Water, lava, snow, blindness fogs: the sky's own fog made again when they end."""
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        self.assertIn("if (!special && FPFX.fogged) { FPFX.fogged = false; applySky(); }", page)
+
     def test_audit_round7_fixes(self):
         """Round 7: a negative time zone as one argument; originals guarded by any spelling; 20-byte face records."""
         import tempfile

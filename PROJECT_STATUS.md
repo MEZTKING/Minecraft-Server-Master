@@ -461,6 +461,10 @@ done until the owner confirms it; say so when reporting, and keep each item here
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings
   them back); creepers hiss when they start to swell.
 - **Death:** a player who dies tips over, then vanishes in a puff (name too) until they respawn.
+- **White view (owner: "why is it so white sometimes"):** after the player you watch through went under water,
+  into powder snow or lava, or had blindness or darkness, that fog stayed (pale or short) until the sky next
+  changed; it now goes the moment they're out. Tell me if it still happens, and when (Relive or Spectate, Fancy or
+  not, after water or snow, daytime in the open).
 - **After the seventh audit:** the app keeps working after something goes wrong when a job finishes (it used to
   stay busy); a time zone like -05:00 works in Report, Export and the History viewer (it closed the app); loading
   another server stops the history viewer first (it lost its files); no square holes in the timelapse view's and

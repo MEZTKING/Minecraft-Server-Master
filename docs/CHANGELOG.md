@@ -136,6 +136,9 @@ at the top.
 
 ## Entries
 
+- **2026-12-07:** First person: water, lava, snow, blindness and darkness fogs end when the player is out of
+  them (the view stayed white or short).
+
 - **2026-12-07:** Audit round 7: the desktop app keeps working after a job's error and with negative time zones,
   the viewer stopped before another server loads, no holes in the timelapse ground, no leftover Flashback part files,
   originals guarded by any spelling, `world-text -o` safe.

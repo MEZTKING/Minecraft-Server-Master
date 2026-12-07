@@ -6073,6 +6073,7 @@ function fpHurtRoll(R) {
 function fpCamera(R, on, scoping) {
   const now = performance.now();
   const off = () => { LIGHT.uNight.value = 0;
+    if (FPFX.fogged) { FPFX.fogged = false; applySky(); }   // (water, lava, snow, blindness fog: the sky's own again)
     if (FPFX.on) { FPFX.on = false; FPFX.warped = false; FPFX.spin = 0; camera.fov = RSET.fov; camera.updateProjectionMatrix(); }
     for (const el of $("#mcFx").children) el.style.display = "none"; };
   if (!on) return off();
@@ -6120,6 +6121,11 @@ function fpCamera(R, on, scoping) {
   // FogRenderer: in lava (orange, a block away; 5 with fire resistance) or powder snow (white, 2 away) first; then
   // blindness (5 blocks, black; easing out in its last second) or darkness (15 blocks as it fades in and out)
   const fire = effectNow(R.name, "fire_resistance"), blind = effectNow(R.name, "blindness"), dark = effectNow(R.name, "darkness");
+  // (these fogs change the scene's own; when none is on any more, the sky's own is made again - it stayed, pale or
+  // short, until the sky next changed: owner, "why is it so white sometimes")
+  const special = wet || /^minecraft:(lava|powder_snow)/.test(st) || !!blind || !!dark;
+  if (!special && FPFX.fogged) { FPFX.fogged = false; applySky(); }
+  if (special) FPFX.fogged = true;
   const fogTo = (r, g, b, near, far) => { if (!scene.fog) return; scene.fog.color.setRGB(r, g, b); scene.fog.near = near; scene.fog.far = far; scene.background = scene.fog.color; };
   if (/^minecraft:lava/.test(st)) fogTo(0.6, 0.1, 0, fire ? 0 : 0.25, fire ? 5 : 1);
   else if (/^minecraft:powder_snow/.test(st)) fogTo(0.623, 0.734, 0.785, 0, 2);
