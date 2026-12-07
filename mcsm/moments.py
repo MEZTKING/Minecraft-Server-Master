@@ -37,6 +37,7 @@ WEIGHTS = {
     "views_max": 4,              # ... counting at most this many extra points of view
     "repeat": 0.5,               # the same player's same kind again in one moment counts this much less each time
     "work": 4.0,                 # building/exploring stretches: this x log2(1 + hours), so 3 hours ~ 8
+    "gathering": 3.5,            # 3+ players physically gathered in one area (version-independent tracks)
 }
 WORK_KINDS = ("building", "map_art", "exploring", "searching", "journey")
 WORK_LABEL = {"building": "building", "map_art": "map art / flattening", "exploring": "exploring",
@@ -195,11 +196,103 @@ def find_moments(data: m.ServerData, weights: dict | None = None, tracks: dict |
                     "mc": _version(recs), "why": why})
     if tracks or builds:
         out += _work_moments(data, tracks or {}, w, sessions, replays, canon, builds)
+    if tracks:
+        out += _gathering_moments(tracks, w, sessions, replays, canon, existing=out)
     if incidents:
         out += _damage_moments(incidents, w, sessions, replays, canon)
     out += moods.stat_moments(data, canon)              # records, firsts, binges between backups
     out.sort(key=lambda x: -x["score"])
     return out
+
+
+def _gathering_moments(tracks: dict, w: dict, sessions: "_Spans", replays: "_Spans", canon,
+                       existing: list[dict] | None = None) -> list[dict]:
+    """Moments where 3+ players physically met up (even with no chat or log events)."""
+    import math
+    from . import activity
+    norm_tracks = {canon(n): p for n, p in tracks.items()}
+    gatherings = activity.find_gatherings(norm_tracks)
+    out = []
+    for g in gatherings:
+        start = g["start"] - PAD_BEFORE_MS
+        end = g["end"] + PAD_AFTER_MS
+        # Skip if already inside an overlapping high-scoring death/event moment
+        if existing and any(m0["start"] <= g["end"] and m0["end"] >= g["start"] and m0.get("score", 0) >= 8.0
+                            and "death" in (m0.get("kinds") or {}) for m0 in existing):
+            continue
+        players = g["players"]
+        online = sorted(set(sessions.overlapping(start, end)) | set(players))
+        recs = replays.overlapping(start, end)
+        views = {r.recorded_player or r.path for r in recs}
+        cover = 1 + w["per_view"] * min(w["views_max"], max(0, len(views) - 1))
+        dur_min = max(0.3, g["duration_s"] / 60.0)
+        score = w["gathering"] * max(1, g["peak_players"] - 1) * math.log2(1.0 + dur_min) * cover
+        dur_lbl = f"{round(dur_min)} min" if dur_min >= 1.5 else f"{int(round(g['duration_s']))} s"
+        who = ", ".join(players[:3]) + (f" (+{len(players) - 3})" if len(players) > 3 else "")
+        title = f"Gathering: {who} at {round(g['centre'][0])}, {round(g['centre'][2])} ({dur_lbl})"
+        why = [f"{g['peak_players']} players within 32 blocks for {dur_lbl}",
+               f"{len(recs)} recording{'s' if len(recs) != 1 else ''}"
+               + (f" from {len(views)} points of view (x{cover:g})" if cover > 1 else "")]
+        out.append({
+            "id": hashlib.sha1(f"gather|{g['dim']}|{g['start'] // 60_000}|{','.join(players[:3])}".encode()).hexdigest()[:12],
+            "start": start, "end": end, "score": round(score, 1),
+            "title": title, "kinds": {"gathering": 1}, "players": players, "events": [],
+            "mood": "celebration", "tags": ["gathering"], "online": online,
+            "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version} for r in recs],
+            "mc": _version(recs), "why": why,
+            "area": g["area"], "dim": g["dim"], "y": g["centre"][1],
+        })
+    return out
+
+
+class TriageStore:
+    """Fast per-world triage decisions for moments (``keep`` / ``skip`` / ``maybe`` + optional tag).
+
+    Stored as JSON right next to highlights (``<highlights-dir>/<world>.triage.json``) so triaging
+    hundreds of detected moments persists across runs.
+    """
+
+    STATUSES = ("keep", "skip", "maybe")
+
+    def __init__(self, path: str):
+        self.path = path
+        self._items: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        import json, os
+        if not os.path.isfile(self.path):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                self._items = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            pass
+
+    def _save(self) -> None:
+        import json, os
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        with open(self.path + ".part", "w", encoding="utf-8") as fh:
+            json.dump(self._items, fh, indent=2, sort_keys=True)
+        os.replace(self.path + ".part", self.path)
+
+    def all(self) -> dict[str, dict]:
+        return dict(self._items)
+
+    def set(self, moment_id: str, status: str | None, tag: str = "") -> dict[str, dict]:
+        mid = str(moment_id).strip()
+        if not mid:
+            raise ValueError("moment_id is required")
+        if not status:
+            self._items.pop(mid, None)
+        else:
+            if status not in self.STATUSES:
+                raise ValueError(f"status must be one of {self.STATUSES}")
+            self._items[mid] = {"status": status, "tag": str(tag or "").strip()[:40]}
+        self._save()
+        return self.all()
 
 
 def _work_moments(data: m.ServerData, tracks: dict, w: dict, sessions: "_Spans", replays: "_Spans", canon,

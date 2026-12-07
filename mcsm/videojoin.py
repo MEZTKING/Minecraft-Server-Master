@@ -203,3 +203,180 @@ def join(paths: list[str], out: str, music: str | None = None, music_start: floa
             pass
     say(f"Done: {out}")
     return p
+
+
+def _escape_drawtext(text: str) -> str:
+    return (str(text).replace("\\", "\\\\").replace(":", "\\:")
+            .replace("'", "\\'").replace("%", "\\%").replace("\n", " "))
+
+
+def render_montage(clips: list[dict], out: str, songs: list[dict] | None = None, *,
+                   transition_length: float = DEFAULT_LENGTH, say=print) -> dict:
+    """Render a multi-clip, multi-song montage with per-clip trims, per-cut transitions,
+    automatic resolution/fps normalization across Minecraft versions, and continuous chapter songs.
+
+    Each item in *clips*: ``{"video": path, "trim_start": 0.0, "trim_end": None,
+    "game_volume": 1.0, "transition": "fade", "title": "..."}``.
+    Each item in *songs*: ``{"file": path, "start_clip": 0, "end_clip": None, "offset": 0.0,
+    "volume": 0.9, "fade_in": 1.0, "fade_out": 2.0, "loop": True}``.
+    """
+    probe = find_tool("ffprobe")
+    ff = find_tool("ffmpeg")
+    if not probe or not ff:
+        raise ValueError("ffmpeg and ffprobe are required to render a montage: install ffmpeg first")
+    valid = [c for c in clips if c.get("video") and os.path.isfile(c["video"])]
+    if not valid:
+        raise ValueError("no exported video clips found to render")
+    out_abs = os.path.abspath(out)
+    if out_abs in {os.path.abspath(c["video"]) for c in valid}:
+        raise ValueError("the output video would overwrite one of the input clips: choose another filename")
+
+    infos = [_streams(probe, c["video"]) for c in valid]
+    if any("video" not in i for i in infos):
+        bad = [os.path.basename(c["video"]) for c, i in zip(valid, infos) if "video" not in i]
+        raise ValueError(f"not a video: {', '.join(bad)}")
+
+    raw_durs = [video_duration(c["video"]) or 0.0 for c in valid]
+    trims: list[tuple[float, float]] = []
+    durations: list[float] = []
+    for c, raw_d in zip(valid, raw_durs):
+        ts = max(0.0, float(c.get("trim_start") or 0.0))
+        te_raw = c.get("trim_end")
+        te = raw_d if (te_raw is None or te_raw == "") else min(raw_d, float(te_raw))
+        if te <= ts + 0.05:
+            ts, te = 0.0, max(0.1, raw_d)
+        trims.append((ts, te))
+        durations.append(max(0.1, te - ts))
+
+    trans_list = [c.get("transition") or "cut" for c in valid[:-1]]
+    cuts = _cuts(len(valid), trans_list, transition_length)
+    for i, (name, xf, d) in enumerate(cuts):
+        if xf and d > 0.85 * min(durations[i], durations[i + 1]):
+            cuts[i] = (name, xf, round(0.85 * min(durations[i], durations[i + 1]), 3))
+
+    # Compute exact timeline span of each clip after transition overlaps
+    clip_spans: list[tuple[float, float]] = []
+    cursor = 0.0
+    for i, dur in enumerate(durations):
+        start_t = cursor
+        end_t = start_t + dur
+        clip_spans.append((start_t, end_t))
+        if i < len(cuts):
+            _nm, xf, d = cuts[i]
+            cursor = end_t - (d if xf else 0.0)
+        else:
+            cursor = end_t
+    total = max(0.1, clip_spans[-1][1])
+
+    w, h = infos[0]["video"][1:3]
+    fps = infos[0]["video"][3] or "60"
+    active_songs = [s for s in (songs or []) if s.get("file") and os.path.isfile(s["file"])]
+
+    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error"]
+    for c, (ts, te) in zip(valid, trims):
+        if ts > 0.001:
+            cmd += ["-ss", f"{ts:.3f}"]
+        cmd += ["-t", f"{(te - ts):.3f}", "-i", os.path.abspath(c["video"])]
+
+    n_clips = len(valid)
+    for s in active_songs:
+        if s.get("loop", True):
+            cmd += ["-stream_loop", "-1"]
+        off = max(0.0, float(s.get("offset") or 0.0))
+        if off > 0.001:
+            cmd += ["-ss", f"{off:.3f}"]
+        cmd += ["-i", os.path.abspath(s["file"])]
+
+    parts: list[str] = []
+    for i in range(n_clips):
+        parts.append(
+            f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1,format=yuv420p,settb=AVTB[v{i}]"
+        )
+        gvol = max(0.0, min(2.0, float(valid[i].get("game_volume", 1.0))))
+        if infos[i]["audio"] and gvol > 0.001:
+            parts.append(
+                f"[{i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={gvol:.3f},atrim=duration={durations[i]:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+        else:
+            parts.append(
+                f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[i]:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+
+    vcur, acur, length = "[v0]", "[a0]", durations[0]
+    for i in range(1, n_clips):
+        _nm, xf, d = cuts[i - 1]
+        vnxt, anxt = f"[jv{i}]", f"[ja{i}]"
+        if xf:
+            parts.append(f"{vcur}[v{i}]xfade=transition={xf}:duration={d:.3f}:offset={max(0.0, length - d):.3f}{vnxt}")
+            parts.append(f"{acur}[a{i}]acrossfade=d={d:.3f}{anxt}")
+            length += durations[i] - d
+        else:
+            parts.append(f"{vcur}[v{i}]concat=n=2:v=1:a=0{vnxt}")
+            parts.append(f"{acur}[a{i}]concat=n=2:v=0:a=1{anxt}")
+            length += durations[i]
+        vcur, acur = vnxt, anxt
+
+    # Mix continuous chapter songs over the joined game audio
+    if active_songs:
+        mix_labels = [acur]
+        for si, s in enumerate(active_songs):
+            inp = n_clips + si
+            sc = max(0, min(n_clips - 1, int(s.get("start_clip") or 0)))
+            ec_raw = s.get("end_clip")
+            ec = n_clips - 1 if (ec_raw is None or ec_raw == "") else max(sc, min(n_clips - 1, int(ec_raw)))
+            t0 = clip_spans[sc][0]
+            t1 = clip_spans[ec][1]
+            span = max(0.2, t1 - t0)
+            vol = max(0.0, min(2.0, float(s.get("volume", 0.9))))
+            fi = max(0.0, min(span * 0.45, float(s.get("fade_in", 1.0))))
+            fo = max(0.0, min(span * 0.45, float(s.get("fade_out", 2.0))))
+            chain = [
+                f"aresample=48000",
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo",
+                f"atrim=duration={span:.3f}",
+                f"asetpts=PTS-STARTPTS",
+                f"volume={vol:.3f}",
+            ]
+            if fi > 0.02:
+                chain.append(f"afade=t=in:st=0:d={fi:.3f}")
+            if fo > 0.02:
+                chain.append(f"afade=t=out:st={max(0.0, span - fo):.3f}:d={fo:.3f}")
+            delay_ms = int(round(t0 * 1000.0))
+            if delay_ms > 0:
+                chain.append(f"adelay={delay_ms}|{delay_ms}")
+            lbl = f"[ms{si}]"
+            parts.append(f"[{inp}:a]" + ",".join(chain) + lbl)
+            mix_labels.append(lbl)
+        parts.append(
+            "".join(mix_labels) + f"amix=inputs={len(mix_labels)}:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+        )
+        afinal = "[aout]"
+    else:
+        afinal = acur
+
+    say(f"Rendering montage: {n_clips} clip(s), {len(active_songs)} chapter song(s), {total:.1f}s total…")
+    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+    cmd += [
+        "-filter_complex", ";".join(parts),
+        "-map", vcur, "-map", afinal,
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-t", f"{total:.3f}",
+        "-movflags", "+faststart",
+        out_abs,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise ValueError("ffmpeg montage render failed: " + (res.stderr.strip().splitlines() or ["unknown error"])[-1])
+    say(f"Done: {out_abs}")
+    return {
+        "output": out_abs,
+        "seconds": round(total, 3),
+        "clips": n_clips,
+        "songs": len(active_songs),
+        "clip_spans": [(round(a, 3), round(b, 3)) for a, b in clip_spans],
+        "size": (w, h),
+        "fps": fps,
+    }

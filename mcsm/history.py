@@ -548,6 +548,8 @@ class HistoryMap(TerrainServer):
             return self.highlights_info()
         if path == "/api/moments":
             return self.moments()
+        if path == "/api/triage":
+            return {"items": self._triage_store().all()}
         if path.startswith("/api/exact/"):           # every recorded movement in a time window: /api/exact/<from>/<to>
             try:
                 a, b = (int(v) for v in path[len("/api/exact/"):].split("/"))
@@ -2010,6 +2012,13 @@ class HistoryMap(TerrainServer):
             self._targets = fbm.version_targets(r.mc_version for r in self.data.replays)
         return self._targets
 
+    def _triage_store(self):
+        if getattr(self, "_triage", None) is None:
+            from . import moments as mo
+            base = os.path.splitext(self.highlights.path)[0]
+            self._triage = mo.TriageStore(base + ".triage.json")
+        return self._triage
+
     def api_post(self, path: str, body: dict):
         from . import highlights as hl
         if path == "/api/highlights":
@@ -2031,6 +2040,9 @@ class HistoryMap(TerrainServer):
         if path == "/api/highlights/delete":
             self.highlights.delete(str(body.get("id", "")))
             return self.highlights_info()
+        if path == "/api/triage":
+            items = self._triage_store().set(str(body.get("id", "")), body.get("status"), str(body.get("tag", "")))
+            return {"items": items}
         if path == "/api/highlights/export":
             ids = set(body.get("ids") or [])
             items = [h for h in self.highlights.list() if not ids or h["id"] in ids]
@@ -2055,6 +2067,14 @@ class HistoryMap(TerrainServer):
                                               self.data.world.get("level_name") or self._payload["title"],
                                               progress=lambda msg: job.__setitem__("message", msg),
                                               pick_dir=self.flashback_pick, copied=copied)
+                    try:
+                        from . import fbpanel
+                        fb_dirs = sorted({os.path.dirname(os.path.dirname(c["file"]))
+                                          for c in (job["result"].get("copies") or []) if c.get("file")})
+                        if fb_dirs:
+                            fbpanel.write_all(self.data, fb_dirs, say=lambda _m: None)
+                    except Exception:
+                        pass
                 except Exception as exc:                  # noqa: BLE001 -- shown on the page
                     job["error"] = str(exc)
                 finally:
@@ -2154,6 +2174,11 @@ class HistoryMap(TerrainServer):
         fbm.install_editor_state(fb, meta["uuid"], {"scenes": [{"name": f"From {when}", "keyframeTracks": [],
                                  "exportStartTicks": a, "exportEndTicks": a + 1200, "history": {"entries": [], "position": 0}}],
                                  "sceneIndex": 0})
+        try:
+            from . import fbpanel
+            fbpanel.write_all(self.data, [fb], say=lambda _m: None)
+        except Exception:
+            pass
         started = None
         if installed:
             pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == os.path.abspath(fb)), None)

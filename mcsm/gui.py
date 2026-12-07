@@ -108,12 +108,35 @@ BUTTON_TIPS = {
                               "is the app's 3D map seen through your edit's camera, with the players, so you can "
                               "place texts and the song first, then put them in Flashback and export once.",
     "Open": "Open the live editor on the chosen Flashback scene.",
-    "Install the Flashback link…": "Copy the small companion mod into the Minecraft instance that has Flashback, so "
-                                   "the editor can show the real Minecraft picture (you choose the instance and "
-                                   "confirm first).",
+    "Install the Flashback add-on…": "Copy the MCSM add-on mod into a Minecraft instance that has Flashback, "
+                                     "adding an in-Flashback panel for world-anchored 3D captions, server events "
+                                     "& moments, and export-time music & beats.",
+    "Sync events to Flashback": "Write server events and moments into flashback/mcsm/<uuid>.json for every "
+                                "recording in your Flashback folders (preserves existing captions and music).",
+    "Attach music to replay…": "Detect BPM & beats for a song and attach it to a Flashback replay for "
+                               "un-warped export-time playback inside Flashback.",
     "Install": "Copy the companion mod into the chosen instance's mods folder.",
     "Chat & events as subtitles": "Write subtitle files with the chat, joins, deaths and advancements at the right "
                                   "moments of the video.",
+    "Subtitles": "Write subtitle files (.srt / .ass) with chat, joins, deaths and advancements synced to the finished video.",
+    "Make safe copy": "Duplicate the selected Flashback replay into a safe copy with a new UUID (originals stay untouched).",
+    "Make Safe Copy": "Create a safe editable Flashback copy for the selected clip (originals stay untouched).",
+    "Attach / change song…": "Attach or replace a song on the selected Flashback replay (offers to make a safe copy first).",
+    "Remove song": "Remove the attached song from the selected replay or montage chapter list.",
+    "+ New montage…": "Create a new year-in-review montage project (e.g. '2026 Montage' or '2025 Montage').",
+    "Delete project": "Delete the current montage project list (your exported videos, songs and replays are untouched).",
+    "Import Kept Highlights…": "Import your kept highlights from a History Viewer highlights.json file into this montage.",
+    "Import Safe Copies": "Add your existing Flashback safe copies into this montage's clip pipeline.",
+    "+ Add exported .mp4(s)…": "Add one or more exported Flashback videos directly into this montage in order.",
+    "Import folder…": "Import all exported videos from a folder in natural numbered order (01_..., 02_...).",
+    "Link .mp4…": "Attach an exported Flashback .mp4 file to the selected shortlisted clip.",
+    "Edit clip…": "Edit the selected clip's title, cut transition, game audio volume, trim range, or Done status.",
+    "▲": "Move the selected clip earlier in the montage.",
+    "▼": "Move the selected clip later in the montage.",
+    "Remove": "Remove the selected clip from this montage project (the file on disk is untouched).",
+    "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
+    "Render Final Montage (.mp4)…": "Render all exported clips into one seamless MP4 with transitions and continuous chapter songs.",
+    "Export DaVinci Resolve Timeline (.fcpxml)…": "Export this montage's clip sequence and chapter songs as a Final Cut Pro XML timeline for DaVinci Resolve.",
 }
 
 
@@ -496,13 +519,25 @@ class App(ttk.Frame):
         nb.grid(row=1, column=0, sticky="nsew", pady=8)
         self.nb = nb
         nb.add(self._tab_library(nb), text="Library")
-        nb.add(self._tab_report(nb), text="Statistics report")
-        nb.add(self._tab_sync(nb), text="Video & music sync")
-        nb.add(self._tab_export(nb), text="Export data")
-        nb.add(self._tab_flashback(nb), text="Flashback")
-        nb.add(self._tab_live(nb), text="Live map")
-        nb.add(self._tab_history(nb), text="History")
-        nb.add(self._tab_videos(nb), text="Videos")
+        nb.add(self._tab_history(nb), text="Find Moments")
+        nb.add(self._tab_videos(nb), text="Flashback Studio")
+        nb.add(self._tab_montage(nb), text="Montage")
+        nb.add(self._tab_tools(nb), text="Tools")
+
+    def _tab_tools(self, nb) -> ttk.Frame:
+        """Secondary utilities grouped cleanly under one Tools tab so the main workflow stays 4 steps."""
+        outer = ttk.Frame(nb, padding=6)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(0, weight=1)
+        sub = ttk.Notebook(outer)
+        sub.grid(row=0, column=0, sticky="nsew")
+        self.tools_nb = sub
+        sub.add(self._tab_report(sub), text="Statistics report")
+        sub.add(self._tab_live(sub), text="Live map")
+        sub.add(self._tab_export(sub), text="Export data")
+        sub.add(self._tab_flashback(sub), text="Flashback markers & timelapse")
+        sub.add(self._tab_sync(sub), text="Video & music sync")
+        return outer
 
     def _button(self, parent, text, command, **grid) -> ttk.Button:
         b = ttk.Button(parent, text=text, command=command, state="disabled")
@@ -1191,46 +1226,72 @@ class App(ttk.Frame):
 
     # ------------------------------------------------------------------ videos
     def _tab_videos(self, nb) -> ttk.Frame:
-        """Text and pictures on a finished Flashback video: everything happens in the live editor
-        (a page in the browser); this tab only picks the video."""
-        f = ttk.Frame(nb, padding=12)
+        """Flashback Studio (safe copies, music & in-world captions) plus joining & finished-video tools."""
+        f = ttk.Frame(nb, padding=10)
         f.columnconfigure(1, weight=1)
-        ttk.Label(f, text="Add titles, subtitles and pictures to a video you exported from Flashback, without "
-                          "editing skills. Choose the video, then open the live editor: the video plays with your "
-                          "texts on it while you change them. Texts can stand in the Minecraft world itself (on a "
-                          "mountain, following a player) or be drawn on the video. See docs/VIDEO_TEXT.md.",
-                  wraplength=680, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(f, text="Finished video:").grid(row=1, column=0, sticky="w", pady=(10, 3))
+
+        # Top section: Flashback Replays & Music overview table (front and center, never squished)
+        ttk.Label(f, text="Flashback Replays & Music (always work on a Safe Copy; originals stay untouched):",
+                  font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        fb_btns = ttk.Frame(f)
+        fb_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Sync events to Flashback", command=self._vid_sync_panel).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Install the Flashback add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
+
+        tbl_frame = ttk.Frame(f)
+        tbl_frame.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
+        tbl_frame.columnconfigure(0, weight=1)
+        tbl_frame.rowconfigure(0, weight=1)
+        cols = ("instance", "status", "replay", "song", "bpm", "timing", "added", "counts")
+        self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="browse")
+        for cid, heading, width, anc in (
+            ("instance", "Instance", 105, "w"),
+            ("status", "Type", 68, "w"),
+            ("replay", "Replay", 185, "w"),
+            ("song", "Song", 155, "w"),
+            ("bpm", "BPM", 48, "e"),
+            ("timing", "Start / Offset", 90, "w"),
+            ("added", "Song Added", 112, "w"),
+            ("counts", "Caps / Evs", 68, "e"),
+        ):
+            self.fb_panel_tree.heading(cid, text=heading)
+            self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "song")))
+        sb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.fb_panel_tree.yview)
+        self.fb_panel_tree.configure(yscrollcommand=sb.set)
+        self.fb_panel_tree.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_panel_music())
+        self.fb_panel_rows: list[dict] = []
+        f.rowconfigure(2, weight=1, minsize=145)
+        self.after(300, self._vid_refresh_panels)
+
+        self.vid_status_var = tk.StringVar(value="Select a replay above to make a safe copy or attach music.")
+        ttk.Label(f, textvariable=self.vid_status_var, foreground="gray", wraplength=740, justify="left").grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(0, 6))
+
+        ttk.Separator(f, orient="horizontal").grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 6))
+
+        # Compact bottom tools: Join montage clips, Flashback edit browser, and Finished-video overlay editor
+        tools = ttk.Frame(f)
+        tools.grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="Open a Flashback edit…", command=self._vid_edit).pack(side="left", padx=(0, 12))
+        ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
         self.vid_var = tk.StringVar()
-        ttk.Entry(f, textvariable=self.vid_var).grid(row=1, column=1, sticky="ew", padx=4, pady=(10, 3))
-        ttk.Button(f, text="Choose…", command=self._vid_pick).grid(row=1, column=2, sticky="w", pady=(10, 3))
-        btns = ttk.Frame(f)
-        btns.grid(row=2, column=0, columnspan=3, sticky="w", pady=(12, 0))
-        ttk.Button(btns, text="Open live editor", command=self._vid_live).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Chat & events as subtitles", command=self._vid_subtitles).pack(side="left")
-        ttk.Label(f, text="Not exported yet? Open the Flashback edit itself: the editor shows the app's 3D map through "
-                          "your edit's camera, so you can place texts and the song before exporting.",
-                  wraplength=680, justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(14, 3))
-        ttk.Button(f, text="Open a Flashback edit…", command=self._vid_edit).grid(row=5, column=0, sticky="w")
-        ttk.Label(f, text="Real Minecraft picture in the editor: install the small companion mod into your Flashback "
-                          "instance once, start Minecraft and open the replay; the editor's 'Flashback (real)' view "
-                          "then shows what the game draws.", wraplength=680, justify="left").grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(14, 3))
-        ttk.Button(f, text="Install the Flashback link…", command=self._vid_install_link).grid(row=7, column=0, sticky="w")
+        ttk.Entry(tools, textvariable=self.vid_var, width=28).pack(side="left", padx=(0, 4))
+        ttk.Button(tools, text="Choose…", command=self._vid_pick).pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="Open live editor", command=self._vid_live).pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="Subtitles", command=self._vid_subtitles).pack(side="left")
+
         self.app_window_var = tk.BooleanVar(value=appwindow.enabled())
-        ttk.Checkbutton(f, text="Open the editor, history viewer and live map in their own window (Edge or Chrome app "
-                                "window: no tabs, no browser extensions); off = a tab in your browser",
+        ttk.Checkbutton(f, text="Open the editor, history viewer and live map in their own window (Edge/Chrome app window); off = browser tab",
                         variable=self.app_window_var,
                         command=lambda: appwindow.set_enabled(self.app_window_var.get())).grid(
-            row=10, column=0, columnspan=3, sticky="w", pady=(14, 0))
-        ttk.Label(f, text="A timelapse in several parts, or clips you exported? Join them here into one video, in "
-                          "order, with a transition at each cut (cross-fade, dip to black, whip, block wipe…) and a "
-                          "song if you like.",
-                  wraplength=680, justify="left").grid(row=8, column=0, columnspan=3, sticky="w", pady=(14, 3))
-        ttk.Button(f, text="Join videos…", command=self._vid_join).grid(row=9, column=0, sticky="w")
-        self.vid_status_var = tk.StringVar(value="Choose a video.")
-        ttk.Label(f, textvariable=self.vid_status_var, foreground="gray", wraplength=680, justify="left").grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+            row=6, column=0, columnspan=3, sticky="w", pady=(2, 0))
         self.vid_info = None
         return f
 
@@ -1551,11 +1612,209 @@ class App(ttk.Frame):
 
         self._run("Opening the Flashback edit", work, after)
 
+    def _vid_refresh_panels(self) -> None:
+        """Populate the Videos-tab table of Flashback replays, attached songs, timings, captions & events."""
+        from datetime import datetime
+        from . import fbpanel
+        try:
+            rows = fbpanel.list_panels()
+        except Exception:
+            return
+        self.fb_panel_rows = rows
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is None:
+            return
+        sel = tree.selection()
+        keep_uid = sel[0] if sel else None
+        tree.delete(*tree.get_children())
+        for r in rows:
+            bpm = f"{r['bpm']:.1f}" if r["bpm"] is not None else "—"
+            if r["has_music"]:
+                timing = f"{r['start']:.1f}s" + (f" (+{r['offset']:.1f}s)" if (r["offset"] or 0) > 0.01 else "")
+            else:
+                timing = "—"
+            added = "—"
+            if r["added_at"]:
+                try:
+                    added = datetime.fromisoformat(r["added_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+                except ValueError:
+                    added = r["added_at"][:16].replace("T", " ")
+            iid = f"{r['flashback']}|{r['uuid']}"
+            tree.insert("", "end", iid=iid, values=(
+                r["instance"],
+                "Safe Copy" if r["copy"] else "Original",
+                r["name"],
+                r["music_name"] or "—",
+                bpm,
+                timing,
+                added,
+                f"{r['captions']} / {r['events']}",
+            ))
+        if keep_uid and tree.exists(keep_uid):
+            tree.selection_set(keep_uid)
+        elif tree.get_children():
+            tree.selection_set(tree.get_children()[0])
+
+    def _vid_selected_panel(self) -> dict | None:
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is None:
+            return None
+        sel = tree.selection()
+        if not sel:
+            return None
+        key = sel[0]
+        for r in self.fb_panel_rows:
+            if f"{r['flashback']}|{r['uuid']}" == key:
+                return r
+        return None
+
+    def _vid_sync_panel(self) -> None:
+        """Write server events & moments sidecars for every replay in all Flashback folders."""
+        if not self.data:
+            messagebox.showinfo(APP_NAME, "Load a server or library world first (top bar).")
+            return
+        from . import fbpanel
+
+        def job(data):
+            return fbpanel.write_all(data)
+
+        def done(res):
+            self.vid_status_var.set(
+                f"Flashback panel updated for {res['written']} replay(s)"
+                + (f" ({res['unknown']} not in loaded server)" if res.get("unknown") else "") + ".")
+            self._vid_refresh_panels()
+
+        self._run("Syncing events to Flashback…", job, done)
+
+    def _vid_make_copy(self) -> None:
+        """Duplicate the selected Flashback replay into a safe MCSM copy (never touching the original)."""
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a replay in the table first.")
+            return
+        from . import fbpanel
+
+        def job(data):
+            res = fbpanel.make_safe_copy(pick["flashback"], pick["uuid"], label="edit", data=data)
+            print(f"Created safe copy '{res['name']}' ({res['file']}) in {pick['instance']}")
+            return res
+
+        def done(res):
+            self.vid_status_var.set(f"Created safe copy '{res['name']}' in {pick['instance']}. Open this copy in Flashback!")
+            self._vid_refresh_panels()
+
+        self._run(f"Making safe copy of {pick['name']}…", job, done)
+
+    def _vid_panel_clear_music(self) -> None:
+        """Remove the attached song from the selected Flashback replay in the overview table."""
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a replay in the table first.")
+            return
+        if not pick["has_music"]:
+            messagebox.showinfo(APP_NAME, f"'{pick['name']}' has no song attached.")
+            return
+        from . import fbpanel
+        fbpanel.set_music(pick["flashback"], pick["uuid"], None)
+        msg = f"Removed song from '{pick['name']}' ({pick['instance']})."
+        self.vid_status_var.set(msg)
+        self.log(msg + "\n")
+        self._vid_refresh_panels()
+
+    def _vid_panel_music(self) -> None:
+        """Attach a song + beat markers to a Flashback replay's MCSM sidecar for export-time playback."""
+        from . import fbpanel
+        self._vid_refresh_panels()
+        replays = self.fb_panel_rows
+        if not replays:
+            messagebox.showinfo(APP_NAME, "No Flashback replays were found on this PC.")
+            return
+        song = filedialog.askopenfilename(
+            title="Choose a song for Flashback",
+            filetypes=[("Audio", "*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus"), ("All files", "*.*")])
+        if not song:
+            return
+        pre = self._vid_selected_panel()
+        win = tk.Toplevel(self.root)
+        win.title("Attach music to Flashback replay")
+        win.transient(self.root)
+        ttk.Label(win, text=f"Song: {os.path.basename(song)}\nChoose the replay and optional start / song offset:",
+                  justify="left").pack(padx=12, pady=(12, 6), anchor="w")
+        lb = tk.Listbox(win, width=72, height=min(14, len(replays)))
+        pre_idx = 0
+        for idx, r in enumerate(replays):
+            cur = f"  [current: {r['music_name']}]" if r["has_music"] else ""
+            lb.insert("end", f"{r['name']}  ({r['instance']} — {r['file']}){cur}")
+            if pre and r["uuid"] == pre["uuid"] and r["flashback"] == pre["flashback"]:
+                pre_idx = idx
+        lb.selection_set(pre_idx)
+        lb.see(pre_idx)
+        lb.pack(padx=12, pady=4, fill="both", expand=True)
+
+        opts = ttk.Frame(win)
+        opts.pack(padx=12, pady=4, fill="x")
+        ttk.Label(opts, text="Starts at video sec:").pack(side="left")
+        start_var = tk.StringVar(value=f"{pre['start']:.1f}" if (pre and pre["start"] is not None) else "0.0")
+        ttk.Entry(opts, textvariable=start_var, width=8).pack(side="left", padx=(4, 12))
+        ttk.Label(opts, text="Skip song intro (sec):").pack(side="left")
+        off_var = tk.StringVar(value=f"{pre['offset']:.1f}" if (pre and pre["offset"] is not None) else "0.0")
+        ttk.Entry(opts, textvariable=off_var, width=8).pack(side="left", padx=(4, 0))
+
+        def go():
+            sel = lb.curselection()
+            if not sel:
+                return
+            pick = replays[sel[0]]
+            try:
+                start_s = float(start_var.get().strip() or "0")
+                off_s = max(0.0, float(off_var.get().strip() or "0"))
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Start and offset must be numbers (in seconds).", parent=win)
+                return
+            win.destroy()
+
+            # Always protect original replays: offer to make a safe copy first!
+            if not pick.get("copy"):
+                make_copy = messagebox.askyesnocancel(
+                    APP_NAME,
+                    f"'{pick['name']}' is an ORIGINAL replay.\n\n"
+                    "Make a safe copy first and attach the song to the copy instead? (Recommended)\n\n"
+                    "Yes = Make safe copy & attach song (original stays untouched)\n"
+                    "No = Attach to this replay anyway\n"
+                    "Cancel = Do nothing")
+                if make_copy is None:
+                    return
+            else:
+                make_copy = False
+
+            def job(data):
+                target_uid = pick["uuid"]
+                target_name = pick["name"]
+                if make_copy:
+                    copied = fbpanel.make_safe_copy(pick["flashback"], pick["uuid"], label="edit", data=data)
+                    target_uid = copied["uuid"]
+                    target_name = copied["name"]
+                    print(f"Created safe copy '{target_name}' ({copied['file']}) — original untouched")
+                entry = fbpanel.set_music(pick["flashback"], target_uid, song, start=start_s, offset=off_s)
+                print(f"Attached '{entry['name']}' ({entry['bpm']} BPM, {len(entry['beats'])} beats, "
+                      f"start={entry['start']}s, offset={entry['offset']}s) to {target_name} ({pick['instance']})")
+                return entry, target_name
+
+            def done(res):
+                entry, target_name = res
+                self.vid_status_var.set(
+                    f"Attached '{entry['name']}' ({entry['bpm']} BPM, {len(entry['beats'])} beats) to {target_name}.")
+                self._vid_refresh_panels()
+
+            self._run("Detecting beats & preparing audio for Flashback…", job, done)
+
+        ttk.Button(win, text="Attach song", command=go).pack(pady=(6, 12))
+
     def _vid_install_link(self) -> None:
-        """Copy the companion mod into the mods folder of a Minecraft instance that has Flashback."""
+        """Copy the version-matched companion mod into the mods folder of Minecraft instance(s) with Flashback."""
         from . import flashlink
-        jar = flashlink.bundled_mod()
-        if not jar:
+        all_jars = flashlink.bundled_mods()
+        if not all_jars:
             messagebox.showinfo(APP_NAME, "This copy of the app doesn't include the companion mod (it comes with the "
                                           "installer from GitHub).")
             return
@@ -1564,45 +1823,76 @@ class App(ttk.Frame):
             messagebox.showinfo(APP_NAME, "No Minecraft instance with Flashback was found.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Install the Flashback link")
+        win.title("Install the Flashback add-on (mcsm-link)")
         win.transient(self.root)
-        ttk.Label(win, text="Which Minecraft has Flashback? The mod is copied into its mods folder (nothing else "
-                            "is changed). It needs Minecraft 26.1 or newer and Fabric.", wraplength=460,
-                  justify="left").pack(padx=12, pady=(12, 6), anchor="w")
-        bundled = os.path.basename(jar)[len(flashlink.MOD_PREFIX):-4]
-        usable = [i for i in insts if flashlink.supports(i.get("mc")) is not False]
-        first = next((i for i in usable if flashlink.installed_version(i["mods"]) != bundled), usable[0] if usable else None)
+        ttk.Label(win, text="Choose a Minecraft instance with Flashback (or install into ALL supported instances at "
+                            "once). MCSM automatically picks the exact build for 1.21.5, 1.21.10, 1.21.11, and 26.1+.",
+                  wraplength=500, justify="left").pack(padx=12, pady=(12, 6), anchor="w")
+        usable = [i for i in insts if flashlink.bundled_mod(i.get("mc")) is not None]
+        first = next((i for i in usable
+                      if flashlink.installed_version(i["mods"]) !=
+                      os.path.basename(flashlink.bundled_mod(i.get("mc")) or "")[len(flashlink.MOD_PREFIX):-4]),
+                     usable[0] if usable else None)
         choice = tk.StringVar(value=first["name"] if first else "")
         for i in insts:
-            ok, have = flashlink.supports(i.get("mc")), flashlink.installed_version(i["mods"])
-            note = (" — too old: needs Minecraft 26.1 or newer" if ok is False
-                    else f" — installed ({have})" if have == bundled
-                    else f" — has an older version ({have})" if have else "")
-            rb = ttk.Radiobutton(win, text=f"{i['name']} (Minecraft {i.get('mc') or '?'}){note}", value=i["name"],
+            jar = flashlink.bundled_mod(i.get("mc"))
+            have = flashlink.installed_version(i["mods"])
+            bundled = os.path.basename(jar)[len(flashlink.MOD_PREFIX):-4] if jar else None
+            note = (" — no build bundled for this Minecraft version" if not jar
+                    else f" — up to date ({have})" if have == bundled
+                    else f" — has older ({have}) -> {bundled}" if have
+                    else f" — ready ({bundled})")
+            rb = ttk.Radiobutton(win, text=f"{i['name']} (MC {i.get('mc') or '?'}){note}", value=i["name"],
                                  variable=choice)
-            if ok is False:
+            if not jar:
                 rb.state(["disabled"])
             rb.pack(padx=18, anchor="w")
 
-        def go():
+        def go_one():
             inst = next((i for i in usable if i["name"] == choice.get()), None)
             if inst is None:
+                return
+            jar = flashlink.bundled_mod(inst.get("mc"))
+            if not jar:
                 return
             if not messagebox.askyesno(APP_NAME, f"Copy {os.path.basename(jar)} into\n{inst['mods']}?\n\n"
                                                  "Restart Minecraft afterwards.", parent=win):
                 return
             try:
-                dst = flashlink.install_mod(inst["mods"], jar)
+                dst = flashlink.install_mod(inst["mods"], jar, mc=inst.get("mc"))
             except (OSError, ValueError) as exc:
                 messagebox.showerror(APP_NAME, str(exc), parent=win)
                 return
             win.destroy()
-            self.vid_status_var.set(f"Installed {os.path.basename(dst)} in '{inst['name']}'. Start Minecraft, open the "
-                                    "replay in Flashback, then use 'Flashback (real)' in the editor.")
+            self.vid_status_var.set(f"Installed {os.path.basename(dst)} in '{inst['name']}'. Restart Minecraft to load it.")
+
+        def go_all():
+            if not usable:
+                return
+            names = "\n".join(f"  • {i['name']} (MC {i.get('mc') or '?'}) -> {os.path.basename(flashlink.bundled_mod(i.get('mc')) or '')}"
+                              for i in usable)
+            if not messagebox.askyesno(APP_NAME, f"Install the matching mcsm-link build into all {len(usable)} supported "
+                                                 f"Flashback instances?\n\n{names}\n\nClose Minecraft first.", parent=win):
+                return
+            ok_n, errs = 0, []
+            for inst in usable:
+                jar = flashlink.bundled_mod(inst.get("mc"))
+                try:
+                    flashlink.install_mod(inst["mods"], jar, mc=inst.get("mc"))
+                    ok_n += 1
+                except (OSError, ValueError) as exc:
+                    errs.append(f"{inst['name']}: {exc}")
+            win.destroy()
+            msg = f"Installed mcsm-link into {ok_n} Flashback instance(s)."
+            if errs:
+                msg += " Skipped: " + "; ".join(errs)
+            self.vid_status_var.set(msg)
+            self.log(msg + "\n")
 
         row = ttk.Frame(win)
         row.pack(padx=12, pady=12, anchor="e")
-        ttk.Button(row, text="Install", command=go).pack(side="left", padx=4)
+        ttk.Button(row, text="Install selected", command=go_one).pack(side="left", padx=4)
+        ttk.Button(row, text=f"Install into ALL ({len(usable)})", command=go_all).pack(side="left", padx=4)
         ttk.Button(row, text="Cancel", command=win.destroy).pack(side="left")
 
     def _vid_world_dir(self) -> str | None:
@@ -2127,6 +2417,483 @@ class App(ttk.Frame):
         args = cli.parse_args(["music", song])
 
         self._run("Beat detection", lambda _d: cli.cmd_music(args))
+
+    # --- Montage Project tab (2026 / 2025 multi-version year-in-review builder) -----------------------
+
+    def _tab_montage(self, nb) -> ttk.Frame:
+        from . import videojoin as vj
+        f = ttk.Frame(nb, padding=10)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(2, weight=3, minsize=125)
+        f.rowconfigure(5, weight=1, minsize=72)
+
+        # Row 0: Project selector bar
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(top, text="Montage project:", font=("", 9, "bold")).pack(side="left", padx=(0, 6))
+        self.mon_proj_var = tk.StringVar()
+        self.mon_proj_combo = ttk.Combobox(top, textvariable=self.mon_proj_var, state="readonly", width=26)
+        self.mon_proj_combo.pack(side="left", padx=(0, 6))
+        self.mon_proj_combo.bind("<<ComboboxSelected>>", lambda _e: self._mon_load_selected())
+        ttk.Button(top, text="+ New montage…", command=self._mon_new_project).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Delete project", command=self._mon_del_project).pack(side="left", padx=(0, 10))
+        ttk.Label(top, text="Default transition:").pack(side="left", padx=(0, 4))
+        self.mon_def_trans = tk.StringVar(value="fade")
+        tc = ttk.Combobox(top, textvariable=self.mon_def_trans, state="readonly", width=12,
+                          values=list(vj.TRANSITIONS.keys()))
+        tc.pack(side="left")
+        tc.bind("<<ComboboxSelected>>", lambda _e: self._mon_update_defaults())
+
+        # Row 1: Clip actions bar
+        cact = ttk.Frame(f)
+        cact.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(cact, text="Import Kept Highlights…", command=self._mon_import_highlights).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Import Safe Copies", command=self._mon_import_copies).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="+ Add exported .mp4(s)…", command=self._mon_add_videos).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Import folder…", command=self._mon_import_folder).pack(side="left", padx=(0, 8))
+        ttk.Button(cact, text="Link .mp4…", command=self._mon_link_video).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Make Safe Copy", command=self._mon_make_copy).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Edit clip…", command=self._mon_edit_clip).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="▲", width=3, command=lambda: self._mon_move_clip(-1)).pack(side="left", padx=(4, 2))
+        ttk.Button(cact, text="▼", width=3, command=lambda: self._mon_move_clip(1)).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Remove", command=self._mon_remove_clip).pack(side="left")
+
+        # Row 2: Clips pipeline table
+        cwrap = ttk.Frame(f)
+        cwrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        cwrap.columnconfigure(0, weight=1)
+        cwrap.rowconfigure(0, weight=1)
+        ccols = ("num", "title", "status", "trans", "vol", "file")
+        ctree = ttk.Treeview(cwrap, columns=ccols, show="headings", height=6, selectmode="browse")
+        for col, heading, w, stretch in (
+            ("num", "#", 34, False),
+            ("title", "Clip / Moment", 210, True),
+            ("status", "Pipeline Status", 135, False),
+            ("trans", "Next Cut", 82, False),
+            ("vol", "Game Vol", 68, False),
+            ("file", "Exported Video", 210, True),
+        ):
+            ctree.heading(col, text=heading)
+            ctree.column(col, width=w, stretch=stretch, anchor="w")
+        ctree.grid(row=0, column=0, sticky="nsew")
+        csb = ttk.Scrollbar(cwrap, orient="vertical", command=ctree.yview)
+        csb.grid(row=0, column=1, sticky="ns")
+        ctree.configure(yscrollcommand=csb.set)
+        ctree.bind("<Double-1>", lambda _e: self._mon_edit_clip())
+        self.mon_clip_tree = ctree
+
+        # Row 3: Songs header + buttons
+        sact = ttk.Frame(f)
+        sact.grid(row=3, column=0, sticky="ew", pady=(2, 4))
+        ttk.Label(sact, text="Continuous Chapter Songs (span across clips seamlessly):",
+                  font=("", 9, "bold")).pack(side="left", padx=(0, 8))
+        ttk.Button(sact, text="+ Add chapter song…", command=self._mon_add_song).pack(side="left", padx=(0, 4))
+        ttk.Button(sact, text="Remove song", command=self._mon_remove_song).pack(side="left")
+
+        # Row 5: Chapter songs table
+        swrap = ttk.Frame(f)
+        swrap.grid(row=5, column=0, sticky="nsew", pady=(0, 6))
+        swrap.columnconfigure(0, weight=1)
+        swrap.rowconfigure(0, weight=1)
+        scols = ("song", "span", "offset", "vol", "fades")
+        stree = ttk.Treeview(swrap, columns=scols, show="headings", height=3, selectmode="browse")
+        for col, heading, w, stretch in (
+            ("song", "Song File", 250, True),
+            ("span", "Covers Clips", 110, False),
+            ("offset", "Skip Intro", 75, False),
+            ("vol", "Volume", 68, False),
+            ("fades", "Fade In / Out", 105, False),
+        ):
+            stree.heading(col, text=heading)
+            stree.column(col, width=w, stretch=stretch, anchor="w")
+        stree.grid(row=0, column=0, sticky="nsew")
+        ssb = ttk.Scrollbar(swrap, orient="vertical", command=stree.yview)
+        ssb.grid(row=0, column=1, sticky="ns")
+        stree.configure(yscrollcommand=ssb.set)
+        self.mon_song_tree = stree
+
+        # Row 6: Render & Export bar
+        bot = ttk.Frame(f)
+        bot.grid(row=6, column=0, sticky="ew")
+        ttk.Button(bot, text="Render Final Montage (.mp4)…", command=self._mon_render).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Export DaVinci Resolve Timeline (.fcpxml)…",
+                   command=self._mon_export_resolve).pack(side="left", padx=(0, 8))
+        self.mon_status_var = tk.StringVar(value="Create or pick a montage project above (e.g. '2026 Montage').")
+        ttk.Label(bot, textvariable=self.mon_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
+
+        self.mon_projects: list[dict] = []
+        self.mon_current: dict | None = None
+        self.after(200, self._mon_refresh_list)
+        return f
+
+    def _mon_refresh_list(self, select_id: str | None = None) -> None:
+        from . import montage as mo
+        self.mon_projects = mo.list_projects()
+        if not self.mon_projects:
+            self.mon_projects = [mo.create_project("2026 Montage", year="2026")]
+        labels = [f"{p['name']}" + (f" ({p['year']})" if p.get("year") else "") for p in self.mon_projects]
+        self.mon_proj_combo.configure(values=labels)
+        want = select_id or (self.mon_current["id"] if self.mon_current else self.mon_projects[0]["id"])
+        idx = next((i for i, p in enumerate(self.mon_projects) if p["id"] == want), 0)
+        self.mon_proj_combo.current(idx)
+        self.mon_current = self.mon_projects[idx]
+        self._mon_render_tables()
+
+    def _mon_load_selected(self) -> None:
+        from . import montage as mo
+        idx = self.mon_proj_combo.current()
+        if 0 <= idx < len(self.mon_projects):
+            self.mon_current = mo.load_project(self.mon_projects[idx]["id"])
+            self._mon_render_tables()
+
+    def _mon_render_tables(self) -> None:
+        from . import montage as mo
+        proj = self.mon_current
+        if not proj:
+            return
+        self.mon_def_trans.set(proj.get("default_transition", "fade"))
+        ct = self.mon_clip_tree
+        keep_c = ct.selection()[0] if ct.selection() else None
+        ct.delete(*ct.get_children())
+        exported_n = 0
+        for i, c in enumerate(proj.get("clips") or [], 1):
+            st = mo.clip_status(c)
+            if st in ("exported", "done"):
+                exported_n += 1
+            ct.insert("", "end", iid=c["id"], values=(
+                str(i),
+                c.get("title") or "Clip",
+                mo.status_label(c),
+                c.get("transition") or "fade",
+                f"{int(round(float(c.get('game_volume', 0.4)) * 100))}%",
+                os.path.basename(c["video_path"]) if c.get("video_path") else "—",
+            ))
+        if keep_c and ct.exists(keep_c):
+            ct.selection_set(keep_c)
+
+        stree = self.mon_song_tree
+        stree.delete(*stree.get_children())
+        for s in proj.get("songs") or []:
+            sc = int(s.get("start_clip") or 0) + 1
+            ec = "end" if s.get("end_clip") is None else str(int(s["end_clip"]) + 1)
+            stree.insert("", "end", iid=s["id"], values=(
+                s.get("name") or os.path.basename(s.get("file") or ""),
+                f"Clips {sc} – {ec}",
+                f"{float(s.get('offset') or 0):.1f}s",
+                f"{int(round(float(s.get('volume', 0.9)) * 100))}%",
+                f"{float(s.get('fade_in', 1.0)):.1f}s / {float(s.get('fade_out', 2.0)):.1f}s",
+            ))
+        self.mon_status_var.set(
+            f"{proj['name']}: {len(proj['clips'])} clip(s) ({exported_n} exported), {len(proj['songs'])} chapter song(s)."
+        )
+
+    def _mon_update_defaults(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        self.mon_current["default_transition"] = self.mon_def_trans.get()
+        mo.save_project(self.mon_current)
+
+    def _mon_new_project(self) -> None:
+        from . import montage as mo
+        win = tk.Toplevel(self.root)
+        win.title("New Montage Project")
+        win.transient(self.root)
+        ttk.Label(win, text="Project name (e.g. 2025 Montage):").grid(row=0, column=0, padx=10, pady=(10, 4), sticky="w")
+        nvar = tk.StringVar(value="2025 Montage")
+        ttk.Entry(win, textvariable=nvar, width=28).grid(row=0, column=1, padx=10, pady=(10, 4))
+        ttk.Label(win, text="Year filter (optional, e.g. 2025):").grid(row=1, column=0, padx=10, pady=4, sticky="w")
+        yvar = tk.StringVar(value="2025")
+        ttk.Entry(win, textvariable=yvar, width=12).grid(row=1, column=1, padx=10, pady=4, sticky="w")
+
+        def ok():
+            name = nvar.get().strip()
+            if not name:
+                return
+            p = mo.create_project(name, year=yvar.get().strip())
+            win.destroy()
+            self._mon_refresh_list(select_id=p["id"])
+
+        ttk.Button(win, text="Create", command=ok).grid(row=2, column=1, padx=10, pady=10, sticky="e")
+
+    def _mon_del_project(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        if not messagebox.askyesno(APP_NAME, f"Delete montage project '{self.mon_current['name']}'?\n\n"
+                                             "(Only removes the project list — your videos, songs & replays are untouched.)"):
+            return
+        mo.delete_project(self.mon_current["id"])
+        self.mon_current = None
+        self._mon_refresh_list()
+
+    def _mon_selected_clip_idx(self) -> int:
+        if not self.mon_current:
+            return -1
+        sel = self.mon_clip_tree.selection()
+        if not sel:
+            return -1
+        cid = sel[0]
+        return next((i for i, c in enumerate(self.mon_current["clips"]) if c["id"] == cid), -1)
+
+    def _mon_import_highlights(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        init_dir = self._vid_world_dir() or _documents_dir()
+        path = filedialog.askopenfilename(
+            title="Choose History Viewer highlights.json",
+            initialdir=init_dir,
+            filetypes=[("Highlights JSON", "*.json"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            n = mo.import_highlights(self.mon_current, path)
+            self._mon_render_tables()
+            self.mon_status_var.set(f"Imported {n} kept highlight(s) into '{self.mon_current['name']}'.")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP_NAME, str(exc))
+
+    def _mon_import_copies(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        n = mo.import_flashback_copies(self.mon_current, only_copies=True)
+        self._mon_render_tables()
+        self.mon_status_var.set(f"Imported {n} Flashback safe copy(s) into '{self.mon_current['name']}'.")
+
+    def _mon_add_videos(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        paths = filedialog.askopenfilenames(
+            title="Add exported video clips",
+            filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
+        )
+        if not paths:
+            return
+        for p in paths:
+            self.mon_current["clips"].append(mo.new_clip(
+                title=os.path.splitext(os.path.basename(p))[0],
+                video_path=os.path.abspath(p),
+                transition=self.mon_current.get("default_transition", "fade"),
+            ))
+        mo.save_project(self.mon_current)
+        self._mon_render_tables()
+
+    def _mon_import_folder(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        folder = filedialog.askdirectory(title="Folder of exported .mp4 clips")
+        if not folder:
+            return
+        n = mo.import_exported_folder(self.mon_current, folder)
+        self._mon_render_tables()
+        self.mon_status_var.set(f"Imported {n} exported clip(s) from {os.path.basename(folder)}.")
+
+    def _mon_link_video(self) -> None:
+        from . import montage as mo
+        idx = self._mon_selected_clip_idx()
+        if idx < 0 or not self.mon_current:
+            messagebox.showinfo(APP_NAME, "Select a clip in the montage list first.")
+            return
+        p = filedialog.askopenfilename(
+            title="Link exported video for this clip",
+            filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
+        )
+        if not p:
+            return
+        self.mon_current["clips"][idx]["video_path"] = os.path.abspath(p)
+        mo.save_project(self.mon_current)
+        self._mon_render_tables()
+
+    def _mon_make_copy(self) -> None:
+        from . import montage as mo
+        idx = self._mon_selected_clip_idx()
+        if idx < 0 or not self.mon_current:
+            messagebox.showinfo(APP_NAME, "Select a clip first.")
+            return
+        clip = self.mon_current["clips"][idx]
+        try:
+            res = mo.make_clip_safe_copy(self.mon_current, clip["id"])
+            self._mon_render_tables()
+            self._vid_refresh_panels()
+            self.mon_status_var.set(f"Created safe copy '{res['name']}' for '{clip['title']}'.")
+        except (OSError, ValueError) as exc:
+            messagebox.showinfo(APP_NAME, str(exc))
+
+    def _mon_edit_clip(self) -> None:
+        from . import montage as mo, videojoin as vj
+        idx = self._mon_selected_clip_idx()
+        if idx < 0 or not self.mon_current:
+            return
+        c = self.mon_current["clips"][idx]
+        win = tk.Toplevel(self.root)
+        win.title(f"Edit Clip: {c['title']}")
+        win.transient(self.root)
+        tvar = tk.StringVar(value=c.get("title", ""))
+        trvar = tk.StringVar(value=c.get("transition", "fade"))
+        gvar = tk.StringVar(value=f"{float(c.get('game_volume', 0.4)):.2f}")
+        tsvar = tk.StringVar(value=f"{float(c.get('trim_start', 0.0)):.2f}")
+        tevar = tk.StringVar(value="" if c.get("trim_end") is None else f"{float(c['trim_end']):.2f}")
+        dvar = tk.BooleanVar(value=bool(c.get("done", False)))
+        rows = [
+            ("Title:", ttk.Entry(win, textvariable=tvar, width=32)),
+            ("Transition to next:", ttk.Combobox(win, textvariable=trvar, state="readonly", values=list(vj.TRANSITIONS.keys()), width=16)),
+            ("Game audio volume (0–2):", ttk.Entry(win, textvariable=gvar, width=10)),
+            ("Trim start (sec):", ttk.Entry(win, textvariable=tsvar, width=10)),
+            ("Trim end (sec, blank=full):", ttk.Entry(win, textvariable=tevar, width=10)),
+        ]
+        for r, (lbl, w) in enumerate(rows):
+            ttk.Label(win, text=lbl).grid(row=r, column=0, padx=10, pady=4, sticky="w")
+            w.grid(row=r, column=1, padx=10, pady=4, sticky="w")
+        ttk.Checkbutton(win, text="Mark clip Done", variable=dvar).grid(row=len(rows), column=1, padx=10, pady=4, sticky="w")
+
+        def save():
+            try:
+                c["title"] = tvar.get().strip() or c["title"]
+                c["transition"] = trvar.get()
+                c["game_volume"] = max(0.0, min(2.0, float(gvar.get() or "0.4")))
+                c["trim_start"] = max(0.0, float(tsvar.get() or "0"))
+                c["trim_end"] = None if not tevar.get().strip() else float(tevar.get().strip())
+                c["done"] = bool(dvar.get())
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Volume and trims must be numbers.", parent=win)
+                return
+            mo.save_project(self.mon_current)
+            win.destroy()
+            self._mon_render_tables()
+
+        ttk.Button(win, text="Save", command=save).grid(row=len(rows) + 1, column=1, padx=10, pady=10, sticky="e")
+
+    def _mon_move_clip(self, delta: int) -> None:
+        from . import montage as mo
+        idx = self._mon_selected_clip_idx()
+        if idx < 0 or not self.mon_current:
+            return
+        clips = self.mon_current["clips"]
+        nxt = idx + delta
+        if 0 <= nxt < len(clips):
+            clips[idx], clips[nxt] = clips[nxt], clips[idx]
+            mo.save_project(self.mon_current)
+            self._mon_render_tables()
+            self.mon_clip_tree.selection_set(clips[nxt]["id"])
+
+    def _mon_remove_clip(self) -> None:
+        from . import montage as mo
+        idx = self._mon_selected_clip_idx()
+        if idx < 0 or not self.mon_current:
+            return
+        self.mon_current["clips"].pop(idx)
+        mo.save_project(self.mon_current)
+        self._mon_render_tables()
+
+    def _mon_add_song(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        song = filedialog.askopenfilename(
+            title="Choose a chapter song",
+            filetypes=[("Audio", "*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus"), ("All files", "*.*")],
+        )
+        if not song:
+            return
+        n_clips = max(1, len(self.mon_current["clips"]))
+        win = tk.Toplevel(self.root)
+        win.title("Add Chapter Song")
+        win.transient(self.root)
+        ttk.Label(win, text=f"Song: {os.path.basename(song)}").grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 6), sticky="w")
+        sc_var = tk.StringVar(value="1")
+        ec_var = tk.StringVar(value=str(n_clips))
+        off_var = tk.StringVar(value="0.0")
+        vol_var = tk.StringVar(value="0.9")
+        fi_var = tk.StringVar(value="1.0")
+        fo_var = tk.StringVar(value="2.0")
+        for r, (lbl, var) in enumerate((
+            ("Starts on clip #:", sc_var),
+            ("Ends on clip # (blank = last):", ec_var),
+            ("Skip song intro (sec):", off_var),
+            ("Music volume (0–2):", vol_var),
+            ("Fade in (sec):", fi_var),
+            ("Fade out (sec):", fo_var),
+        ), start=1):
+            ttk.Label(win, text=lbl).grid(row=r, column=0, padx=10, pady=3, sticky="w")
+            ttk.Entry(win, textvariable=var, width=10).grid(row=r, column=1, padx=10, pady=3, sticky="w")
+
+        def ok():
+            try:
+                sc = max(0, int(sc_var.get().strip() or "1") - 1)
+                ec = None if not ec_var.get().strip() else max(sc, int(ec_var.get().strip()) - 1)
+                s = mo.new_song(song, sc, ec,
+                                offset=float(off_var.get() or "0"),
+                                volume=float(vol_var.get() or "0.9"),
+                                fade_in=float(fi_var.get() or "1"),
+                                fade_out=float(fo_var.get() or "2"))
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Enter valid numbers for clip range and timings.", parent=win)
+                return
+            self.mon_current["songs"].append(s)
+            mo.save_project(self.mon_current)
+            win.destroy()
+            self._mon_render_tables()
+
+        ttk.Button(win, text="Add song", command=ok).grid(row=7, column=1, padx=10, pady=10, sticky="e")
+
+    def _mon_remove_song(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        sel = self.mon_song_tree.selection()
+        if not sel:
+            return
+        sid = sel[0]
+        self.mon_current["songs"] = [s for s in self.mon_current["songs"] if s["id"] != sid]
+        mo.save_project(self.mon_current)
+        self._mon_render_tables()
+
+    def _mon_render(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        out = filedialog.asksaveasfilename(
+            title="Render Final Montage MP4",
+            initialfile=f"{self.mon_current['id']}.mp4",
+            defaultextension=".mp4",
+            filetypes=[("MP4 Video", "*.mp4")],
+        )
+        if not out:
+            return
+        proj = dict(self.mon_current)
+
+        def job(_data):
+            return mo.render_project(proj, out, say=print)
+
+        def done(res):
+            self.mon_status_var.set(f"Rendered {res['clips']} clip(s) + {res['songs']} song(s) ({res['seconds']:.1f}s) -> {os.path.basename(res['output'])}")
+            open_path(os.path.dirname(res["output"]))
+
+        self._run(f"Rendering {proj['name']}…", job, done)
+
+    def _mon_export_resolve(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        out = filedialog.asksaveasfilename(
+            title="Export DaVinci Resolve Timeline (.fcpxml)",
+            initialfile=f"{self.mon_current['id']}.fcpxml",
+            defaultextension=".fcpxml",
+            filetypes=[("Final Cut Pro XML (Resolve)", "*.fcpxml")],
+        )
+        if not out:
+            return
+        try:
+            saved = mo.export_resolve_fcpxml(self.mon_current, out)
+            self.mon_status_var.set(f"Exported DaVinci Resolve timeline -> {os.path.basename(saved)}")
+            self.log(f"Exported Resolve FCPXML: {saved}\n")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP_NAME, str(exc))
 
 
 def main() -> int:

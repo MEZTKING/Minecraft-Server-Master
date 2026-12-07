@@ -1,27 +1,53 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'java'
+	id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}" apply false
 }
 
+def mcTarget = findProperty('mc_target') ?: project.minecraft_version
+def isRemapped = !mcTarget.toString().startsWith('26.')
+
+if (isRemapped) {
+	apply plugin: 'net.fabricmc.fabric-loom-remap'
+} else {
+	apply plugin: 'net.fabricmc.fabric-loom'
+}
+
+def mcSuffix = isRemapped ? "+mc${mcTarget}" : "+mc26.1"
+def mcRange = findProperty('mc_range') ?: (isRemapped ? "~${mcTarget}" : ">=26.1")
+def javaVer = isRemapped ? 21 : 25
+
+base {
+	archivesName = "mcsm-link"
+}
+version = "${project.version}${mcSuffix}"
+
 dependencies {
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	minecraft "com.mojang:minecraft:${mcTarget}"
+	if (isRemapped) {
+		mappings loom.officialMojangMappings()
+		modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	} else {
+		implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	}
 }
 
 processResources {
-	def version = project.version
-	inputs.property "version", version
+	def modVer = project.version
+	inputs.property "version", modVer
+	inputs.property "mc_range", mcRange
+	inputs.property "java_ver", javaVer
 	filesMatching("fabric.mod.json") {
-		expand "version": version
+		expand "version": modVer, "mc_range": mcRange, "java_ver": javaVer
 	}
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25
+	it.options.release = javaVer
 	it.options.encoding = "UTF-8"
 }
 
 java {
-	sourceCompatibility = JavaVersion.VERSION_25
-	targetCompatibility = JavaVersion.VERSION_25
+	sourceCompatibility = JavaVersion.toVersion(javaVer)
+	targetCompatibility = JavaVersion.toVersion(javaVer)
 }
-

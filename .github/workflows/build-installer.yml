@@ -50,14 +50,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.8.2"
-      - name: Build the Flashback companion mod (bundled with the app)
+      - name: Build the Flashback companion mod for MC 1.21.x & 26.1+ (bundled with the app)
         shell: pwsh
         run: |
-          Push-Location companion
-          gradle build --no-daemon --console=plain
-          Pop-Location
           New-Item -ItemType Directory -Force mcsm/assets/mod | Out-Null
-          Copy-Item companion/build/libs/mcsm-link-*.jar mcsm/assets/mod/
+          Push-Location companion
+          foreach ($ver in @("1.21.5", "1.21.10", "1.21.11", "26.1.2")) {
+            Write-Host "Building mcsm-link for Minecraft $ver..."
+            gradle clean build "-Pmc_target=$ver" --no-daemon --console=plain
+            if ($LASTEXITCODE -ne 0) { throw "Companion mod build failed for Minecraft $ver" }
+            $suffix = if ($ver.StartsWith("26.")) { "+mc26.1" } else { "+mc$ver" }
+            Copy-Item "build/libs/mcsm-link-*$suffix.jar" "../mcsm/assets/mod/" -Force
+          }
+          Pop-Location
           Get-ChildItem mcsm/assets/mod
       - name: Install Inno Setup if missing
         shell: pwsh

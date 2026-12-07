@@ -1122,13 +1122,25 @@ def cmd_flashback_link(args) -> int:
     from . import flashlink
     if args.action == "install":
         insts = [i for i in flashlink.instances() if os.path.isdir(i["minecraft"])]
+        if args.instance and args.instance.lower() == "all":
+            done = 0
+            for inst in insts:
+                jar = flashlink.bundled_mod(inst.get("mc"))
+                if jar:
+                    print("Installed", flashlink.install_mod(inst["mods"], jar, mc=inst.get("mc")),
+                          f"into '{inst['name']}' (MC {inst.get('mc') or '?'})")
+                    done += 1
+            if not done:
+                print("No supported Flashback instances found.", file=sys.stderr)
+                return 2
+            return 0
         if args.instance:
             insts = [i for i in insts if i["name"] == args.instance]
         if len(insts) != 1:
             names = ", ".join(i["name"] for i in flashlink.instances()) or "none found"
-            print(f"Choose the instance with --instance NAME (instances with Flashback: {names})", file=sys.stderr)
+            print(f"Choose the instance with --instance NAME (or --instance all; instances: {names})", file=sys.stderr)
             return 2
-        print("Installed", flashlink.install_mod(insts[0]["mods"]))
+        print("Installed", flashlink.install_mod(insts[0]["mods"], mc=insts[0].get("mc")))
         return 0
     link, why = flashlink.find_link()
     if not link:
@@ -1141,6 +1153,175 @@ def cmd_flashback_link(args) -> int:
     print(f"Open replay: {rep['name']} ({rep['uuid']}), tick {rep['tick']} of {rep['total']}" if rep else
           "No replay open" + (f" ({st['error']})" if st.get("error") else ""))
     return 0
+
+
+def cmd_flashback_panel(args) -> int:
+    """Manage sidecar files (<flashback>/mcsm/<uuid>.json) for the native Flashback MCSM add-on."""
+    from . import fbpanel, flashback as fbm
+    if args.action == "list":
+        dirs = [args.flashback_dir] if args.flashback_dir else None
+        rows = fbpanel.list_panels(dirs)
+        if not rows:
+            print("No Flashback replays found.")
+            return 0
+        print(f"{'Instance':18} {'Replay':32} {'Song':26} {'BPM':6} {'Start':7} {'Added':19} {'Caps':4} {'Evs':4}")
+        print("-" * 124)
+        for r in rows:
+            bpm = f"{r['bpm']:.1f}" if r["bpm"] is not None else "-"
+            st = f"{r['start']:.1f}s" if r["start"] is not None else "-"
+            added = r["added_at"].replace("T", " ").replace("+00:00", "Z")[:19] if r["added_at"] else "-"
+            print(f"{r['instance'][:18]:18} {r['name'][:32]:32} {(r['music_name'] or '-')[:26]:26} "
+                  f"{bpm:6} {st:7} {added:19} {r['captions']:4d} {r['events']:4d}")
+        return 0
+    if args.action == "copy":
+        if not args.replay:
+            print("Give --replay UUID", file=sys.stderr)
+            return 2
+        fb = args.flashback_dir or fbm.find_flashback_dir(None)
+        if not fb:
+            print("No Flashback folder found (pass --flashback-dir)", file=sys.stderr)
+            return 2
+        res = fbpanel.make_safe_copy(fb, args.replay)
+        print(f"Created safe copy '{res['name']}' ({res['uuid']}) -> {res['path']}")
+        return 0
+    if args.action == "clear-music":
+        if not args.replay:
+            print("Give --replay UUID", file=sys.stderr)
+            return 2
+        fb = args.flashback_dir or fbm.find_flashback_dir(None)
+        if not fb:
+            print("No Flashback folder found (pass --flashback-dir)", file=sys.stderr)
+            return 2
+        fbpanel.set_music(fb, args.replay, None)
+        print(f"Cleared music from {args.replay}")
+        return 0
+    if args.action == "write":
+        if not args.server:
+            print("Give the server/library world: mcsm flashback-panel write SERVER", file=sys.stderr)
+            return 2
+        data = load_server(args.server, tz=getattr(args, "tz", None))
+        dirs = [args.flashback_dir] if args.flashback_dir else None
+        fbpanel.write_all(data, dirs)
+        return 0
+    if args.action == "music":
+        if not args.song or not args.replay:
+            print("Give both --song FILE and --replay UUID", file=sys.stderr)
+            return 2
+        fb = args.flashback_dir or fbm.find_flashback_dir(None)
+        if not fb:
+            print("No Flashback folder found (pass --flashback-dir)", file=sys.stderr)
+            return 2
+        entry = fbpanel.set_music(fb, args.replay, args.song, bpm=args.bpm, first_beat=args.first_beat,
+                                  start=args.start, offset=args.offset, volume=args.volume)
+        print(f"Music attached to {args.replay}: {entry['name']} ({entry['bpm']} BPM, "
+              f"{len(entry['beats'])} beats, audio={entry['wav']})")
+        return 0
+    if args.action == "caption":
+        if not args.replay or not args.text:
+            print("Give both --replay UUID and --text '...'", file=sys.stderr)
+            return 2
+        fb = args.flashback_dir or fbm.find_flashback_dir(None)
+        if not fb:
+            print("No Flashback folder found (pass --flashback-dir)", file=sys.stderr)
+            return 2
+        x, y, z = (0.0, 70.0, 0.0)
+        if args.at:
+            parts = [float(v.strip()) for v in args.at.split(",")]
+            if len(parts) != 3:
+                print("--at must be X,Y,Z", file=sys.stderr)
+                return 2
+            x, y, z = parts
+        cap = fbpanel.add_caption(fb, args.replay, {
+            "text": args.text, "x": x, "y": y, "z": z, "yaw": args.yaw, "pitch": args.pitch,
+            "facing": args.facing, "size": args.size, "colour": args.colour,
+            "start_tick": args.start_tick, "end_tick": args.end_tick, "anim": args.anim,
+        })
+        print(f"Caption '{cap['id']}' saved to {fbpanel.panel_path(fb, args.replay)}")
+        return 0
+    return 2
+
+
+def cmd_montage(args) -> int:
+    """Manage multi-version Montage Projects (clips, chapter songs, render MP4, DaVinci Resolve XML)."""
+    from . import montage as mo
+    act = args.action
+    if act == "list":
+        projs = mo.list_projects()
+        if not projs:
+            print("No montage projects yet. Create one with: mcsm montage create \"2026 Montage\" --year 2026")
+            return 0
+        for p in projs:
+            exp = sum(1 for c in p["clips"] if mo.clip_status(c) in ("exported", "done"))
+            print(f"{p['id']:<24} {p['name']:<26} year={p['year'] or '-':<6} "
+                  f"clips={len(p['clips'])} ({exp} exported)  songs={len(p['songs'])}")
+        return 0
+    if act == "create":
+        name = args.name or "New Montage"
+        p = mo.create_project(name, year=args.year or "")
+        print(f"Created montage '{p['name']}' (id={p['id']})")
+        return 0
+    if not args.project:
+        print("Give --project ID (see 'mcsm montage list')", file=sys.stderr)
+        return 2
+    proj = mo.load_project(args.project)
+    if act == "import-highlights":
+        if not args.file:
+            print("Give --file highlights.json", file=sys.stderr)
+            return 2
+        n = mo.import_highlights(proj, args.file, year_filter=args.year or "")
+        print(f"Imported {n} highlight(s) into '{proj['name']}'")
+        return 0
+    if act == "import-folder":
+        if not args.folder:
+            print("Give --folder DIR with exported .mp4 clips", file=sys.stderr)
+            return 2
+        n = mo.import_exported_folder(proj, args.folder)
+        print(f"Imported {n} exported clip(s) into '{proj['name']}'")
+        return 0
+    if act == "add-clip":
+        if not args.video:
+            print("Give --video FILE", file=sys.stderr)
+            return 2
+        c = mo.new_clip(
+            title=args.title or os.path.splitext(os.path.basename(args.video))[0],
+            video_path=os.path.abspath(args.video),
+            transition=args.transition or proj.get("default_transition", "fade"),
+            game_volume=args.game_volume if args.game_volume is not None else 0.4,
+        )
+        proj["clips"].append(c)
+        mo.save_project(proj)
+        print(f"Added clip '{c['title']}' (#{len(proj['clips'])}) to '{proj['name']}'")
+        return 0
+    if act == "add-song":
+        if not args.song:
+            print("Give --song FILE", file=sys.stderr)
+            return 2
+        sc = max(0, (args.start_clip or 1) - 1)
+        ec = None if args.end_clip is None else max(sc, args.end_clip - 1)
+        s = mo.new_song(args.song, sc, ec, offset=args.offset or 0.0,
+                        volume=args.volume if args.volume is not None else 0.9,
+                        fade_in=args.fade_in if args.fade_in is not None else 1.0,
+                        fade_out=args.fade_out if args.fade_out is not None else 2.0)
+        proj["songs"].append(s)
+        mo.save_project(proj)
+        span = f"clips {sc + 1}..{ec + 1}" if ec is not None else f"clips {sc + 1}..end"
+        print(f"Added song '{s['name']}' ({span}) to '{proj['name']}'")
+        return 0
+    if act == "render":
+        if not args.output:
+            print("Give -o/--output FILE.mp4", file=sys.stderr)
+            return 2
+        res = mo.render_project(proj, args.output)
+        print(f"Rendered {res['clips']} clips + {res['songs']} song(s) ({res['seconds']:.1f}s) -> {res['output']}")
+        return 0
+    if act == "export-resolve":
+        if not args.output:
+            print("Give -o/--output FILE.fcpxml", file=sys.stderr)
+            return 2
+        out = mo.export_resolve_fcpxml(proj, args.output)
+        print(f"Exported DaVinci Resolve timeline -> {out}")
+        return 0
+    return 2
 
 
 def cmd_music(args) -> int:
@@ -1420,6 +1601,54 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--instance", help="install: the Minecraft instance (as listed by status/the app)")
     p.set_defaults(func=cmd_flashback_link)
 
+    p = sub.add_parser("flashback-panel", help="native Flashback add-on sidecars: list, copy, write events, attach/clear music, or add in-world captions")
+    p.add_argument("action", choices=["list", "copy", "write", "music", "clear-music", "caption"])
+    p.add_argument("server", nargs="?", help="write: server folder, backup zip, or library world")
+    p.add_argument("--tz", help="write: server time zone (optional)")
+    p.add_argument("--flashback-dir", help="target Flashback folder (defaults to all / auto-detected)")
+    p.add_argument("--replay", help="music/caption: replay UUID")
+    p.add_argument("--song", help="music: path to MP3/WAV/OGG/FLAC song")
+    p.add_argument("--bpm", type=float, help="music: tempo in BPM (auto-detected if omitted)")
+    p.add_argument("--first-beat", type=float, help="music: seconds into the song of the first beat")
+    p.add_argument("--start", type=float, default=0.0, help="music: export-video second where song starts")
+    p.add_argument("--offset", type=float, default=0.0, help="music: seconds into the song to start from")
+    p.add_argument("--volume", type=float, default=1.0, help="music: playback volume (0.0-2.0)")
+    p.add_argument("--text", help="caption: caption text")
+    p.add_argument("--at", help="caption: world position X,Y,Z")
+    p.add_argument("--yaw", type=float, default=0.0, help="caption: world yaw in degrees (for fixed facing)")
+    p.add_argument("--pitch", type=float, default=0.0, help="caption: world pitch in degrees")
+    p.add_argument("--facing", choices=["fixed", "vertical", "center"], default="fixed",
+                   help="caption: fixed (anchored in world, default), vertical, or center")
+    p.add_argument("--size", type=float, default=3.0, help="caption: size scale")
+    p.add_argument("--colour", default="#FFFFFF", help="caption: hex colour (#RRGGBB) or Minecraft colour name")
+    p.add_argument("--start-tick", type=int, default=0, help="caption: replay start tick")
+    p.add_argument("--end-tick", type=int, default=-1, help="caption: replay end tick (-1 = until end)")
+    p.add_argument("--anim", default="fade", choices=["none", "fade", "pop", "rise", "slam", "bounce", "flip"],
+                   help="caption: animation style")
+    p.set_defaults(func=cmd_flashback_panel)
+
+    p = sub.add_parser("montage", help="year-in-review montage projects: clips, multi-song chapters, MP4 render & Resolve XML")
+    p.add_argument("action", choices=["list", "create", "import-highlights", "import-folder",
+                                      "add-clip", "add-song", "render", "export-resolve"])
+    p.add_argument("name", nargs="?", help="create: montage name (e.g. '2026 Montage')")
+    p.add_argument("--project", help="montage project id (from 'mcsm montage list')")
+    p.add_argument("--year", help="year filter (e.g. 2026 or 2025)")
+    p.add_argument("--file", help="import-highlights: path to highlights.json")
+    p.add_argument("--folder", help="import-folder: folder of exported .mp4 clips")
+    p.add_argument("--video", help="add-clip: path to exported .mp4 clip")
+    p.add_argument("--title", help="add-clip: clip title")
+    p.add_argument("--transition", help="add-clip: transition to next clip (fade, cut, dip_black, whip, ...)")
+    p.add_argument("--game-volume", type=float, help="add-clip: game audio volume (0.0-2.0)")
+    p.add_argument("--song", help="add-song: path to chapter song file")
+    p.add_argument("--start-clip", type=int, help="add-song: 1-based first clip index")
+    p.add_argument("--end-clip", type=int, help="add-song: 1-based last clip index (blank = end)")
+    p.add_argument("--offset", type=float, default=0.0, help="add-song: skip intro seconds")
+    p.add_argument("--volume", type=float, help="add-song: music volume (0.0-2.0)")
+    p.add_argument("--fade-in", type=float, help="add-song: fade-in seconds")
+    p.add_argument("--fade-out", type=float, help="add-song: fade-out seconds")
+    p.add_argument("-o", "--output", help="render/export-resolve: output .mp4 or .fcpxml file")
+    p.set_defaults(func=cmd_montage)
+
     p = sub.add_parser("music", help="detect the tempo (BPM) and first beat of a song")
     p.add_argument("file")
     p.set_defaults(func=cmd_music)
@@ -1428,7 +1657,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 # Options whose values often start with "-" (negative coordinates / times). argparse
 # would otherwise mistake "--area -100,20,..." for a new option.
-_NEGATIVE_OK = ("--area", "--camera", "--music-start", "--music-align", "--video-start", "--tz")
+_NEGATIVE_OK = ("--area", "--camera", "--music-start", "--music-align", "--video-start", "--tz", "--at", "--yaw", "--pitch", "--end-tick")
 
 
 def normalise_argv(argv: list[str]) -> list[str]:

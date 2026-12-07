@@ -1,0 +1,1664 @@
+package mcsm.link;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Native ImGui window drawn directly inside Flashback's editor UI.
+ *
+ * <p>Fail-safe: any unexpected error disables the panel cleanly instead of crashing Flashback.
+ * Provides three focused tabs:
+ * <ol>
+ *   <li><b>Captions (In-World)</b>: place, inspect and animate real 3D world-anchored TextDisplays live.</li>
+ *   <li><b>Events &amp; Moments</b>: browse server history for the open replay and click to jump.</li>
+ *   <li><b>Music &amp; Beats</b>: export-time synced music playback (un-warped during timelapses) + clickable beats.</li>
+ * </ol>
+ */
+public final class McsmPanel {
+    private static boolean disabled = false;
+    private static boolean panelOpen = true;
+    private static int selectedCaptionIdx = -1;
+    private static String selectedCaptionId = "";
+    private static String selectedSongId = "";
+
+    private static String eventFilter = "moments"; // moments, all, death, advancement, chat, join
+    private static Object searchImStr = null;
+    private static Object captionTextImStr = null;
+    private static String captionTextSyncedId = "";
+    private static String captionTextSyncedVal = "";
+
+    // Caption group UI state
+    private static String activeGroupFilter = ""; // "" = All, "__ungrouped__" = Ungrouped, else group name
+    private static boolean showNewGroupBar = false;
+    private static Object newGroupImStr = null;
+    private static final java.util.Set<String> collapsedGroups = new java.util.HashSet<>();
+    private static final String[] QUICK_GROUPS = {"Intro", "Meeting", "Fighting", "Outro"};
+
+    private static boolean showBeatsOptional = false;
+    private static boolean showLyricsOptional = false;
+    private static boolean onlyBars = false;
+    private static Object lyricSearchImStr = null;
+    private static String lyricSearchSyncedSongId = "";
+    private static volatile boolean lyricSearching = false;
+    private static volatile String lyricStatusMsg = "";
+    private static volatile java.util.List<LyricsService.Candidate> lyricCandidates = java.util.Collections.emptyList();
+    private static String lyricPlaceMode = "camera_path"; // "camera_path" or "spot"
+    private static String lyricStylePreset = "Clean";     // Clean, Outline, Gold 3D, Sunset, Glitch
+    private static float lyricDistBlocks = 10.0f;
+    private static float lyricSize = 1.8f;
+    private static final String[] LYRIC_STYLES = {"Clean", "Outline", "Gold 3D", "Sunset", "Glitch"};
+    private static boolean allowEditOriginal = false;
+    private static String lastGuardUuid = "";
+    private static volatile String timelineAudioMsg = "";
+    private static volatile boolean audioRendering = false;
+    private static final java.util.concurrent.ExecutorService AUDIO_WORKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "mcsm-audio-dsp");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static final String[] ANIMS_ROW1 = {"none", "fade", "pop", "rise", "drop"};
+    private static final String[] ANIMS_ROW2 = {"slide-left", "slide-right", "slam", "bounce", "flip"};
+    private static final String[] ANIMS_ROW3 = {"spin-in", "zoom", "typewriter", "words", "letters-fade", "glitch-in"};
+    private static final String[] IDLES = {"none", "float", "pulse", "sway", "shake", "rainbow"};
+    private static final String[] EXITS_ROW1 = {"fade", "shrink", "drop", "rise"};
+    private static final String[] EXITS_ROW2 = {"slide-left", "slide-right", "flip-out", "glitch-out"};
+
+    private McsmPanel() {}
+
+    public static void renderMenuSafely() {
+        if (disabled) return;
+        try {
+            if (!ImGuiBridge.ensureInit()) return;
+            if (ImGuiBridge.beginMenu("MCSM")) {
+                if (ImGuiBridge.menuItem(panelOpen ? "Hide MCSM Panel" : "Show MCSM Panel")) {
+                    panelOpen = !panelOpen;
+                }
+                if (FlashbackBridge.isReplayOpen()) {
+                    ImGuiBridge.separator();
+                    if (ImGuiBridge.menuItem("+ Place In-World Caption Where Looking")) {
+                        SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", true);
+                        selectedCaptionId = c.id;
+                        panelOpen = true;
+                    }
+                    if (ImGuiBridge.menuItem(WorldCaptionManager.isShowCaptions() ? "Hide In-World Captions" : "Show In-World Captions")) {
+                        WorldCaptionManager.setShowCaptions(!WorldCaptionManager.isShowCaptions());
+                    }
+                    if (ImGuiBridge.menuItem(MusicPlayer.isEnabled() ? "Mute MCSM Music" : "Unmute MCSM Music")) {
+                        MusicPlayer.setEnabled(!MusicPlayer.isEnabled());
+                    }
+                    ImGuiBridge.separator();
+                    if (ImGuiBridge.menuItem("Reload Sidecar JSON")) {
+                        WorldCaptionManager.forceReload();
+                    }
+                }
+                ImGuiBridge.endMenu();
+            }
+        } catch (Throwable t) {
+            System.err.println("[mcsm-link] Menu hook disabled after error: " + t);
+            disabled = true;
+        }
+    }
+
+    public static void renderSafely() {
+        if (disabled) return;
+        try {
+            if (!ImGuiBridge.ensureInit()) return;
+            if (!FlashbackBridge.isReplayOpen()) {
+                MusicPlayer.stopAndUnload();
+                return;
+            }
+            WorldCaptionManager.ensureReplayLoaded();
+            WorldCaptionManager.flushIfNeeded();
+
+            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+            double tick = FlashbackBridge.partialTick();
+            double videoSec = FlashbackBridge.videoSecondsAt(tick);
+            // If Flashback's own timeline has an enabled AUDIO track, mute MCSM's separate player to avoid double audio
+            boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
+            MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), FlashbackBridge.isExporting(), videoSec);
+
+            if (!panelOpen) return;
+
+            ImGuiBridge.setNextWindowSizeFirstUse(430f, 560f);
+            if (ImGuiBridge.begin("MCSM - Server Master###mcsm_panel")) {
+                drawHeader(doc, tick, videoSec);
+                ImGuiBridge.separator();
+                if (ImGuiBridge.beginTabBar("mcsm_tabs")) {
+                    if (ImGuiBridge.beginTabItem("In-World Captions")) {
+                        drawCaptionsTab(doc);
+                        ImGuiBridge.endTabItem();
+                    }
+                    if (ImGuiBridge.beginTabItem("Events & Moments")) {
+                        drawEventsTab(doc);
+                        ImGuiBridge.endTabItem();
+                    }
+                    if (ImGuiBridge.beginTabItem("Music & Beats")) {
+                        drawMusicTab(doc, videoSec);
+                        ImGuiBridge.endTabItem();
+                    }
+                    ImGuiBridge.endTabBar();
+                }
+            }
+            ImGuiBridge.end();
+        } catch (Throwable t) {
+            System.err.println("[mcsm-link] Panel disabled after error: " + t);
+            disabled = true;
+        }
+    }
+
+    private static void drawHeader(SidecarData.PanelDoc doc, double tick, double videoSec) {
+        String name = (doc.name != null && !doc.name.isEmpty()) ? doc.name : FlashbackBridge.currentReplayName();
+        ImGuiBridge.text("Replay: " + (name.isEmpty() ? "(unnamed)" : name));
+
+        if (WorldCaptionManager.isActiveCopy()) {
+            ImGuiBridge.textColored(0.45f, 0.90f, 0.55f, 1.0f, "SAFE COPY  |  Original recording is untouched");
+        } else {
+            ImGuiBridge.textColored(1.0f, 0.55f, 0.35f, 1.0f, "ORIGINAL REPLAY (READ-ONLY) - make a safe copy in MCSM first");
+        }
+
+        ImGuiBridge.text(String.format(Locale.ROOT, "Tick %d / %d  |  Video %.2fs",
+                (int) Math.round(tick), FlashbackBridge.totalTicks(), videoSec));
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(WorldCaptionManager.canUndo() ? ("Undo (" + WorldCaptionManager.undoCount() + ")") : "Undo")) {
+            WorldCaptionManager.undo();
+            captionTextSyncedId = "";
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(WorldCaptionManager.canRedo() ? ("Redo (" + WorldCaptionManager.redoCount() + ")") : "Redo")) {
+            WorldCaptionManager.redo();
+            captionTextSyncedId = "";
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Reload")) {
+            WorldCaptionManager.forceReload();
+            captionTextSyncedId = "";
+        }
+        if (WorldCaptionManager.isDirty()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Save")) {
+                WorldCaptionManager.saveNow();
+            }
+        }
+        String err = WorldCaptionManager.getLastSaveError();
+        if (err != null && !err.isEmpty()) {
+            ImGuiBridge.textColored(1.0f, 0.4f, 0.4f, 1.0f, "Save error: " + err);
+        }
+        ImGuiBridge.textColored(0.62f, 0.68f, 0.75f, 1.0f, FlashbackBridge.capabilitiesSummary());
+    }
+
+    private static boolean isEditLocked() {
+        String uid = WorldCaptionManager.getActiveReplayUuid();
+        if (uid != null && !uid.equals(lastGuardUuid)) {
+            lastGuardUuid = uid;
+            allowEditOriginal = false; // always re-lock when switching replays
+        }
+        return !WorldCaptionManager.isActiveCopy() && !allowEditOriginal;
+    }
+
+    private static boolean drawReadOnlyGuard() {
+        if (!isEditLocked()) return false;
+        ImGuiBridge.textColored(1.0f, 0.65f, 0.30f, 1.0f, "Editing locked on Original Replay!");
+        ImGuiBridge.textWrapped("To protect your original files, open MCSM -> Videos tab -> select this replay -> click 'Make safe copy', then open that copy in Flashback.");
+        ImGuiBridge.separator();
+        if (ImGuiBridge.checkbox("Unlock editing on this original anyway (not recommended)", allowEditOriginal)) {
+            allowEditOriginal = !allowEditOriginal;
+        }
+        return true;
+    }
+
+    // --- Tab 1: In-World Captions --------------------------------------------------------------------
+    private static void drawCaptionsTab(SidecarData.PanelDoc doc) {
+        if (drawReadOnlyGuard()) return;
+        String defaultGrp = (!activeGroupFilter.isEmpty() && !"__ungrouped__".equals(activeGroupFilter))
+                ? activeGroupFilter : "";
+        if (ImGuiBridge.button("+ Place where I'm looking")) {
+            SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", true, defaultGrp);
+            selectedCaptionId = c.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.button("+ In front of camera")) {
+            SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", false, defaultGrp);
+            selectedCaptionId = c.id;
+        }
+        boolean show = WorldCaptionManager.isShowCaptions();
+        if (ImGuiBridge.checkbox("Show MCSM live captions", show)) {
+            WorldCaptionManager.setShowCaptions(!show);
+        }
+        ImGuiBridge.sameLine();
+        boolean hideBaked = WorldCaptionManager.isHideBakedDisplays();
+        if (ImGuiBridge.checkbox("Hide baked replay text", hideBaked)) {
+            WorldCaptionManager.setHideBakedDisplays(!hideBaked);
+        }
+
+        List<SidecarData.CaptionItem> caps = doc.captions;
+
+        // --- Caption Groups Filter & Creator Bar ---
+        int ungroupedCount = 0;
+        for (SidecarData.CaptionItem c : caps) {
+            if (c.group == null || c.group.isEmpty()) ungroupedCount++;
+        }
+        if (modeBtn("All (" + caps.size() + ")", activeGroupFilter.isEmpty())) {
+            activeGroupFilter = "";
+        }
+        int pillsOnRow = 1;
+        for (String g : doc.groups) {
+            int cnt = 0;
+            for (SidecarData.CaptionItem c : caps) {
+                if (g.equalsIgnoreCase(c.group)) cnt++;
+            }
+            if (pillsOnRow < 4) ImGuiBridge.sameLine();
+            else pillsOnRow = 0;
+            if (modeBtn(g + " (" + cnt + ")", g.equalsIgnoreCase(activeGroupFilter))) {
+                activeGroupFilter = g;
+            }
+            pillsOnRow++;
+        }
+        if (!doc.groups.isEmpty() && ungroupedCount > 0) {
+            if (pillsOnRow < 4) ImGuiBridge.sameLine();
+            else pillsOnRow = 0;
+            if (modeBtn("Ungrouped (" + ungroupedCount + ")", "__ungrouped__".equals(activeGroupFilter))) {
+                activeGroupFilter = "__ungrouped__";
+            }
+            pillsOnRow++;
+        }
+        if (pillsOnRow < 4) ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(showNewGroupBar ? "Close groups" : "+ Group")) {
+            showNewGroupBar = !showNewGroupBar;
+        }
+
+        if (showNewGroupBar) {
+            if (newGroupImStr == null) newGroupImStr = ImGuiBridge.newImString(48, "");
+            ImGuiBridge.text("Quick:");
+            for (String qg : QUICK_GROUPS) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+ " + qg)) {
+                    String added = WorldCaptionManager.addGroup(qg);
+                    if (!added.isEmpty()) activeGroupFilter = added;
+                }
+            }
+            ImGuiBridge.setNextItemWidth(170f);
+            ImGuiBridge.inputText("##new_group", newGroupImStr);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Create")) {
+                String gname = ImGuiBridge.getImString(newGroupImStr).trim();
+                if (!gname.isEmpty()) {
+                    String added = WorldCaptionManager.addGroup(gname);
+                    if (!added.isEmpty()) activeGroupFilter = added;
+                    ImGuiBridge.setImString(newGroupImStr, "");
+                }
+            }
+            if (!activeGroupFilter.isEmpty() && !"__ungrouped__".equals(activeGroupFilter)) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Del '" + activeGroupFilter + "'")) {
+                    WorldCaptionManager.deleteGroup(activeGroupFilter);
+                    activeGroupFilter = "";
+                }
+            }
+        }
+
+        // Keep filter valid if group was deleted / undone
+        if (!activeGroupFilter.isEmpty() && !"__ungrouped__".equals(activeGroupFilter)) {
+            boolean exists = false;
+            for (String g : doc.groups) {
+                if (g.equalsIgnoreCase(activeGroupFilter)) { exists = true; break; }
+            }
+            if (!exists) activeGroupFilter = "";
+        }
+
+        ImGuiBridge.beginChild("mcsm_cap_list", 0f, 145f, true);
+        if (caps.isEmpty()) {
+            ImGuiBridge.textWrapped("No MCSM live captions yet. Look at a building or spot and click '+ Place where I'm looking'. (Use '+ Group' above to organize texts into Intro, Meeting, Fighting, Outro, etc.)");
+        } else {
+            String[] deleteIdHolder = {null};
+            if (activeGroupFilter.isEmpty() && !doc.groups.isEmpty()) {
+                int sectionId = 1000;
+                for (String g : doc.groups) {
+                    List<SidecarData.CaptionItem> inGrp = new java.util.ArrayList<>();
+                    for (SidecarData.CaptionItem c : caps) {
+                        if (g.equalsIgnoreCase(c.group)) inGrp.add(c);
+                    }
+                    drawCaptionGroupSection(doc, g, g, inGrp, sectionId++, deleteIdHolder);
+                }
+                List<SidecarData.CaptionItem> ungrouped = new java.util.ArrayList<>();
+                for (SidecarData.CaptionItem c : caps) {
+                    if (c.group == null || c.group.isEmpty()) ungrouped.add(c);
+                }
+                if (!ungrouped.isEmpty()) {
+                    drawCaptionGroupSection(doc, "__ungrouped__", "Ungrouped", ungrouped, sectionId++, deleteIdHolder);
+                }
+            } else {
+                int shown = 0;
+                for (int i = 0; i < caps.size(); i++) {
+                    SidecarData.CaptionItem c = caps.get(i);
+                    boolean match = activeGroupFilter.isEmpty()
+                            || ("__ungrouped__".equals(activeGroupFilter) && (c.group == null || c.group.isEmpty()))
+                            || (!"__ungrouped__".equals(activeGroupFilter) && activeGroupFilter.equalsIgnoreCase(c.group));
+                    if (!match) continue;
+                    drawCaptionRow(c, i, deleteIdHolder);
+                    shown++;
+                }
+                if (shown == 0) {
+                    ImGuiBridge.textWrapped("No captions in '" + activeGroupFilter + "' yet. Click '+ Place where I'm looking' above to add one straight into this group.");
+                }
+            }
+            if (deleteIdHolder[0] != null) {
+                WorldCaptionManager.deleteCaption(deleteIdHolder[0]);
+                if (deleteIdHolder[0].equals(selectedCaptionId)) selectedCaptionId = "";
+            }
+        }
+        ImGuiBridge.endChild();
+
+        SidecarData.CaptionItem sel = findSelectedCaption(caps);
+        WorldCaptionManager.setSelectedCaptionId(sel != null ? sel.id : "");
+        if (sel == null) {
+            WorldCaptionManager.stopMouseMove(false);
+            return;
+        }
+        WorldCaptionManager.updateMouseMove(sel);
+
+        // Prominent Mouse 3D Placement bar (non-teleporting!)
+        boolean moving = WorldCaptionManager.isMouseMoveActive();
+        if (ImGuiBridge.button(moving ? "Done Mouse Move (or Right-Click)" : "Move with Mouse (drag / scroll / snap)")) {
+            if (moving) WorldCaptionManager.stopMouseMove(true);
+            else WorldCaptionManager.startMouseMove(sel);
+        }
+        if (moving) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("Revert")) {
+                WorldCaptionManager.revertMouseMove();
+            }
+            ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, WorldCaptionManager.getMouseMoveHint());
+            boolean snap = WorldCaptionManager.isMouseSnapBlocks();
+            if (ImGuiBridge.checkbox("Snap to block under cursor (or hold Shift)", snap)) WorldCaptionManager.setMouseSnapBlocks(!snap);
+            ImGuiBridge.sameLine();
+            boolean align = WorldCaptionManager.isMouseAlignWall();
+            if (ImGuiBridge.checkbox("Align flat on walls", align)) WorldCaptionManager.setMouseAlignWall(!align);
+        }
+
+        if (ImGuiBridge.smallButton("Preview anim")) {
+            WorldCaptionManager.triggerAnimPreview(sel.id);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Preview chain")) {
+            WorldCaptionManager.triggerChainPreview(sel.id);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Chain next")) {
+            SidecarData.CaptionItem nxt = WorldCaptionManager.createLinkedCaption(sel, "end");
+            if (nxt != null) selectedCaptionId = nxt.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Cut here & next")) {
+            SidecarData.CaptionItem nxt = WorldCaptionManager.cutHereAndChainNext(sel);
+            if (nxt != null) selectedCaptionId = nxt.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Stack below")) {
+            SidecarData.CaptionItem sub = WorldCaptionManager.createLinkedCaption(sel, "start");
+            if (sub != null) selectedCaptionId = sub.id;
+        }
+
+        if (ImGuiBridge.smallButton("Duplicate")) {
+            SidecarData.CaptionItem dup = WorldCaptionManager.createLinkedCaption(sel, null);
+            if (dup != null) selectedCaptionId = dup.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Delete")) {
+            String idToDel = sel.id;
+            WorldCaptionManager.deleteCaption(idToDel);
+            selectedCaptionId = "";
+            return;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Delete ALL")) {
+            WorldCaptionManager.clearAllCaptions();
+            selectedCaptionId = "";
+            return;
+        }
+
+        ImGuiBridge.separator();
+        drawCaptionInspector(doc, sel);
+    }
+
+    private static void drawCaptionGroupSection(SidecarData.PanelDoc doc, String key, String title,
+                                                List<SidecarData.CaptionItem> items, int pushId,
+                                                String[] deleteIdHolder) {
+        ImGuiBridge.pushID(pushId);
+        boolean collapsed = collapsedGroups.contains(key);
+        if (ImGuiBridge.smallButton(collapsed ? "+" : "-")) {
+            if (collapsed) collapsedGroups.remove(key);
+            else collapsedGroups.add(key);
+        }
+        ImGuiBridge.sameLine();
+        if (!items.isEmpty()) {
+            if (ImGuiBridge.smallButton("Go")) {
+                FlashbackBridge.goToTick(WorldCaptionManager.groupFirstTick(doc, "__ungrouped__".equals(key) ? "" : key));
+            }
+            ImGuiBridge.sameLine();
+        }
+        ImGuiBridge.textColored(0.95f, 0.82f, 0.35f, 1.0f, title + " (" + items.size() + ")");
+        ImGuiBridge.popID();
+        if (!collapsed) {
+            for (int i = 0; i < items.size(); i++) {
+                drawCaptionRow(items.get(i), pushId * 100 + i, deleteIdHolder);
+            }
+        }
+    }
+
+    private static void drawCaptionRow(SidecarData.CaptionItem c, int pushId, String[] deleteIdHolder) {
+        ImGuiBridge.pushID(pushId);
+        // Put Del & Go buttons BEFORE selectable so selectable's full-row width never pushes them off-screen!
+        if (ImGuiBridge.smallButton("Del")) {
+            deleteIdHolder[0] = c.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Go")) {
+            FlashbackBridge.goToTick(c.start_tick);
+        }
+        ImGuiBridge.sameLine();
+        boolean sel = c.id.equals(selectedCaptionId);
+        String preview = c.text.replace('\n', ' ');
+        if (preview.length() > 24) preview = preview.substring(0, 24) + "...";
+        boolean linked = c.after_id != null && !c.after_id.isEmpty();
+        String prefix = linked ? ("start".equals(c.after_mode) ? "  + " : "  -> ") : "";
+        String label = String.format(Locale.ROOT, "%s%s [%s] (%s)",
+                prefix, preview.isEmpty() ? "(empty)" : preview, c.facing, fmtTick(c.start_tick));
+        if (ImGuiBridge.selectable(label, sel)) {
+            selectedCaptionId = c.id;
+        }
+        ImGuiBridge.popID();
+    }
+
+    private static SidecarData.CaptionItem findSelectedCaption(List<SidecarData.CaptionItem> caps) {
+        if (caps.isEmpty()) {
+            selectedCaptionIdx = -1;
+            selectedCaptionId = "";
+            return null;
+        }
+        for (int i = 0; i < caps.size(); i++) {
+            if (caps.get(i).id.equals(selectedCaptionId)) {
+                selectedCaptionIdx = i;
+                return caps.get(i);
+            }
+        }
+        selectedCaptionIdx = 0;
+        selectedCaptionId = caps.get(0).id;
+        return caps.get(0);
+    }
+
+    private static void applyCaptionPreset(SidecarData.CaptionItem c, String col1, String col2,
+                                           boolean bold, boolean italic, boolean outline, String outCol,
+                                           float depth, boolean halo, String anim, String idle, String exit) {
+        WorldCaptionManager.pushUndo("preset");
+        c.colour = col1; c.colour2 = col2; c.bold = bold; c.italic = italic;
+        c.outline = outline; c.outline_colour = outCol; c.depth = depth; c.halo = halo;
+        c.anim = anim; c.idle = idle; c.exit = exit; c.shadow = !outline;
+        WorldCaptionManager.markDirty();
+    }
+
+    private static void drawCaptionInspector(SidecarData.PanelDoc doc, SidecarData.CaptionItem c) {
+        if (captionTextImStr == null) captionTextImStr = ImGuiBridge.newImString(512, c.text);
+        if (!c.id.equals(captionTextSyncedId) || !c.text.equals(captionTextSyncedVal)) {
+            ImGuiBridge.setImString(captionTextImStr, c.text);
+            captionTextSyncedId = c.id;
+            captionTextSyncedVal = c.text;
+        }
+
+        ImGuiBridge.beginChild("mcsm_cap_edit", 0f, 0f, false);
+
+        // Assign caption to a group (Intro, Meeting, Fighting, Outro, or any custom group)
+        ImGuiBridge.text("Group:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("None", c.group == null || c.group.isEmpty())) {
+            WorldCaptionManager.setCaptionGroup(c, "");
+        }
+        List<String> groupChoices = doc.groups.isEmpty()
+                ? java.util.Arrays.asList(QUICK_GROUPS)
+                : doc.groups;
+        int gpCount = 1;
+        for (String g : groupChoices) {
+            if (gpCount < 4) ImGuiBridge.sameLine();
+            else gpCount = 0;
+            if (modeBtn(g, g.equalsIgnoreCase(c.group))) {
+                WorldCaptionManager.setCaptionGroup(c, g);
+            }
+            gpCount++;
+        }
+
+        // Quick Style Presets
+        ImGuiBridge.text("Presets:");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Gold 3D")) applyCaptionPreset(c, "#FFD700", "#FF8C00", true, false, true, "#1A0A00", 0.16f, true, "slam", "float", "fade");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Outline")) applyCaptionPreset(c, "#FFFFFF", "", true, false, true, "#000000", 0.0f, false, "pop", "none", "fade");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Sunset")) applyCaptionPreset(c, "#FF6B6B", "#FFD93D", true, false, false, "#000000", 0.10f, true, "rise", "float", "fade");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Glitch")) applyCaptionPreset(c, "#55FFFF", "#FF55FF", true, false, true, "#000000", 0.0f, false, "glitch-in", "shake", "glitch-out");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Clean")) applyCaptionPreset(c, "#FFFFFF", "", false, false, false, "#000000", 0.0f, false, "typewriter", "none", "fade");
+
+        ImGuiBridge.text("Text (updates live in 3D!):");
+        if (ImGuiBridge.inputTextMultiline("##cap_text", captionTextImStr, -1f, 48f)) {
+            WorldCaptionManager.pushUndo("text");
+            c.text = ImGuiBridge.getImString(captionTextImStr);
+            captionTextSyncedVal = c.text;
+            WorldCaptionManager.markDirty();
+        }
+
+        // Formatting row: Bold / Italic / Underline / Strike / Align
+        if (ImGuiBridge.checkbox("Bold", c.bold)) { WorldCaptionManager.pushUndo("fmt"); c.bold = !c.bold; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Italic", c.italic)) { WorldCaptionManager.pushUndo("fmt"); c.italic = !c.italic; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Under", c.underline)) { WorldCaptionManager.pushUndo("fmt"); c.underline = !c.underline; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Strike", c.strikethrough)) { WorldCaptionManager.pushUndo("fmt"); c.strikethrough = !c.strikethrough; WorldCaptionManager.markDirty(); }
+
+        ImGuiBridge.text("Align:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Left", "left".equals(c.align))) { WorldCaptionManager.pushUndo("align"); c.align = "left"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Center", "center".equals(c.align))) { WorldCaptionManager.pushUndo("align"); c.align = "center"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Right", "right".equals(c.align))) { WorldCaptionManager.pushUndo("align"); c.align = "right"; WorldCaptionManager.markDirty(); }
+
+        // Facing / Position
+        ImGuiBridge.separator();
+        ImGuiBridge.text("Anchor:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Fixed in world", "fixed".equals(c.facing))) { WorldCaptionManager.pushUndo("face"); c.facing = "fixed"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Upright", "vertical".equals(c.facing))) { WorldCaptionManager.pushUndo("face"); c.facing = "vertical"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Follow cam", "center".equals(c.facing))) { WorldCaptionManager.pushUndo("face"); c.facing = "center"; WorldCaptionManager.markDirty(); }
+
+        if (ImGuiBridge.smallButton("Move to look target")) {
+            WorldCaptionManager.moveCaptionToLookTarget(c);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Sit on block below")) {
+            WorldCaptionManager.sitOnBlockBelow(c);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Face me once")) {
+            c.facing = "fixed";
+            WorldCaptionManager.faceCameraOnce(c);
+        }
+
+        if (ImGuiBridge.smallButton("Closer -2")) WorldCaptionManager.nudgeCaptionDistance(c, -2.0);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("-0.5")) WorldCaptionManager.nudgeCaptionDistance(c, -0.5);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+0.5")) WorldCaptionManager.nudgeCaptionDistance(c, 0.5);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Further +2")) WorldCaptionManager.nudgeCaptionDistance(c, 2.0);
+
+        float[] fx = {(float) c.x};
+        ImGuiBridge.setNextItemWidth(92f);
+        if (ImGuiBridge.dragFloat("X", fx, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.x = Math.round(fx[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] fy = {(float) c.y};
+        ImGuiBridge.setNextItemWidth(92f);
+        if (ImGuiBridge.dragFloat("Y", fy, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.y = Math.round(fy[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] fz = {(float) c.z};
+        ImGuiBridge.setNextItemWidth(92f);
+        if (ImGuiBridge.dragFloat("Z", fz, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.z = Math.round(fz[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+
+        if ("fixed".equals(c.facing)) {
+            float[] fyaw = {c.yaw};
+            ImGuiBridge.setNextItemWidth(92f);
+            if (ImGuiBridge.dragFloat("Yaw", fyaw, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.yaw = fyaw[0]; WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] fpitch = {c.pitch};
+            ImGuiBridge.setNextItemWidth(92f);
+            if (ImGuiBridge.dragFloat("Pitch", fpitch, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.pitch = Math.max(-90f, Math.min(90f, fpitch[0])); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] froll = {c.roll};
+            ImGuiBridge.setNextItemWidth(92f);
+            if (ImGuiBridge.dragFloat("Roll", froll, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.roll = froll[0]; WorldCaptionManager.markDirty(); }
+        }
+
+        // Look: Size, 3D Depth, Colours, Gradient, Outline, Glow Halo
+        ImGuiBridge.separator();
+        float[] fsize = {c.size};
+        ImGuiBridge.setNextItemWidth(135f);
+        if (ImGuiBridge.sliderFloat("Size", fsize, 0.2f, 15.0f)) { WorldCaptionManager.pushUndo("size"); c.size = fsize[0]; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] fdep = {c.depth};
+        ImGuiBridge.setNextItemWidth(135f);
+        if (ImGuiBridge.sliderFloat("3D Depth", fdep, 0.0f, 0.40f)) { WorldCaptionManager.pushUndo("depth"); c.depth = Math.round(fdep[0] * 100.0f) / 100.0f; WorldCaptionManager.markDirty(); }
+
+        float[] rgb = c.rgbFloats();
+        if (ImGuiBridge.colorEdit3("Colour", rgb)) { WorldCaptionManager.pushUndo("col"); c.setRgbFloats(rgb); WorldCaptionManager.markDirty(); }
+
+        boolean hasGrad = c.colour2 != null && !c.colour2.isBlank();
+        if (ImGuiBridge.checkbox("Gradient", hasGrad)) {
+            WorldCaptionManager.pushUndo("grad");
+            c.colour2 = hasGrad ? "" : "#55FFFF";
+            WorldCaptionManager.markDirty();
+        }
+        if (c.colour2 != null && !c.colour2.isBlank()) {
+            ImGuiBridge.sameLine();
+            float[] rgb2 = c.rgb2Floats();
+            ImGuiBridge.setNextItemWidth(180f);
+            if (ImGuiBridge.colorEdit3("To##col2", rgb2)) { WorldCaptionManager.pushUndo("col2"); c.setRgb2Floats(rgb2); WorldCaptionManager.markDirty(); }
+        }
+
+        if (ImGuiBridge.checkbox("Outline", c.outline)) { WorldCaptionManager.pushUndo("out"); c.outline = !c.outline; WorldCaptionManager.markDirty(); }
+        if (c.outline) {
+            ImGuiBridge.sameLine();
+            float[] orgb = c.outlineRgbFloats();
+            ImGuiBridge.setNextItemWidth(180f);
+            if (ImGuiBridge.colorEdit3("Border##ocol", orgb)) { WorldCaptionManager.pushUndo("ocol"); c.setOutlineRgbFloats(orgb); WorldCaptionManager.markDirty(); }
+        }
+
+        float[] fop = {c.opacity};
+        if (ImGuiBridge.sliderFloat("Opacity", fop, 0.1f, 1.0f)) { WorldCaptionManager.pushUndo("op"); c.opacity = fop[0]; WorldCaptionManager.markDirty(); }
+
+        if (ImGuiBridge.checkbox("Shadow", c.shadow)) { WorldCaptionManager.pushUndo("look"); c.shadow = !c.shadow; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Full bright", c.glow)) { WorldCaptionManager.pushUndo("look"); c.glow = !c.glow; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Glow halo", c.halo)) { WorldCaptionManager.pushUndo("look"); c.halo = !c.halo; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        boolean hasBox = c.background != 0;
+        if (ImGuiBridge.checkbox("Dark box", hasBox)) {
+            WorldCaptionManager.pushUndo("look");
+            c.background = hasBox ? 0 : 0x70000000;
+            WorldCaptionManager.markDirty();
+        }
+
+        // Timing, Linking / Chaining & Fancy Entrance / Idle / Exit Animations
+        ImGuiBridge.separator();
+        double sVid = FlashbackBridge.videoSecondsAt(c.start_tick);
+        double eVid = c.end_tick >= 0 ? FlashbackBridge.videoSecondsAt(c.end_tick) : -1.0;
+        String durStr = c.end_tick >= 0 ? String.format(Locale.ROOT, "%.1fs", Math.max(0.0, (c.end_tick - c.start_tick) / 20.0)) : "until end";
+        ImGuiBridge.text(String.format(Locale.ROOT, "Timing: %s -> %s  (Video %.1fs%s, %s)",
+                fmtTick(c.start_tick), c.end_tick < 0 ? "End" : fmtTick(c.end_tick),
+                sVid, eVid >= 0 ? String.format(Locale.ROOT, "->%.1fs", eVid) : "", durStr));
+        if (ImGuiBridge.smallButton("Go Start")) FlashbackBridge.goToTick(c.start_tick);
+        if (c.end_tick >= 0) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Go End")) FlashbackBridge.goToTick(c.end_tick);
+        }
+
+        // Link / Chain controls: link ANY caption to follow ANY other caption!
+        String parentLabel = "None (own time)";
+        int curParentIdx = -1;
+        java.util.List<SidecarData.CaptionItem> others = new java.util.ArrayList<>();
+        for (SidecarData.CaptionItem o : doc.captions) {
+            if (o.id.equals(c.id)) continue;
+            if (o.id.equals(c.after_id)) {
+                curParentIdx = others.size();
+                String pt = o.text.replace('\n', ' ');
+                parentLabel = pt.length() > 20 ? pt.substring(0, 20) + "..." : (pt.isEmpty() ? "(empty)" : pt);
+            }
+            others.add(o);
+        }
+        ImGuiBridge.text("Follows: " + parentLabel);
+        if (!others.isEmpty()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Pick next")) {
+                WorldCaptionManager.pushUndo("link");
+                int nextIdx = curParentIdx + 1;
+                if (nextIdx >= others.size()) {
+                    c.after_id = "";
+                } else {
+                    c.after_id = others.get(nextIdx).id;
+                }
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+        }
+        if (c.after_id != null && !c.after_id.isEmpty()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Unlink")) {
+                WorldCaptionManager.pushUndo("link");
+                c.after_id = "";
+                WorldCaptionManager.markDirty();
+            }
+
+            // One-click playhead timing for follow-up texts (auto-calculates Gap & Lasts!)
+            if (ImGuiBridge.smallButton("Appear Here (Now)")) {
+                WorldCaptionManager.pushUndo("gap");
+                int anchor = WorldCaptionManager.parentAnchorTick(doc, c);
+                c.after_gap = Math.round(((FlashbackBridge.currentTick() - anchor) / 20.0f) * 20.0f) / 20.0f;
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("End Here (Now)")) {
+                WorldCaptionManager.pushUndo("dur");
+                int nowT = FlashbackBridge.currentTick();
+                if (nowT > c.start_tick + 1) {
+                    c.duration_sec = Math.round(((nowT - c.start_tick) / 20.0f) * 20.0f) / 20.0f;
+                    SidecarData.resolveCaptionLinks(doc.captions);
+                    WorldCaptionManager.markDirty();
+                }
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Until End")) {
+                WorldCaptionManager.pushUndo("dur");
+                c.duration_sec = 0.0f;
+                c.end_tick = -1;
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+
+            ImGuiBridge.text("When:");
+            ImGuiBridge.sameLine();
+            if (modeBtn("After it ends", "end".equals(c.after_mode))) {
+                WorldCaptionManager.pushUndo("link");
+                c.after_mode = "end";
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            if (modeBtn("After it starts", "start".equals(c.after_mode))) {
+                WorldCaptionManager.pushUndo("link");
+                c.after_mode = "start";
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+
+            // Quick Gap presets + drag
+            ImGuiBridge.text("Gap:");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("-0.3s")) { WorldCaptionManager.pushUndo("gap"); c.after_gap = -0.3f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("0s")) { WorldCaptionManager.pushUndo("gap"); c.after_gap = 0.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+0.3s")) { WorldCaptionManager.pushUndo("gap"); c.after_gap = 0.3f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+0.5s")) { WorldCaptionManager.pushUndo("gap"); c.after_gap = 0.5f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+1s")) { WorldCaptionManager.pushUndo("gap"); c.after_gap = 1.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+
+            // Quick Lasts presets + drag
+            ImGuiBridge.text("Lasts:");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("2s")) { WorldCaptionManager.pushUndo("dur"); c.duration_sec = 2.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("3s")) { WorldCaptionManager.pushUndo("dur"); c.duration_sec = 3.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("4s")) { WorldCaptionManager.pushUndo("dur"); c.duration_sec = 4.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("6s")) { WorldCaptionManager.pushUndo("dur"); c.duration_sec = 6.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+
+            float[] fgap = {c.after_gap};
+            ImGuiBridge.setNextItemWidth(115f);
+            if (ImGuiBridge.dragFloat("Gap (s)", fgap, 0.05f)) {
+                WorldCaptionManager.pushUndo("gap");
+                c.after_gap = Math.max(-10.0f, Math.min(60.0f, Math.round(fgap[0] * 20.0f) / 20.0f));
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] flast = {c.duration_sec};
+            ImGuiBridge.setNextItemWidth(115f);
+            if (ImGuiBridge.dragFloat("Lasts (s)", flast, 0.1f)) {
+                WorldCaptionManager.pushUndo("dur");
+                c.duration_sec = Math.max(0.0f, Math.min(120.0f, Math.round(flast[0] * 10.0f) / 10.0f));
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+        } else {
+            if (ImGuiBridge.smallButton("Start=Now")) {
+                WorldCaptionManager.pushUndo("time");
+                c.start_tick = FlashbackBridge.currentTick();
+                if (c.end_tick >= 0 && c.end_tick < c.start_tick) c.end_tick = c.start_tick + 100;
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("End=Now")) {
+                WorldCaptionManager.pushUndo("time");
+                c.end_tick = Math.max(c.start_tick + 1, FlashbackBridge.currentTick());
+                c.duration_sec = 0.0f;
+                SidecarData.resolveCaptionLinks(doc.captions);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+2s")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 2.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+3s")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 3.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+5s")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 5.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Until End")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 0.0f; c.end_tick = -1; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+        }
+
+        ImGuiBridge.text("Enter:");
+        drawAnimRow(ANIMS_ROW1, c.anim, v -> { WorldCaptionManager.pushUndo("anim"); c.anim = v; WorldCaptionManager.markDirty(); WorldCaptionManager.triggerAnimPreview(c.id); });
+        drawAnimRow(ANIMS_ROW2, c.anim, v -> { WorldCaptionManager.pushUndo("anim"); c.anim = v; WorldCaptionManager.markDirty(); WorldCaptionManager.triggerAnimPreview(c.id); });
+        drawAnimRow(ANIMS_ROW3, c.anim, v -> { WorldCaptionManager.pushUndo("anim"); c.anim = v; WorldCaptionManager.markDirty(); WorldCaptionManager.triggerAnimPreview(c.id); });
+
+        ImGuiBridge.text("Idle motion:");
+        drawAnimRow(IDLES, c.idle, v -> { WorldCaptionManager.pushUndo("idle"); c.idle = v; WorldCaptionManager.markDirty(); });
+
+        ImGuiBridge.text("Exit:");
+        drawAnimRow(EXITS_ROW1, c.exit, v -> { WorldCaptionManager.pushUndo("exit"); c.exit = v; WorldCaptionManager.markDirty(); WorldCaptionManager.triggerAnimPreview(c.id); });
+        drawAnimRow(EXITS_ROW2, c.exit, v -> { WorldCaptionManager.pushUndo("exit"); c.exit = v; WorldCaptionManager.markDirty(); WorldCaptionManager.triggerAnimPreview(c.id); });
+
+        float[] fin = {c.anim_sec};
+        ImGuiBridge.setNextItemWidth(125f);
+        if (ImGuiBridge.sliderFloat("In (s)", fin, 0.0f, 2.5f)) { WorldCaptionManager.pushUndo("dur"); c.anim_sec = fin[0]; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] fout = {c.fade_out_sec};
+        ImGuiBridge.setNextItemWidth(125f);
+        if (ImGuiBridge.sliderFloat("Out (s)", fout, 0.0f, 2.5f)) { WorldCaptionManager.pushUndo("dur"); c.fade_out_sec = fout[0]; WorldCaptionManager.markDirty(); }
+
+        ImGuiBridge.endChild();
+    }
+
+    private static void drawAnimRow(String[] opts, String current, java.util.function.Consumer<String> onPick) {
+        for (int i = 0; i < opts.length; i++) {
+            if (i > 0) ImGuiBridge.sameLine();
+            if (modeBtn(opts[i], opts[i].equals(current))) onPick.accept(opts[i]);
+        }
+    }
+
+    private static boolean modeBtn(String label, boolean active) {
+        return ImGuiBridge.smallButton(active ? ("[" + label + "]") : label);
+    }
+
+    // --- Tab 2: Events & Moments ---------------------------------------------------------------------
+    private static void drawEventsTab(SidecarData.PanelDoc doc) {
+        if (searchImStr == null) searchImStr = ImGuiBridge.newImString(128, "");
+
+        if (modeBtn("Moments (" + doc.moments.size() + ")", "moments".equals(eventFilter))) eventFilter = "moments";
+        ImGuiBridge.sameLine();
+        if (modeBtn("All (" + doc.events.size() + ")", "all".equals(eventFilter))) eventFilter = "all";
+        ImGuiBridge.sameLine();
+        if (modeBtn("Deaths", "death".equals(eventFilter))) eventFilter = "death";
+        ImGuiBridge.sameLine();
+        if (modeBtn("Adv", "advancement".equals(eventFilter))) eventFilter = "advancement";
+        ImGuiBridge.sameLine();
+        if (modeBtn("Chat", "chat".equals(eventFilter))) eventFilter = "chat";
+
+        ImGuiBridge.setNextItemWidth(-1f);
+        ImGuiBridge.inputText("##ev_search", searchImStr);
+        String q = ImGuiBridge.getImString(searchImStr).trim().toLowerCase(Locale.ROOT);
+
+        ImGuiBridge.beginChild("mcsm_ev_list", 0f, 0f, true);
+        if ("moments".equals(eventFilter)) {
+            if (doc.moments.isEmpty()) {
+                ImGuiBridge.textWrapped("No moments loaded for this replay yet. Run 'Flashback panel -> Write events' in the MCSM app (or `mcsm flashback-panel write SERVER`) to populate events & moments.");
+            } else {
+                for (int i = 0; i < doc.moments.size(); i++) {
+                    SidecarData.MomentItem m = doc.moments.get(i);
+                    if (!q.isEmpty() && !m.title.toLowerCase(Locale.ROOT).contains(q)) continue;
+                    ImGuiBridge.pushID(10000 + i);
+                    String line = String.format(Locale.ROOT, "[%s] %.1f  %s", fmtTick(m.tick), m.score, m.title);
+                    if (ImGuiBridge.selectable(line, false)) {
+                        FlashbackBridge.goToTick(m.tick);
+                    }
+                    ImGuiBridge.popID();
+                }
+            }
+        } else {
+            if (doc.events.isEmpty()) {
+                ImGuiBridge.textWrapped("No server events in this replay sidecar yet. Write sidecars from MCSM (`mcsm flashback-panel write SERVER`).");
+            } else {
+                for (int i = 0; i < doc.events.size(); i++) {
+                    SidecarData.EventItem e = doc.events.get(i);
+                    if (!"all".equals(eventFilter) && !eventFilter.equals(e.kind)) continue;
+                    String text = (e.player.isEmpty() ? "" : e.player + ": ") + e.text;
+                    if (!q.isEmpty() && !text.toLowerCase(Locale.ROOT).contains(q)) continue;
+                    ImGuiBridge.pushID(20000 + i);
+                    String line = String.format(Locale.ROOT, "[%s] (%s) %s", fmtTick(e.tick), e.kind, text);
+                    if (ImGuiBridge.selectable(line, false)) {
+                        FlashbackBridge.goToTick(e.tick);
+                    }
+                    ImGuiBridge.popID();
+                }
+            }
+        }
+        ImGuiBridge.endChild();
+    }
+
+    // --- Tab 3: Music & Audio (multi-song support: each song gets its own Flashback AUDIO track!) ---
+    private static void drawMusicTab(SidecarData.PanelDoc doc, double videoSec) {
+        if (drawReadOnlyGuard()) return;
+        doc.normalize();
+        List<SidecarData.MusicConfig> songs = doc.songs;
+
+        if (ImGuiBridge.button(audioRendering ? "Loading song..." : "+ Add song...")) {
+            if (!audioRendering) chooseSongInApp(doc, null);
+        }
+        SidecarData.MusicConfig m = findSelectedSong(songs);
+        if (m != null) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("Change file...")) {
+                if (!audioRendering) chooseSongInApp(doc, m);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("Remove song")) {
+                WorldCaptionManager.pushUndo("del_song");
+                MusicPlayer.setEnabled(false);
+                MusicPlayer.stopAndUnload();
+                FlashbackBridge.stopFlashbackAudio();
+                FlashbackBridge.removeAudioTrack(m.track_name);
+                final String removedId = m.id;
+                doc.captions.removeIf(c -> removedId.equals(c.song_id));
+                songs.remove(m);
+                doc.music = songs.isEmpty() ? null : songs.get(0);
+                selectedSongId = songs.isEmpty() ? "" : songs.get(0).id;
+                WorldCaptionManager.saveNow();
+                timelineAudioMsg = "Removed '" + m.name + "' from replay & timeline";
+                return;
+            }
+        }
+
+        if (songs.isEmpty()) {
+            if (!timelineAudioMsg.isEmpty()) {
+                ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
+            }
+            ImGuiBridge.separator();
+            ImGuiBridge.textWrapped("Click '+ Add song...' above to pick any MP3, WAV, OGG, FLAC or M4A right inside Flashback. You can add multiple songs — each one gets its own independent Flashback timeline track so you can overlap & crossfade them freely.");
+            return;
+        }
+
+        // Song list (supports multiple songs in the same recording, each with its own Flashback AUDIO track!)
+        ImGuiBridge.beginChild("mcsm_song_list", 0f, Math.min(92f, 26f + songs.size() * 22f), true);
+        String delSongId = null;
+        for (int i = 0; i < songs.size(); i++) {
+            SidecarData.MusicConfig s = songs.get(i);
+            ImGuiBridge.pushID(50000 + i);
+            if (ImGuiBridge.smallButton("Del")) delSongId = s.id;
+            ImGuiBridge.sameLine();
+            int[] stks = FlashbackBridge.getAudioTicksForTrack(s.track_name);
+            if (stks.length > 0) {
+                if (ImGuiBridge.smallButton("Go")) FlashbackBridge.goToTick(stks[0]);
+                ImGuiBridge.sameLine();
+            }
+            boolean isSel = s.id.equals(selectedSongId);
+            String loc = stks.length > 0 ? ("@" + fmtTick(stks[0])) : "not on track";
+            String rowLabel = String.format(Locale.ROOT, "%d. %s  [%s]", i + 1, s.name, loc);
+            if (ImGuiBridge.selectable(rowLabel, isSel)) {
+                selectedSongId = s.id;
+                m = s;
+            }
+            ImGuiBridge.popID();
+        }
+        if (delSongId != null) {
+            final String targetId = delSongId;
+            SidecarData.MusicConfig toDel = songs.stream().filter(s -> targetId.equals(s.id)).findFirst().orElse(null);
+            if (toDel != null) {
+                WorldCaptionManager.pushUndo("del_song");
+                FlashbackBridge.stopFlashbackAudio();
+                FlashbackBridge.removeAudioTrack(toDel.track_name);
+                doc.captions.removeIf(c -> toDel.id.equals(c.song_id));
+                songs.remove(toDel);
+                doc.music = songs.isEmpty() ? null : songs.get(0);
+                WorldCaptionManager.saveNow();
+                m = findSelectedSong(songs);
+            }
+        }
+        ImGuiBridge.endChild();
+        if (m == null) return;
+
+        m.normalizeFields();
+        String track = m.track_name;
+        ImGuiBridge.text("Editing: " + m.name + "  (" + track + ")");
+
+        boolean onTimeline = FlashbackBridge.hasAudioTrack(track);
+        int[] clipTicks = FlashbackBridge.getAudioTicksForTrack(track);
+        int primaryTick = clipTicks.length > 0 ? clipTicks[0] : FlashbackBridge.tickForVideoSeconds(m.start);
+        int curTick = FlashbackBridge.currentTick();
+        double clipRelSec = Math.max(0.0, (curTick - primaryTick) / 20.0);
+
+        if (FlashbackBridge.isTimelineAudioSupported()) {
+            if (ImGuiBridge.button(audioRendering ? "Working..." : "+ Put at export start")) {
+                if (!audioRendering) renderAndPlaceOnTimeline(doc, m, FlashbackBridge.tickForVideoSeconds(m.start), true, false);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("+ At playhead")) {
+                if (!audioRendering) renderAndPlaceOnTimeline(doc, m, curTick, !onTimeline, false);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("Split at playhead")) {
+                if (!audioRendering) splitAtPlayhead(doc, m, primaryTick, curTick);
+            }
+            if (onTimeline) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Hide track")) {
+                    FlashbackBridge.stopFlashbackAudio();
+                    FlashbackBridge.removeAudioTrack(track);
+                    timelineAudioMsg = "Removed '" + track + "' from timeline (song kept in list)";
+                }
+            }
+            // Nudge clip position on this song's timeline track
+            if (onTimeline) {
+                int beatTicks = Math.max(1, (int) Math.round((60.0 / Math.max(20.0, m.bpm)) * 20.0));
+                ImGuiBridge.text("Nudge:");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-1s")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-beat")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -beatTicks), "-1 beat");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+beat")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, beatTicks), "+1 beat");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+1s")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s");
+            }
+            if (!timelineAudioMsg.isEmpty()) {
+                ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
+            }
+            ImGuiBridge.separator();
+        }
+
+        // Scrollable controls pane so every audio feature fits neatly above Lyrics & Beats
+        ImGuiBridge.beginChild("mcsm_audio_ctrl", 0f, showLyricsOptional ? 210f : 275f, true);
+
+        // One-click presets
+        ImGuiBridge.text("Presets:");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Normal")) { applyPreset(m, 1.0, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("BG 30%")) { applyPreset(m, 0.30, 1.0, 1.5, 0, -2, 0, 1.0, "off", 0.0, false); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Epic")) { applyPreset(m, 1.15, 0.5, 1.0, 4.0, 0.5, 2.5, 1.0, "off", 0.15, true); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Muffled")) { applyPreset(m, 0.85, 0.5, 0.5, 2.0, -3.0, -6.0, 1.0, "heavy", 0.25, false); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Slow+Reverb")) { applyPreset(m, 0.95, 1.0, 1.5, 2.0, 0, -1.0, 0.85, "off", 0.55, false); }
+
+        // Trim & Length
+        ImGuiBridge.separator();
+        ImGuiBridge.text("Trim & Length:");
+        float[] off = {(float) m.offset};
+        ImGuiBridge.setNextItemWidth(115f);
+        if (ImGuiBridge.dragFloat("Skip Intro (s)", off, 0.1f)) { m.offset = Math.max(0.0, Math.round(off[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] clen = {(float) m.clip_length};
+        ImGuiBridge.setNextItemWidth(115f);
+        if (ImGuiBridge.dragFloat("Length (0=full)", clen, 0.2f)) { m.clip_length = Math.max(0.0, Math.round(clen[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+
+        if (ImGuiBridge.smallButton("Trim end at playhead")) {
+            if (clipRelSec > 0.2) {
+                m.clip_length = Math.round(clipRelSec * 10.0) / 10.0;
+                WorldCaptionManager.markDirty();
+                timelineAudioMsg = String.format(Locale.ROOT, "Clip length set to %.1fs (click Apply)", m.clip_length);
+            } else {
+                timelineAudioMsg = "Move playhead past clip start to trim end";
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Fit to export range")) {
+            int[] exp = FlashbackBridge.exportRange();
+            double len = Math.max(0.5, (exp[1] - primaryTick) / 20.0);
+            m.clip_length = Math.round(len * 10.0) / 10.0;
+            WorldCaptionManager.markDirty();
+            timelineAudioMsg = String.format(Locale.ROOT, "Clip length fit to export end (%.1fs — click Apply)", m.clip_length);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Loop", m.loop)) { m.loop = !m.loop; WorldCaptionManager.markDirty(); }
+
+        // Continuous montage helper: shows exact song end timestamp to enter as Skip Intro on the next recording
+        double effectiveLen = m.clip_length > 0.01 ? m.clip_length
+                : (m.duration != null && m.duration > 0 ? Math.max(0.0, (m.duration - m.offset) / Math.max(0.5, m.speed)) : 0.0);
+        if (effectiveLen > 0.01) {
+            double songEnd = m.offset + effectiveLen * Math.max(0.5, m.speed);
+            ImGuiBridge.textColored(0.65f, 0.85f, 1.0f, 1.0f,
+                    String.format(Locale.ROOT, "Song span: %.1fs -> %.1fs  (next clip Skip Intro = %.1fs)", m.offset, songEnd, songEnd));
+        }
+
+        // Volume, Pan & Fades
+        ImGuiBridge.separator();
+        ImGuiBridge.text("Volume, Pan & Fades:");
+        float[] vol = {(float) m.volume};
+        if (ImGuiBridge.sliderFloat("Volume (0-250%)", vol, 0.0f, 2.5f)) {
+            m.volume = Math.round(vol[0] * 100.0) / 100.0;
+            WorldCaptionManager.markDirty();
+        }
+        if (ImGuiBridge.smallButton("Mute")) { m.volume = 0.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("25%")) { m.volume = 0.25; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("50%")) { m.volume = 0.50; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("75%")) { m.volume = 0.75; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("100%")) { m.volume = 1.00; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("150%")) { m.volume = 1.50; WorldCaptionManager.markDirty(); }
+
+        float[] pan = {(float) m.pan};
+        if (ImGuiBridge.sliderFloat("Pan (L -1 .. +1 R)", pan, -1.0f, 1.0f)) {
+            m.pan = Math.round(pan[0] * 20.0) / 20.0;
+            WorldCaptionManager.markDirty();
+        }
+
+        float[] fin = {(float) m.fade_in};
+        ImGuiBridge.setNextItemWidth(115f);
+        if (ImGuiBridge.sliderFloat("Fade In", fin, 0.0f, 15.0f)) { m.fade_in = Math.round(fin[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] fout = {(float) m.fade_out};
+        ImGuiBridge.setNextItemWidth(115f);
+        if (ImGuiBridge.sliderFloat("Fade Out", fout, 0.0f, 15.0f)) { m.fade_out = Math.round(fout[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+
+        ImGuiBridge.text("Fade curve:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Smooth", "smooth".equals(m.fade_curve))) { m.fade_curve = "smooth"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Linear", "linear".equals(m.fade_curve))) { m.fade_curve = "linear"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Exp", "exp".equals(m.fade_curve))) { m.fade_curve = "exp"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Normalize", m.normalize)) { m.normalize = !m.normalize; WorldCaptionManager.markDirty(); }
+
+        // Volume Ducking (dip music during talking / dramatic moments)
+        ImGuiBridge.separator();
+        ImGuiBridge.text("Volume Ducking (dip volume in segments):");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Duck 4s here")) {
+            SidecarData.DuckRegion dr = new SidecarData.DuckRegion();
+            dr.start_sec = Math.round(clipRelSec * 10.0) / 10.0;
+            dr.end_sec = Math.round((clipRelSec + 4.0) * 10.0) / 10.0;
+            dr.volume = 0.25;
+            dr.ramp_sec = 0.4;
+            m.ducks.add(dr);
+            WorldCaptionManager.markDirty();
+        }
+        int delDuck = -1;
+        for (int i = 0; i < m.ducks.size(); i++) {
+            SidecarData.DuckRegion dr = m.ducks.get(i);
+            ImGuiBridge.pushID(40000 + i);
+            float[] ds = {(float) dr.start_sec}, de = {(float) dr.end_sec}, dv = {(float) dr.volume};
+            ImGuiBridge.setNextItemWidth(64f);
+            if (ImGuiBridge.dragFloat("##ds", ds, 0.1f)) { dr.start_sec = Math.max(0, Math.round(ds[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            ImGuiBridge.setNextItemWidth(64f);
+            if (ImGuiBridge.dragFloat("##de", de, 0.1f)) { dr.end_sec = Math.max(dr.start_sec + 0.2, Math.round(de[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            ImGuiBridge.setNextItemWidth(76f);
+            if (ImGuiBridge.sliderFloat("##dv", dv, 0.0f, 1.0f)) { dr.volume = Math.round(dv[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("End=Now") && clipRelSec > dr.start_sec + 0.2) { dr.end_sec = Math.round(clipRelSec * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("X")) delDuck = i;
+            ImGuiBridge.popID();
+        }
+        if (delDuck >= 0) { m.ducks.remove(delDuck); WorldCaptionManager.markDirty(); }
+
+        // EQ, Speed & FX
+        ImGuiBridge.separator();
+        ImGuiBridge.text("EQ, Speed & Effects:");
+        float[] bass = {(float) m.bass};
+        ImGuiBridge.setNextItemWidth(85f);
+        if (ImGuiBridge.sliderFloat("Bass", bass, -12.0f, 12.0f)) { m.bass = Math.round(bass[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] mid = {(float) m.mid};
+        ImGuiBridge.setNextItemWidth(85f);
+        if (ImGuiBridge.sliderFloat("Mid", mid, -12.0f, 12.0f)) { m.mid = Math.round(mid[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] treble = {(float) m.treble};
+        ImGuiBridge.setNextItemWidth(85f);
+        if (ImGuiBridge.sliderFloat("Treble", treble, -12.0f, 12.0f)) { m.treble = Math.round(treble[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+
+        float[] spd = {(float) m.speed};
+        ImGuiBridge.setNextItemWidth(120f);
+        if (ImGuiBridge.sliderFloat("Speed", spd, 0.5f, 2.0f)) { m.speed = Math.round(spd[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        float[] rev = {(float) m.reverb};
+        ImGuiBridge.setNextItemWidth(120f);
+        if (ImGuiBridge.sliderFloat("Reverb", rev, 0.0f, 1.0f)) { m.reverb = Math.round(rev[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+
+        ImGuiBridge.text("Muffle:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Off", "off".equals(m.muffle))) { m.muffle = "off"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Light", "light".equals(m.muffle))) { m.muffle = "light"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Heavy", "heavy".equals(m.muffle))) { m.muffle = "heavy"; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Reverse", m.reverse)) { m.reverse = !m.reverse; WorldCaptionManager.markDirty(); }
+
+        ImGuiBridge.endChild();
+
+        // Big Apply button right outside scroll pane so it is always 1 click away!
+        if (FlashbackBridge.isTimelineAudioSupported()) {
+            if (ImGuiBridge.button(audioRendering ? "Rendering audio..." : "Apply all audio edits to timeline track")) {
+                if (!audioRendering) {
+                    if (onTimeline) {
+                        renderAndPlaceOnTimeline(doc, m, 0, true, true);
+                    } else {
+                        renderAndPlaceOnTimeline(doc, m, FlashbackBridge.tickForVideoSeconds(m.start), true, false);
+                    }
+                }
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Reset all")) {
+                applyPreset(m, 1.0, 0, 0, 0, 0, 0, 1.0, "off", 0.0, false);
+                m.offset = 0.0; m.clip_length = 0.0; m.pan = 0.0; m.reverse = false; m.loop = false;
+                m.fade_curve = "smooth"; m.ducks.clear();
+                WorldCaptionManager.markDirty();
+            }
+        }
+
+        ImGuiBridge.separator();
+        int inWorldLyrics = WorldCaptionManager.countSongLyrics(doc, m.id);
+        String lyrLabel = m.lyrics.isEmpty()
+                ? "In-World Lyrics (optional)"
+                : ("In-World Lyrics (" + m.lyrics.size() + " lines"
+                   + (inWorldLyrics > 0 ? (" | " + inWorldLyrics + " in world") : "") + ")");
+        if (ImGuiBridge.checkbox(lyrLabel, showLyricsOptional)) {
+            showLyricsOptional = !showLyricsOptional;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Beats", showBeatsOptional)) {
+            showBeatsOptional = !showBeatsOptional;
+        }
+
+        if (showLyricsOptional) {
+            drawLyricsSection(doc, m, primaryTick, curTick, inWorldLyrics);
+        }
+
+        if (!showBeatsOptional) return;
+
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Snap to beat")) {
+            jumpToNearestBeat(m, videoSec);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Bars only", onlyBars)) {
+            onlyBars = !onlyBars;
+        }
+
+        ImGuiBridge.beginChild("mcsm_beats", 0f, 0f, true);
+        if (m.beats.isEmpty()) {
+            ImGuiBridge.text("No beat markers in sidecar.");
+        } else {
+            for (int i = 0; i < m.beats.size(); i++) {
+                SidecarData.BeatItem b = m.beats.get(i);
+                if (onlyBars && !b.is_bar) continue;
+                ImGuiBridge.pushID(30000 + i);
+                boolean near = Math.abs(b.sec - videoSec) < 0.12;
+                String tag = b.is_bar ? String.format(Locale.ROOT, "BAR %d", b.bar) : String.format(Locale.ROOT, "  beat %d", b.beat);
+                String line = String.format(Locale.ROOT, "%s   (%.2fs)", tag, b.sec);
+                if (ImGuiBridge.selectable(line, near)) {
+                    FlashbackBridge.goToTick(FlashbackBridge.tickForVideoSeconds(b.sec));
+                }
+                ImGuiBridge.popID();
+            }
+        }
+        ImGuiBridge.endChild();
+    }
+
+    private static void drawLyricsSection(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                          int songStartTick, int curTick, int inWorldCount) {
+        if (lyricSearchImStr == null) lyricSearchImStr = ImGuiBridge.newImString(128, "");
+        if (!m.id.equals(lyricSearchSyncedSongId)) {
+            lyricSearchSyncedSongId = m.id;
+            ImGuiBridge.setImString(lyricSearchImStr, LyricsService.cleanSongQuery(m.name));
+            lyricCandidates = java.util.Collections.emptyList();
+            lyricStatusMsg = "";
+        }
+
+        ImGuiBridge.beginChild("mcsm_lyrics_box", 0f, showBeatsOptional ? 190f : 0f, true);
+
+        // 1) Fetch / Load synced lyrics
+        ImGuiBridge.setNextItemWidth(175f);
+        ImGuiBridge.inputText("##lyr_q", lyricSearchImStr);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(lyricSearching ? "Searching..." : "Auto-find synced")) {
+            if (!lyricSearching) {
+                String q = ImGuiBridge.getImString(lyricSearchImStr).trim();
+                if (!q.isEmpty()) searchLyricsAsync(q);
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Load .lrc/.srt...")) {
+            loadLyricsFileInApp(m);
+        }
+
+        if (!lyricStatusMsg.isEmpty()) {
+            ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, lyricStatusMsg);
+        } else if (!m.lyric_source.isEmpty()) {
+            ImGuiBridge.textColored(0.75f, 0.85f, 1.0f, 1.0f, "Loaded: " + m.lyric_source);
+        }
+
+        // LRCLIB search results (click any match to load!)
+        if (!lyricCandidates.isEmpty()) {
+            ImGuiBridge.text("Pick a match:");
+            int shown = Math.min(5, lyricCandidates.size());
+            for (int i = 0; i < shown; i++) {
+                LyricsService.Candidate cand = lyricCandidates.get(i);
+                ImGuiBridge.pushID(61000 + i);
+                if (ImGuiBridge.selectable(cand.displayLabel(), false)) {
+                    List<SidecarData.LyricLine> parsed = cand.hasSynced()
+                            ? LyricsService.parseLrc(cand.syncedLyrics)
+                            : LyricsService.parsePlainTextEvenly(cand.plainLyrics, m.duration != null ? m.duration : cand.duration);
+                    if (!parsed.isEmpty()) {
+                        WorldCaptionManager.pushUndo("lyrics_load");
+                        m.lyrics = parsed;
+                        m.lyric_source = cand.trackName + (cand.artistName.isEmpty() ? "" : (" - " + cand.artistName))
+                                + (cand.hasSynced() ? " (synced)" : " (estimated)");
+                        lyricCandidates = java.util.Collections.emptyList();
+                        lyricStatusMsg = "Loaded " + parsed.size() + " lines! Click 'Put lyrics in 3D world' below.";
+                        WorldCaptionManager.saveNow();
+                    } else {
+                        lyricStatusMsg = "That result had no usable lyrics.";
+                    }
+                }
+                ImGuiBridge.popID();
+            }
+        }
+
+        // 2) Placement & Style options (once lyrics are loaded)
+        if (!m.lyrics.isEmpty()) {
+            ImGuiBridge.separator();
+            ImGuiBridge.text("Place:");
+            ImGuiBridge.sameLine();
+            if (modeBtn("Along camera path", "camera_path".equals(lyricPlaceMode))) lyricPlaceMode = "camera_path";
+            ImGuiBridge.sameLine();
+            if (modeBtn("Where I'm looking", "spot".equals(lyricPlaceMode))) lyricPlaceMode = "spot";
+
+            ImGuiBridge.text("Style:");
+            for (int i = 0; i < LYRIC_STYLES.length; i++) {
+                ImGuiBridge.sameLine();
+                if (modeBtn(LYRIC_STYLES[i], LYRIC_STYLES[i].equals(lyricStylePreset))) lyricStylePreset = LYRIC_STYLES[i];
+            }
+
+            float[] fd = {lyricDistBlocks};
+            ImGuiBridge.setNextItemWidth(78f);
+            if (ImGuiBridge.sliderFloat("Dist", fd, 4.0f, 24.0f)) lyricDistBlocks = Math.round(fd[0] * 2.0f) / 2.0f;
+            ImGuiBridge.sameLine();
+            float[] fs = {lyricSize};
+            ImGuiBridge.setNextItemWidth(78f);
+            if (ImGuiBridge.sliderFloat("Size", fs, 0.6f, 4.5f)) lyricSize = Math.round(fs[0] * 10.0f) / 10.0f;
+            ImGuiBridge.sameLine();
+            float[] loff = {(float) m.lyric_offset};
+            ImGuiBridge.setNextItemWidth(82f);
+            if (ImGuiBridge.dragFloat("Sync(s)", loff, 0.05f)) {
+                m.lyric_offset = Math.max(-30.0, Math.min(30.0, Math.round(loff[0] * 20.0) / 20.0));
+                WorldCaptionManager.markDirty();
+            }
+
+            if (ImGuiBridge.button("Put lyrics in 3D world")) {
+                int n = WorldCaptionManager.spawnLyricsInWorld(m, songStartTick, lyricPlaceMode, lyricStylePreset, lyricDistBlocks, lyricSize);
+                lyricStatusMsg = n > 0
+                        ? ("Placed " + n + " 3D lyric captions in the 'Lyrics' group! You can also edit or Mouse-Move any line in the Captions tab.")
+                        : "No lyrics fell inside this clip's time range (check Start/Trim/Sync).";
+            }
+            if (inWorldCount > 0) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Re-sync timing")) {
+                    int n = WorldCaptionManager.resyncSongLyrics(m, songStartTick);
+                    lyricStatusMsg = "Re-synced timing on " + n + " placed lyric captions (positions kept!).";
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Remove from world")) {
+                    int n = WorldCaptionManager.clearSongLyrics(m.id);
+                    lyricStatusMsg = "Removed " + n + " lyric captions from world.";
+                }
+            }
+
+            // 3) Live synced preview list (click any line to jump straight to that moment!)
+            ImGuiBridge.separator();
+            ImGuiBridge.text("Lyrics preview (click any line to jump):");
+            for (int i = 0; i < m.lyrics.size(); i++) {
+                SidecarData.LyricLine ll = m.lyrics.get(i);
+                int lt = WorldCaptionManager.lyricTickForSongSec(m, songStartTick, ll.start_sec);
+                double endSec = ll.end_sec > ll.start_sec ? ll.end_sec : (ll.start_sec + 3.5);
+                int et = WorldCaptionManager.lyricTickForSongSec(m, songStartTick, endSec);
+                boolean activeNow = curTick >= lt && curTick <= et;
+                ImGuiBridge.pushID(62000 + i);
+                String row = String.format(Locale.ROOT, "[%s] %s", fmtSec(ll.start_sec), ll.text);
+                if (activeNow) {
+                    ImGuiBridge.textColored(1.0f, 0.88f, 0.30f, 1.0f, "> " + row);
+                } else if (ImGuiBridge.selectable(row, false)) {
+                    FlashbackBridge.goToTick(lt);
+                }
+                ImGuiBridge.popID();
+            }
+        } else {
+            ImGuiBridge.textWrapped("Click 'Auto-find synced' to fetch synced lyrics automatically, or 'Load .lrc/.srt...' to pick a local lyrics file. Then place them directly in the 3D world along your camera path or at one spot!");
+        }
+
+        ImGuiBridge.endChild();
+    }
+
+    private static void searchLyricsAsync(String query) {
+        lyricSearching = true;
+        lyricStatusMsg = "Searching LRCLIB for '" + query + "'...";
+        lyricCandidates = java.util.Collections.emptyList();
+        AUDIO_WORKER.submit(() -> {
+            try {
+                List<LyricsService.Candidate> found = LyricsService.searchLrclib(query);
+                lyricCandidates = found;
+                lyricStatusMsg = found.isEmpty()
+                        ? ("No lyrics found for '" + query + "'. Try typing just the song title or load a .lrc/.srt file.")
+                        : ("Found " + found.size() + " match(es) — click one below:");
+            } catch (Throwable t) {
+                lyricStatusMsg = "Lyrics search failed: " + t.getMessage();
+            } finally {
+                lyricSearching = false;
+            }
+        });
+    }
+
+    private static void loadLyricsFileInApp(SidecarData.MusicConfig m) {
+        lyricStatusMsg = "Choose a .lrc, .srt, or .txt lyrics file...";
+        String initDir = (m.file != null && !m.file.isEmpty())
+                ? java.nio.file.Path.of(m.file).getParent().toString()
+                : System.getProperty("user.home", "");
+        FlashbackBridge.openLyricsFileDialog(initDir).thenAccept(chosen -> {
+            if (chosen == null || chosen.isBlank()) {
+                lyricStatusMsg = "";
+                return;
+            }
+            AUDIO_WORKER.submit(() -> {
+                try {
+                    java.nio.file.Path p = java.nio.file.Path.of(chosen);
+                    List<SidecarData.LyricLine> parsed = LyricsService.loadLocalFile(p, m.duration != null ? m.duration : 180.0);
+                    if (parsed.isEmpty()) {
+                        lyricStatusMsg = "No lyric lines found in " + p.getFileName();
+                    } else {
+                        WorldCaptionManager.pushUndo("lyrics_load");
+                        m.lyrics = parsed;
+                        m.lyric_source = p.getFileName().toString();
+                        lyricCandidates = java.util.Collections.emptyList();
+                        lyricStatusMsg = "Loaded " + parsed.size() + " lines from " + p.getFileName();
+                        WorldCaptionManager.saveNow();
+                    }
+                } catch (Throwable t) {
+                    lyricStatusMsg = "Could not read lyrics file: " + t.getMessage();
+                }
+            });
+        });
+    }
+
+    private static String fmtSec(double sec) {
+        int s = Math.max(0, (int) Math.floor(sec));
+        return String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
+    }
+
+    private static SidecarData.MusicConfig findSelectedSong(List<SidecarData.MusicConfig> songs) {
+        if (songs == null || songs.isEmpty()) {
+            selectedSongId = "";
+            return null;
+        }
+        for (SidecarData.MusicConfig s : songs) {
+            if (s.id.equals(selectedSongId)) return s;
+        }
+        selectedSongId = songs.get(0).id;
+        return songs.get(0);
+    }
+
+    private static void chooseSongInApp(SidecarData.PanelDoc doc, SidecarData.MusicConfig replaceTarget) {
+        timelineAudioMsg = "Choose a song file in the dialog...";
+        String initDir = (replaceTarget != null && replaceTarget.file != null && !replaceTarget.file.isEmpty())
+                ? java.nio.file.Path.of(replaceTarget.file).getParent().toString()
+                : (doc.music != null && doc.music.file != null && !doc.music.file.isEmpty()
+                   ? java.nio.file.Path.of(doc.music.file).getParent().toString()
+                   : System.getProperty("user.home", ""));
+        FlashbackBridge.openAudioFileDialog(initDir).thenAccept(picked -> {
+            if (picked == null || picked.isBlank()) {
+                timelineAudioMsg = "";
+                return;
+            }
+            audioRendering = true;
+            timelineAudioMsg = "Importing song...";
+            final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+            AUDIO_WORKER.execute(() -> {
+                try {
+                    SidecarData.MusicConfig cfg = AudioProcessor.importSongFile(java.nio.file.Path.of(picked), audioDir);
+                    net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                        WorldCaptionManager.pushUndo("add_song");
+                        if (replaceTarget != null) {
+                            cfg.id = replaceTarget.id;
+                            cfg.track_name = replaceTarget.track_name;
+                            int idx = doc.songs.indexOf(replaceTarget);
+                            if (idx >= 0) doc.songs.set(idx, cfg);
+                            else doc.songs.add(cfg);
+                        } else {
+                            cfg.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+                            String baseTrack = doc.songs.isEmpty()
+                                    ? "mcsm music"
+                                    : SidecarData.PanelDoc.makeTrackName(cfg.name, cfg.id);
+                            // Ensure unique track name so multiple copies of even the same song get separate tracks
+                            String uniqueTrack = baseTrack;
+                            int n = 2;
+                            while (trackNameInUse(doc.songs, uniqueTrack)) {
+                                uniqueTrack = baseTrack + " #" + (n++);
+                            }
+                            cfg.track_name = uniqueTrack;
+                            doc.songs.add(cfg);
+                        }
+                        doc.music = doc.songs.isEmpty() ? null : doc.songs.get(0);
+                        selectedSongId = cfg.id;
+                        WorldCaptionManager.saveNow();
+
+                        // Song 1 defaults to export start; extra songs drop right at the current playhead!
+                        int tick = (replaceTarget == null && doc.songs.size() > 1)
+                                ? FlashbackBridge.currentTick()
+                                : FlashbackBridge.tickForVideoSeconds(0.0);
+                        String err = FlashbackBridge.putAudioOnTrack(cfg.track_name, cfg.timeline_file, tick, true);
+                        timelineAudioMsg = err.isEmpty()
+                                ? String.format(Locale.ROOT, "Added '%s' on track '%s' at tick %d!", cfg.name, cfg.track_name, tick)
+                                : err;
+                        audioRendering = false;
+                    });
+                } catch (Throwable t) {
+                    timelineAudioMsg = "Could not load song: " + t.getMessage();
+                    audioRendering = false;
+                }
+            });
+        });
+    }
+
+    private static boolean trackNameInUse(List<SidecarData.MusicConfig> songs, String name) {
+        for (SidecarData.MusicConfig s : songs) {
+            if (name.equals(s.track_name)) return true;
+        }
+        return false;
+    }
+
+    private static void nudgeMsg(String err, String okLabel) {
+        timelineAudioMsg = err.isEmpty() ? ("Nudged: " + okLabel) : err;
+    }
+
+    private static void applyPreset(SidecarData.MusicConfig m, double vol, double fin, double fout,
+                                    double bass, double mid, double treble, double speed,
+                                    String muffle, double reverb, boolean norm) {
+        m.volume = vol; m.fade_in = fin; m.fade_out = fout;
+        m.bass = bass; m.mid = mid; m.treble = treble;
+        m.speed = speed; m.muffle = muffle; m.reverb = reverb; m.normalize = norm;
+        WorldCaptionManager.markDirty();
+        timelineAudioMsg = "Preset loaded (click 'Apply all audio edits to timeline track')";
+    }
+
+    private static void splitAtPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                        int clipStartTick, int playheadTick) {
+        double splitSec = (playheadTick - clipStartTick) / 20.0;
+        if (splitSec <= 0.1) {
+            timelineAudioMsg = "Move playhead inside the clip to split it";
+            return;
+        }
+        audioRendering = true;
+        timelineAudioMsg = String.format(Locale.ROOT, "Splitting clip at +%.1fs...", splitSec);
+        MusicPlayer.setEnabled(false);
+        MusicPlayer.stopAndUnload();
+        final String uid = doc.replay + "-" + m.id;
+        final String track = m.track_name;
+        final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+        AUDIO_WORKER.execute(() -> {
+            try {
+                java.nio.file.Path[] parts = AudioProcessor.renderSplitWavs(m, audioDir, uid, splitSec);
+                java.util.Map<Integer, String> clips = new java.util.TreeMap<>();
+                clips.put(clipStartTick, parts[0].toAbsolutePath().toString());
+                clips.put(playheadTick, parts[1].toAbsolutePath().toString());
+                net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                    String err = FlashbackBridge.replaceTrackClips(track, clips);
+                    timelineAudioMsg = err.isEmpty()
+                            ? String.format(Locale.ROOT, "Split '%s' into 2 draggable clips at tick %d!", m.name, playheadTick)
+                            : err;
+                    audioRendering = false;
+                });
+            } catch (Throwable t) {
+                timelineAudioMsg = "Split failed: " + t.getMessage();
+                audioRendering = false;
+            }
+        });
+    }
+
+    private static void renderAndPlaceOnTimeline(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                                 int tick, boolean replaceMcsm, boolean keepExistingTicks) {
+        audioRendering = true;
+        timelineAudioMsg = "Applying edits to '" + m.name + "'...";
+        MusicPlayer.setEnabled(false);
+        MusicPlayer.stopAndUnload();
+        final String uid = doc.replay + "-" + m.id;
+        final String track = m.track_name;
+        final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+        AUDIO_WORKER.execute(() -> {
+            try {
+                java.nio.file.Path wav = AudioProcessor.renderProcessedWav(m, audioDir, uid);
+                String pathStr = wav.toAbsolutePath().toString();
+                net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                    m.timeline_file = pathStr;
+                    WorldCaptionManager.saveNow();
+                    String err = keepExistingTicks
+                            ? FlashbackBridge.updateAudioPathOnTrack(track, pathStr)
+                            : FlashbackBridge.putAudioOnTrack(track, pathStr, tick, replaceMcsm);
+                    timelineAudioMsg = err.isEmpty()
+                            ? (keepExistingTicks ? "Updated '" + track + "' (waveform & export updated!)" : ("Placed '" + track + "' at tick " + tick))
+                            : err;
+                    audioRendering = false;
+                });
+            } catch (Throwable t) {
+                timelineAudioMsg = "Audio processing failed: " + t.getMessage();
+                audioRendering = false;
+            }
+        });
+    }
+
+    private static void jumpToNearestBeat(SidecarData.MusicConfig m, double videoSec) {
+        if (m == null || m.beats == null || m.beats.isEmpty()) return;
+        SidecarData.BeatItem best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (SidecarData.BeatItem b : m.beats) {
+            if (onlyBars && !b.is_bar) continue;
+            double d = Math.abs(b.sec - videoSec);
+            if (d < bestDist) {
+                bestDist = d;
+                best = b;
+            }
+        }
+        if (best != null) {
+            FlashbackBridge.goToTick(FlashbackBridge.tickForVideoSeconds(best.sec));
+        }
+    }
+
+    private static String fmtTick(int tick) {
+        int totalSec = Math.max(0, tick / 20);
+        int mins = totalSec / 60;
+        int secs = totalSec % 60;
+        return String.format(Locale.ROOT, "%d:%02d", mins, secs);
+    }
+}

@@ -1031,13 +1031,13 @@ def world_texts(match: dict, lines: list[tuple[str, float]], at_seconds: float |
                 fade_out: float = 0.0, border_colour: str = "black", glow: bool = True, shadow: bool = False,
                 box: str = "", right: float = 0.0, up: float = 0.0, size_scale: float = 1.0,
                 spot: list[float] | None = None, follow: dict | None = None, *, opacity: float = 1.0,
-                roll: float = 0.0, facing: str = "auto", turn: float = 0.0, tilt: float = 0.0,
+                roll: float = 0.0, facing: str = "fixed", turn: float = 0.0, tilt: float = 0.0,
                 depth: float = 0.0, italic: bool = False, underline: bool = False, colour2: str = "",
                 halo: bool = False, exit: str = "fade"):
     """The text displays for one text (one or more lines) and the video second it appears at.
     *follow* ``{"eid", "x", "y", "z"}``: the text rides on that player (above their head).
-    *facing*: auto (turns to the camera; upright on a spot), camera, upright, fixed (stays as it
-    was when it appeared, turned by *turn* and tipped by *tilt* degrees: -90 = lying face up).
+    *facing*: fixed (default — stays put in the world like a sign, turned by *turn* and tipped by *tilt*
+    degrees: -90 = lying face up), auto (turns to the camera; upright on a spot), camera, upright.
     *roll*: turned in its own plane (degrees clockwise). *depth*: 3D letters (share of the height)."""
     from . import worldtext as wt
     lay = world_layout(match, lines, at_seconds, distance, right, up, size_scale,
@@ -1146,7 +1146,7 @@ ITEM_DEFAULTS = {"kind": "world", "lines": [], "start": None, "until": None, "an
                  "shadow": False, "glow": True, "box": False, "style": "outline", "font": "",
                  "right": 0.0, "up": 0.0, "distance": 55.0, "size": 1.0, "x": 0.5, "y": 0.16, "spot": None,
                  "follow": None, "id": None, "after": None, "length": None, "opacity": 1.0, "roll": 0.0,
-                 "facing": "auto", "turn": 0.0, "tilt": 0.0, "depth": 0.0, "italic": False, "underline": False,
+                 "facing": "fixed", "turn": 0.0, "tilt": 0.0, "depth": 0.0, "italic": False, "underline": False,
                  "file": "", "height": 0.25, "colour2": "", "halo": False, "exit": "fade"}
 ITEM_KINDS = ("world", "screen", "image")
 

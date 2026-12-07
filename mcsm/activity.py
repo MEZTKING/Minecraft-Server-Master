@@ -178,3 +178,142 @@ def _exploring(player: str, mins: list[dict], L: dict, ever: set) -> list[dict]:
             run = [c]
     close()
     return out
+
+
+def find_gatherings(tracks: dict[str, list[list]], *, min_players: int = 3, radius: float = 32.0,
+                    min_seconds: int = 20, bucket_ms: int = 10_000, gap_ms: int = 30_000) -> list[dict]:
+    """Find moments where *min_players* or more players physically gather within *radius* blocks
+    in the same dimension (even when nothing appears in chat or server logs).
+
+    Version-independent: uses only ``move_entities`` tracks ``{player: [[t_ms, x, y, z, dim, ...], ...]}``.
+    Returns ``[{start, end, duration_s, players, peak_players, dim, centre, area}]`` sorted by start.
+    """
+    if not tracks or len(tracks) < min_players:
+        return []
+
+    # Bucket each player's average position per (bucket_index, dim)
+    buckets: dict[tuple[int, str], dict[str, list[float]]] = {}
+    for player, pts in tracks.items():
+        acc: dict[tuple[int, str], list[float]] = {}
+        for p in pts:
+            if len(p) < 5:
+                continue
+            k = (int(p[0]) // bucket_ms, str(p[4]))
+            a = acc.get(k)
+            if a is None:
+                acc[k] = [float(p[1]), float(p[2]), float(p[3]), 1.0]
+            else:
+                a[0] += float(p[1])
+                a[1] += float(p[2])
+                a[2] += float(p[3])
+                a[3] += 1.0
+        for k, a in acc.items():
+            buckets.setdefault(k, {})[player] = [a[0] / a[3], a[1] / a[3], a[2] / a[3]]
+
+    # Find spatial clusters of >= min_players in each bucket
+    slices = []
+    r2 = radius * radius
+    for (bidx, dim), people in sorted(buckets.items()):
+        if len(people) < min_players:
+            continue
+        names = sorted(people)
+        visited: set[str] = set()
+        for root in names:
+            if root in visited:
+                continue
+            comp = []
+            stack = [root]
+            visited.add(root)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                cx, _cy, cz = people[cur]
+                for nxt in names:
+                    if nxt in visited:
+                        continue
+                    nx, _ny, nz = people[nxt]
+                    if (cx - nx) ** 2 + (cz - nz) ** 2 <= r2:
+                        visited.add(nxt)
+                        stack.append(nxt)
+            if len(comp) >= min_players:
+                xs = [people[p][0] for p in comp]
+                ys = [people[p][1] for p in comp]
+                zs = [people[p][2] for p in comp]
+                slices.append({
+                    "t": bidx * bucket_ms,
+                    "dim": dim,
+                    "players": set(comp),
+                    "cx": sum(xs) / len(xs),
+                    "cy": sum(ys) / len(ys),
+                    "cz": sum(zs) / len(zs),
+                    "area": [math.floor(min(xs)), math.floor(min(zs)), math.ceil(max(xs)), math.ceil(max(zs))],
+                })
+
+    # Merge consecutive slices of the same gathering
+    active: list[dict] = []
+    done: list[dict] = []
+    merge_dist = max(48.0, radius * 2.0)
+
+    def finish(g: dict):
+        dur_s = (g["end"] - g["start"]) / 1000.0
+        if dur_s >= min_seconds:
+            n = max(1, g["slices"])
+            done.append({
+                "start": g["start"],
+                "end": g["end"],
+                "duration_s": round(dur_s, 1),
+                "players": sorted(g["players"]),
+                "peak_players": g["peak"],
+                "dim": g["dim"],
+                "centre": [round(g["sx"] / n, 1), round(g["sy"] / n, 1), round(g["sz"] / n, 1)],
+                "area": g["area"],
+            })
+
+    for sl in slices:
+        still_active = []
+        matched = None
+        for g in active:
+            if sl["t"] - g["last_t"] > gap_ms:
+                finish(g)
+                continue
+            still_active.append(g)
+            if matched is None and g["dim"] == sl["dim"]:
+                gx, gz = g["sx"] / g["slices"], g["sz"] / g["slices"]
+                if (len(g["players"] & sl["players"]) >= 2
+                        and math.hypot(gx - sl["cx"], gz - sl["cz"]) <= merge_dist):
+                    matched = g
+        active = still_active
+        if matched is not None:
+            matched["last_t"] = sl["t"]
+            matched["end"] = sl["t"] + bucket_ms
+            matched["players"] |= sl["players"]
+            matched["peak"] = max(matched["peak"], len(sl["players"]))
+            matched["sx"] += sl["cx"]
+            matched["sy"] += sl["cy"]
+            matched["sz"] += sl["cz"]
+            matched["slices"] += 1
+            matched["area"] = [
+                min(matched["area"][0], sl["area"][0]),
+                min(matched["area"][1], sl["area"][1]),
+                max(matched["area"][2], sl["area"][2]),
+                max(matched["area"][3], sl["area"][3]),
+            ]
+        else:
+            active.append({
+                "start": sl["t"],
+                "end": sl["t"] + bucket_ms,
+                "last_t": sl["t"],
+                "dim": sl["dim"],
+                "players": set(sl["players"]),
+                "peak": len(sl["players"]),
+                "sx": sl["cx"],
+                "sy": sl["cy"],
+                "sz": sl["cz"],
+                "slices": 1,
+                "area": list(sl["area"]),
+            })
+
+    for g in active:
+        finish(g)
+    done.sort(key=lambda x: x["start"])
+    return done

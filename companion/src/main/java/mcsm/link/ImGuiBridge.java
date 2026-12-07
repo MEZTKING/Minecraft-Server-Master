@@ -1,0 +1,239 @@
+package mcsm.link;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+
+/**
+ * Dynamic, zero-compile-dependency bridge to Flashback's shaded ImGui library (e.g. {@code imgui.moulberry90}).
+ *
+ * <p>Discovers the shaded ImGui package at runtime from {@code ReplayUI.font}'s field type, then
+ * caches every {@link Method} once so per-frame UI rendering performs no reflection lookups.
+ */
+public final class ImGuiBridge {
+    private static volatile boolean initAttempted;
+    private static volatile boolean ready;
+
+    private static Class<?> cImGui;
+    private static Class<?> cImString;
+    private static Constructor<?> ctorImStringCap;
+    private static Method mImStringGet;
+    private static Method mImStringSet;
+
+    private static Method mBegin;
+    private static Method mEnd;
+    private static Method mSetNextWindowSize;
+    private static Method mSetNextItemWidth;
+    private static Method mBeginTabBar;
+    private static Method mEndTabBar;
+    private static Method mBeginTabItem;
+    private static Method mEndTabItem;
+    private static Method mBeginMenu;
+    private static Method mEndMenu;
+    private static Method mMenuItem;
+    private static Method mBeginChild;
+    private static Method mEndChild;
+    private static Method mText;
+    private static Method mTextColored;
+    private static Method mTextWrapped;
+    private static Method mSeparator;
+    private static Method mSameLine;
+    private static Method mButton;
+    private static Method mSmallButton;
+    private static Method mCheckbox;
+    private static Method mSliderFloat;
+    private static Method mDragFloat;
+    private static Method mColorEdit3;
+    private static Method mInputText;
+    private static Method mInputTextMultiline;
+    private static Method mSelectable;
+    private static Method mPushIDInt;
+    private static Method mPopID;
+    private static Method mGetIO;
+    private static Method mIsMouseClicked;
+    private static Method mIsMouseDown;
+    private static Method mIoMouseWheel;
+    private static Method mIoKeyCtrl;
+    private static Method mIoKeyShift;
+    private static Method mIoKeyAlt;
+
+    private ImGuiBridge() {}
+
+    public static boolean ensureInit() {
+        if (initAttempted) return ready;
+        synchronized (ImGuiBridge.class) {
+            if (initAttempted) return ready;
+            initAttempted = true;
+            try {
+                String pkg = detectImGuiPackage();
+                cImGui = Class.forName(pkg + ".ImGui");
+                cImString = Class.forName(pkg + ".type.ImString");
+                ctorImStringCap = cImString.getConstructor(int.class);
+                mImStringGet = cImString.getMethod("get");
+                mImStringSet = cImString.getMethod("set", String.class);
+
+                mBegin = cImGui.getMethod("begin", String.class);
+                mEnd = cImGui.getMethod("end");
+                mSetNextWindowSize = cImGui.getMethod("setNextWindowSize", float.class, float.class, int.class);
+                mSetNextItemWidth = cImGui.getMethod("setNextItemWidth", float.class);
+                mBeginTabBar = cImGui.getMethod("beginTabBar", String.class);
+                mEndTabBar = cImGui.getMethod("endTabBar");
+                mBeginTabItem = cImGui.getMethod("beginTabItem", String.class);
+                mEndTabItem = cImGui.getMethod("endTabItem");
+                mBeginMenu = cImGui.getMethod("beginMenu", String.class);
+                mEndMenu = cImGui.getMethod("endMenu");
+                mMenuItem = cImGui.getMethod("menuItem", String.class);
+                mBeginChild = cImGui.getMethod("beginChild", String.class, float.class, float.class, boolean.class);
+                mEndChild = cImGui.getMethod("endChild");
+                mText = cImGui.getMethod("text", String.class);
+                mTextColored = cImGui.getMethod("textColored", float.class, float.class, float.class, float.class, String.class);
+                mTextWrapped = cImGui.getMethod("textWrapped", String.class);
+                mSeparator = cImGui.getMethod("separator");
+                mSameLine = cImGui.getMethod("sameLine");
+                mButton = cImGui.getMethod("button", String.class);
+                mSmallButton = cImGui.getMethod("smallButton", String.class);
+                mCheckbox = cImGui.getMethod("checkbox", String.class, boolean.class);
+                mSliderFloat = cImGui.getMethod("sliderFloat", String.class, float[].class, float.class, float.class);
+                mDragFloat = cImGui.getMethod("dragFloat", String.class, float[].class, float.class);
+                mColorEdit3 = cImGui.getMethod("colorEdit3", String.class, float[].class);
+                mInputText = cImGui.getMethod("inputText", String.class, cImString);
+                mInputTextMultiline = cImGui.getMethod("inputTextMultiline", String.class, cImString, float.class, float.class);
+                mSelectable = cImGui.getMethod("selectable", String.class, boolean.class);
+                mPushIDInt = cImGui.getMethod("pushID", int.class);
+                mPopID = cImGui.getMethod("popID");
+                try {
+                    mGetIO = cImGui.getMethod("getIO");
+                    mIsMouseClicked = cImGui.getMethod("isMouseClicked", int.class);
+                    mIsMouseDown = cImGui.getMethod("isMouseDown", int.class);
+                    Class<?> cIO = Class.forName(pkg + ".ImGuiIO");
+                    mIoMouseWheel = cIO.getMethod("getMouseWheel");
+                    mIoKeyCtrl = cIO.getMethod("getKeyCtrl");
+                    mIoKeyShift = cIO.getMethod("getKeyShift");
+                    mIoKeyAlt = cIO.getMethod("getKeyAlt");
+                } catch (Throwable ignored) {}
+
+                ready = true;
+            } catch (Throwable t) {
+                System.err.println("[mcsm-link] ImGui bridge init failed: " + t);
+                ready = false;
+            }
+            return ready;
+        }
+    }
+
+    private static String detectImGuiPackage() throws ReflectiveOperationException {
+        try {
+            Class<?> ui = Class.forName("com.moulberry.flashback.editor.ui.ReplayUI");
+            Field f = ui.getField("font");
+            String pkg = f.getType().getPackageName();
+            if (pkg != null && !pkg.isEmpty()) return pkg;
+        } catch (Throwable ignored) {}
+        return "imgui.moulberry90";
+    }
+
+    public static boolean isReady() {
+        return ready;
+    }
+
+    public static Object newImString(int cap, String initial) {
+        try {
+            Object s = ctorImStringCap.newInstance(cap);
+            if (initial != null) mImStringSet.invoke(s, initial);
+            return s;
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static String getImString(Object imStr) {
+        try {
+            return (String) mImStringGet.invoke(imStr);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static void setImString(Object imStr, String val) {
+        try {
+            mImStringSet.invoke(imStr, val == null ? "" : val);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void setNextWindowSizeFirstUse(float w, float h) {
+        // ImGuiCond_FirstUseEver = 1 << 2 = 4
+        callVoid(mSetNextWindowSize, w, h, 4);
+    }
+
+    public static void setNextItemWidth(float w) { callVoid(mSetNextItemWidth, w); }
+    public static boolean begin(String title) { return callBool(mBegin, title); }
+    public static void end() { callVoid(mEnd); }
+    public static boolean beginTabBar(String id) { return callBool(mBeginTabBar, id); }
+    public static void endTabBar() { callVoid(mEndTabBar); }
+    public static boolean beginTabItem(String label) { return callBool(mBeginTabItem, label); }
+    public static void endTabItem() { callVoid(mEndTabItem); }
+    public static boolean beginMenu(String label) { return callBool(mBeginMenu, label); }
+    public static void endMenu() { callVoid(mEndMenu); }
+    public static boolean menuItem(String label) { return callBool(mMenuItem, label); }
+    public static boolean beginChild(String id, float w, float h, boolean border) { return callBool(mBeginChild, id, w, h, border); }
+    public static void endChild() { callVoid(mEndChild); }
+    public static void text(String s) { callVoid(mText, s); }
+    public static void textColored(float r, float g, float b, float a, String s) { callVoid(mTextColored, r, g, b, a, s); }
+    public static void textWrapped(String s) { callVoid(mTextWrapped, s); }
+    public static void separator() { callVoid(mSeparator); }
+    public static void sameLine() { callVoid(mSameLine); }
+    public static boolean button(String label) { return callBool(mButton, label); }
+    public static boolean smallButton(String label) { return callBool(mSmallButton, label); }
+    public static boolean checkbox(String label, boolean active) { return callBool(mCheckbox, label, active); }
+    public static boolean sliderFloat(String label, float[] v, float min, float max) { return callBool(mSliderFloat, label, v, min, max); }
+    public static boolean dragFloat(String label, float[] v, float speed) { return callBool(mDragFloat, label, v, speed); }
+    public static boolean colorEdit3(String label, float[] rgb) { return callBool(mColorEdit3, label, rgb); }
+    public static boolean inputText(String label, Object imStr) { return callBool(mInputText, label, imStr); }
+    public static boolean inputTextMultiline(String label, Object imStr, float w, float h) { return callBool(mInputTextMultiline, label, imStr, w, h); }
+    public static boolean selectable(String label, boolean selected) { return callBool(mSelectable, label, selected); }
+    public static void pushID(int id) { callVoid(mPushIDInt, id); }
+    public static void popID() { callVoid(mPopID); }
+
+    public static boolean isMouseClicked(int button) {
+        return mIsMouseClicked != null && callBool(mIsMouseClicked, button);
+    }
+
+    public static boolean isMouseDown(int button) {
+        return mIsMouseDown != null && callBool(mIsMouseDown, button);
+    }
+
+    public static float getMouseWheel() {
+        if (mGetIO == null || mIoMouseWheel == null) return 0f;
+        try {
+            Object io = mGetIO.invoke(null);
+            return io == null ? 0f : (float) mIoMouseWheel.invoke(io);
+        } catch (Throwable ignored) { return 0f; }
+    }
+
+    public static boolean isCtrlDown() { return ioFlag(mIoKeyCtrl); }
+    public static boolean isShiftDown() { return ioFlag(mIoKeyShift); }
+    public static boolean isAltDown() { return ioFlag(mIoKeyAlt); }
+
+    private static boolean ioFlag(Method m) {
+        if (mGetIO == null || m == null) return false;
+        try {
+            Object io = mGetIO.invoke(null);
+            return io != null && (boolean) m.invoke(io);
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static void callVoid(Method m, Object... args) {
+        try {
+            m.invoke(null, args);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    private static boolean callBool(Method m, Object... args) {
+        try {
+            return (boolean) m.invoke(null, args);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+}

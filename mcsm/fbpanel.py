@@ -1,20 +1,33 @@
-"""What the Flashback add-on's panel shows for each recording: written by the app, read inside Flashback.
+"""What the Flashback add-on's panel shows for each recording: written by the app, read and edited inside Flashback.
 
 For every recording in a Flashback's ``replays`` folder that the loaded server knows (by its id; the app's copies
 by their original's id, or the original's file name), the app writes ``<flashback>/mcsm/<recording id>.json``:
 
-``{"version": 1, "replay": id, "name": ..., "copy": true/false, "events": [{"tick", "kind", "player", "text"}],
-"moments": [{"tick", "end_tick", "title", "score"}]}``
+``{"version": 2, "replay": id, "name": ..., "file": ..., "copy": true/false,
+  "events": [{"tick", "kind", "player", "text"}],
+  "moments": [{"tick", "end_tick", "title", "score"}],
+  "music": {"file", "wav", "name", "bpm", "first_beat", "start", "offset", "until", "volume", "beats": [...]},
+  "captions": [{"id", "text", "x", "y", "z", "yaw", "pitch", "roll", "facing", "size", "colour",
+                "shadow", "glow", "background", "opacity", "start_tick", "end_tick", "anim", "anim_sec", "fade_out_sec"}]}``
 
-Ticks count from the start of the recording (20 per second), like Flashback's timeline. The add-on lists the events
-and moments; clicking one jumps there. Your recordings and edits aren't touched: only these files in the
-app's own ``mcsm`` folder inside each Flashback.
+Ticks count from the start of the recording (20 per second), like Flashback's timeline.
+- **Events & moments**: clicking one in Flashback jumps straight there.
+- **Captions**: live client-side ``TextDisplay`` entities anchored in 3D space (``facing: "fixed"`` by default so
+  they stay put in the world instead of following the camera), rendered in both preview and Flashback video export.
+- **Music**: played in Flashback synced to export video time (un-warped during timelapses) with clickable beats.
+Your original recordings and edits are never modified by this module: refreshing events preserves any captions
+and music you already created in Flashback.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
+import subprocess
+import uuid as uuid_mod
+import wave
 import zipfile
 from datetime import datetime, timezone
 
@@ -22,7 +35,30 @@ from . import flashback as fbm
 from . import models as m
 
 KINDS = (m.EV_JOIN, m.EV_LEAVE, m.EV_CHAT, m.EV_DEATH, m.EV_ADVANCEMENT)
-VERSION = 1
+VERSION = 2
+
+CAPTION_DEFAULTS = {
+    "group": "",
+    "text": "New caption",
+    "x": 0.0,
+    "y": 70.0,
+    "z": 0.0,
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "roll": 0.0,
+    "facing": "fixed",          # anchored in the world by default (never follows camera unless changed)
+    "size": 3.0,
+    "colour": "#FFFFFF",
+    "shadow": True,
+    "glow": True,
+    "background": 0,            # 0 = transparent; or ARGB signed int e.g. 0x60000000
+    "opacity": 1.0,
+    "start_tick": 0,
+    "end_tick": -1,             # -1 = until the end of the recording
+    "anim": "fade",             # none, fade, pop, rise, slam, bounce, flip
+    "anim_sec": 0.4,
+    "fade_out_sec": 0.4,
+}
 
 
 def _stem(name: str) -> str:
@@ -34,6 +70,381 @@ def _stem(name: str) -> str:
             break
         base = base[:cut.start()]
     return base.split(" (")[0] if " (" in base else base
+
+
+def panel_path(flashback_dir: str, uid: str) -> str:
+    """Path to the sidecar JSON for recording *uid* inside *flashback_dir*."""
+    return os.path.join(fbm.mcsm_dir(flashback_dir), f"{uid}.json")
+
+
+def read_panel(flashback_dir: str, uid: str) -> dict:
+    """Read an existing sidecar JSON, or an empty skeleton if missing/corrupt."""
+    p = panel_path(flashback_dir, uid)
+    try:
+        with open(p, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"version": VERSION, "replay": uid, "events": [], "moments": [], "music": None, "captions": []}
+
+
+def save_panel(flashback_dir: str, uid: str, doc: dict) -> str:
+    """Atomically write the sidecar JSON for *uid*."""
+    p = panel_path(flashback_dir, uid)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    out = {**doc, "version": VERSION, "replay": uid}
+    out.setdefault("events", [])
+    out.setdefault("moments", [])
+    out.setdefault("captions", [])
+    out.setdefault("groups", [])
+    out.setdefault("songs", [])
+    if "music" not in out:
+        out["music"] = None
+    with open(p + ".part", "w", encoding="utf-8") as fh:
+        json.dump(out, fh, separators=(",", ":"))
+    os.replace(p + ".part", p)
+    return p
+
+
+def default_caption(text: str = "New caption", x: float = 0.0, y: float = 70.0, z: float = 0.0, **extra) -> dict:
+    """Create a normalized world-anchored caption entry (defaults to ``facing='fixed'``)."""
+    cap = {**CAPTION_DEFAULTS, "id": extra.pop("id", None) or uuid_mod.uuid4().hex[:8],
+           "text": str(text), "x": float(x), "y": float(y), "z": float(z)}
+    for k, v in extra.items():
+        if k in CAPTION_DEFAULTS:
+            cap[k] = v
+    if cap["facing"] not in ("fixed", "vertical", "center"):
+        cap["facing"] = "fixed"
+    return cap
+
+
+def add_caption(flashback_dir: str, uid: str, caption: dict) -> dict:
+    """Append (or replace by id) a caption in *uid*'s sidecar JSON and return it."""
+    doc = read_panel(flashback_dir, uid)
+    cap = default_caption(**caption)
+    caps = [c for c in (doc.get("captions") or []) if c.get("id") != cap["id"]]
+    caps.append(cap)
+    doc["captions"] = caps
+    save_panel(flashback_dir, uid, doc)
+    return cap
+
+
+def _ensure_pcm_wav(song_path: str, flashback_dir: str) -> tuple[str, float | None]:
+    """Return ``(wav_path, duration_seconds)`` usable by Java's built-in Sound API.
+
+    If *song_path* is already a 16-bit PCM WAV, returns it directly (copied into ``mcsm/audio/`` only if
+    conversion is needed). Otherwise converts via ``ffmpeg`` into ``<flashback>/mcsm/audio/<hash>.wav``.
+    """
+    src = os.path.abspath(song_path)
+    try:
+        with wave.open(src, "rb") as wf:
+            if wf.getcomptype() == "NONE" and wf.getsampwidth() in (1, 2):
+                dur = wf.getnframes() / float(max(1, wf.getframerate()))
+                return src, dur
+    except (wave.Error, EOFError, OSError):
+        pass
+
+    from . import videotext as vt
+    ffmpeg = vt.find_tool("ffmpeg") or shutil.which("ffmpeg")
+    if not ffmpeg:
+        return src, None
+
+    st = os.stat(src)
+    key = hashlib.sha1(f"{src}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "replace")).hexdigest()[:16]
+    audio_dir = os.path.join(fbm.mcsm_dir(flashback_dir), "audio")
+    os.makedirs(audio_dir, exist_ok=True)
+    wav_dst = os.path.join(audio_dir, f"{key}.wav")
+    if not os.path.isfile(wav_dst):
+        part = wav_dst + ".part.wav"
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
+               "-ac", "2", "-ar", "44100", "-sample_fmt", "s16", part]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not os.path.isfile(part):
+            if os.path.exists(part):
+                os.remove(part)
+            return src, None
+        os.replace(part, wav_dst)
+    dur = None
+    try:
+        with wave.open(wav_dst, "rb") as wf:
+            dur = wf.getnframes() / float(max(1, wf.getframerate()))
+    except (wave.Error, EOFError, OSError):
+        pass
+    return wav_dst, dur
+
+
+def build_music_entry(song_path: str, flashback_dir: str, *, bpm: float | None = None,
+                      first_beat: float | None = None, start: float = 0.0, offset: float = 0.0,
+                      until: float | None = None, volume: float = 1.0, beats_per_bar: int = 4,
+                      max_seconds: float | None = None) -> dict:
+    """Analyse *song_path* (tempo + beat grid) and prepare a PCM WAV for Flashback playback."""
+    from . import music as mus
+    src = os.path.abspath(song_path)
+    if not os.path.isfile(src):
+        raise FileNotFoundError(f"song not found: {song_path}")
+    wav_path, dur = _ensure_pcm_wav(src, flashback_dir)
+    detect_src = wav_path if os.path.isfile(wav_path) else src
+    if bpm is None:
+        try:
+            grid = mus.detect_beats(detect_src)
+            bpm = round(grid.bpm, 2)
+            if first_beat is None:
+                first_beat = round(grid.first_beat, 3)
+            if dur is None:
+                dur = grid.song_length
+        except Exception:
+            bpm = 120.0
+            first_beat = 0.0 if first_beat is None else first_beat
+    else:
+        bpm = float(bpm)
+        first_beat = 0.0 if first_beat is None else float(first_beat)
+
+    # Beat times in video seconds (export-time seconds from start of scene/replay)
+    # song_t = first_beat + k * period; video_t = start + (song_t - offset)
+    grid = mus.BeatGrid(bpm=bpm, first_beat=first_beat, beats_per_bar=max(1, int(beats_per_bar)),
+                        music_start=float(start) - float(offset), song_length=dur)
+    end_s = min(x for x in (until, max_seconds) if x is not None) if (until is not None or max_seconds is not None) else None
+    beats = []
+    for vid_s, idx in grid.beat_times(video_length=end_s):
+        if vid_s < float(start) - 1e-6:
+            continue
+        is_bar = (idx % max(1, int(beats_per_bar))) == 0
+        bar_num = (idx // max(1, int(beats_per_bar))) + 1
+        beats.append({"sec": round(vid_s, 3), "tick": int(round(vid_s * 20.0)),
+                      "beat": idx, "bar": bar_num, "is_bar": is_bar})
+    from . import videomusic as vm
+    audio_dir = os.path.join(fbm.mcsm_dir(flashback_dir), "audio")
+    try:
+        timeline_file = vm.song_copy(src, float(offset), audio_dir, {"volume": volume, "until": until})
+    except Exception:
+        timeline_file = wav_path if os.path.isfile(wav_path) else src
+
+    return {
+        "id": uuid_mod.uuid4().hex[:8],
+        "track_name": "mcsm music",
+        "file": src,
+        "wav": wav_path,
+        "timeline_file": timeline_file,
+        "name": os.path.basename(src),
+        "bpm": round(float(bpm), 2),
+        "first_beat": round(float(first_beat), 3),
+        "beats_per_bar": int(beats_per_bar),
+        "start": round(float(start), 3),
+        "offset": round(float(offset), 3),
+        "until": None if until is None else round(float(until), 3),
+        "duration": None if dur is None else round(float(dur), 3),
+        "volume": round(max(0.0, min(2.0, float(volume))), 3),
+        "added_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "beats": beats,
+    }
+
+
+def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[dict]:
+    """Overview of every Flashback replay on this PC with its attached song, timing, captions and events.
+
+    Sorted with replays that have a song or captions first (most recently updated first).
+    """
+    if flashback_dirs is None:
+        folders = fbm.flashback_folders()
+    else:
+        folders = [f if isinstance(f, dict) else {"path": f, "name": os.path.basename(os.path.dirname(f)) or f, "mc": None}
+                   for f in flashback_dirs]
+    rows: list[dict] = []
+    for fb in folders:
+        fb_path = fb["path"]
+        inst = fb.get("name") or fb_path
+        mc = fb.get("mc") or ""
+        rdir = os.path.join(fb_path, "replays")
+        if not os.path.isdir(rdir):
+            continue
+        reg = fbm.registry(fb_path)["copies"]
+        for name in sorted(os.listdir(rdir)):
+            if not name.lower().endswith(".zip"):
+                continue
+            zpath = os.path.join(rdir, name)
+            try:
+                with zipfile.ZipFile(zpath) as z:
+                    meta = json.loads(z.read("metadata.json"))
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                continue
+            uid = meta.get("uuid")
+            if not uid:
+                continue
+            sp = panel_path(fb_path, uid)
+            has_sidecar = os.path.isfile(sp)
+            doc = read_panel(fb_path, uid) if has_sidecar else {}
+            songs = [s for s in (doc.get("songs") or [])
+                     if isinstance(s, dict) and (s.get("file") or s.get("wav") or s.get("name"))]
+            raw_mus = doc.get("music")
+            legacy_mus = (raw_mus if isinstance(raw_mus, dict)
+                          and (raw_mus.get("file") or raw_mus.get("wav") or raw_mus.get("name")) else None)
+            mus = songs[0] if songs else legacy_mus
+            extra_songs = max(0, len(songs) - 1)
+            mtime_iso = (datetime.fromtimestamp(os.path.getmtime(sp), tz=timezone.utc).isoformat(timespec="seconds")
+                         if has_sidecar else "")
+            added_at = (mus.get("added_at") or mtime_iso) if mus else ""
+            mname = ((mus.get("name") or "") + (f" (+{extra_songs} more)" if extra_songs else "")) if mus else ""
+            rows.append({
+                "instance": inst,
+                "mc": mc,
+                "flashback": fb_path,
+                "uuid": uid,
+                "name": meta.get("name") or name,
+                "file": name,
+                "copy": bool(reg.get(uid) or doc.get("copy")),
+                "has_music": bool(mus),
+                "music_name": mname,
+                "bpm": mus.get("bpm") if mus else None,
+                "beats": len(mus.get("beats") or []) if mus else 0,
+                "start": float(mus.get("start", 0.0)) if mus else None,
+                "offset": float(mus.get("offset", 0.0)) if mus else None,
+                "added_at": added_at,
+                "captions": len(doc.get("captions") or []),
+                "events": len(doc.get("events") or []),
+                "moments": len(doc.get("moments") or []),
+                "updated_at": mtime_iso,
+            })
+    rows.sort(key=lambda r: (0 if r["has_music"] else (1 if r["captions"] else 2),
+                             -(datetime.fromisoformat(r["added_at"]).timestamp() if r["added_at"] else 0.0),
+                             r["instance"].lower(), r["file"].lower()))
+    return rows
+
+
+def _sync_edit_audio_track(flashback_dir: str, uid: str, audio_file: str | None, start_sec: float = 0.0,
+                           remove_names: set[str] | list[str] | None = None) -> bool:
+    """Put (or remove) *audio_file* on Flashback's native ``AUDIO`` track (``mcsm music``) in
+    ``editor_states/<uid>.json`` so it appears directly on Flashback's timeline.
+
+    Always snapshots the edit via :mod:`mcsm.editbackup` first. Does nothing if the replay has no
+    ``editor_states/<uid>.json`` yet (the Flashback add-on can also add it live with one click).
+    """
+    edit_path = os.path.join(flashback_dir, "editor_states", f"{uid}.json")
+    if not os.path.isfile(edit_path):
+        return False
+    try:
+        with open(edit_path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        scenes = state.get("scenes") or []
+        if not scenes:
+            return False
+        idx = int(state.get("sceneIndex") or 0)
+        sc = scenes[idx if 0 <= idx < len(scenes) else 0]
+        export_start = int(sc.get("exportStartTicks") or 0)
+        tick = max(0, export_start + int(round(float(start_sec) * 20.0)))
+        from . import videomusic as vm
+        vm.set_audio_track(edit_path, audio_file, tick, remove_names=remove_names)
+        return True
+    except Exception:
+        return False
+
+
+def set_music(flashback_dir: str, uid: str, song_path: str | None, *, sync_timeline: bool = True, **kwargs) -> dict | None:
+    """Attach (or clear, when *song_path* is None) a music track + beats in *uid*'s sidecar JSON,
+    and also place/remove it on Flashback's native AUDIO timeline track when an edit exists."""
+    doc = read_panel(flashback_dir, uid)
+    old_songs = doc.get("songs") if isinstance(doc.get("songs"), list) else []
+    if not song_path:
+        remove_names = {s.get("track_name") for s in old_songs if isinstance(s, dict) and s.get("track_name")}
+        if isinstance(doc.get("music"), dict) and doc["music"].get("track_name"):
+            remove_names.add(doc["music"]["track_name"])
+        doc["music"] = None
+        doc["songs"] = []
+        save_panel(flashback_dir, uid, doc)
+        if sync_timeline:
+            _sync_edit_audio_track(flashback_dir, uid, None, remove_names=remove_names)
+        return None
+    entry = build_music_entry(song_path, flashback_dir, **kwargs)
+    doc["music"] = entry
+    if len(old_songs) > 1:
+        doc["songs"] = [entry, *old_songs[1:]]
+    else:
+        doc["songs"] = [entry]
+    save_panel(flashback_dir, uid, doc)
+    if sync_timeline:
+        _sync_edit_audio_track(flashback_dir, uid, entry.get("timeline_file") or entry.get("wav") or entry["file"],
+                               entry.get("start") or 0.0)
+    return entry
+
+
+def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
+                   data: m.ServerData | None = None) -> dict:
+    """Duplicate a Flashback replay into a safe MCSM copy (new UUID, copied edit_state & sidecar,
+    registered in ``flashback/mcsm/registry.json``). Original ``.zip`` and ``editor_states`` are never modified.
+    """
+    import shutil as sh_mod
+    rdir = os.path.join(flashback_dir, "replays")
+    src_zip = None
+    src_meta = None
+    for name in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
+        if not name.lower().endswith(".zip"):
+            continue
+        p = os.path.join(rdir, name)
+        try:
+            with zipfile.ZipFile(p) as z:
+                meta = json.loads(z.read("metadata.json"))
+            if meta.get("uuid") == replay_uid:
+                src_zip, src_meta = p, meta
+                break
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+    if not src_zip or not src_meta:
+        raise FileNotFoundError(f"replay {replay_uid} not found in {rdir}")
+
+    new_uid = str(uuid_mod.uuid4())
+    orig_name = src_meta.get("name") or os.path.splitext(os.path.basename(src_zip))[0]
+    new_name = f"{orig_name} (mcsm {label})"
+    stem = os.path.splitext(os.path.basename(src_zip))[0]
+    dst_zip = os.path.join(rdir, f"{stem} (mcsm {label}).zip")
+    n = 2
+    while os.path.exists(dst_zip):
+        dst_zip = os.path.join(rdir, f"{stem} (mcsm {label} {n}).zip")
+        n += 1
+
+    # Stream-copy every entry in the replay zip, replacing only metadata.json with the new UUID & name
+    new_meta = {**src_meta, "uuid": new_uid, "name": new_name}
+    part = dst_zip + ".part"
+    try:
+        with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(part, "w") as zout:
+            for info in zin.infolist():
+                if info.filename == "metadata.json":
+                    zout.writestr("metadata.json", json.dumps(new_meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
+                else:
+                    with zin.open(info, "r") as fh:
+                        zout.writestr(info, fh.read(), compress_type=info.compress_type)
+        os.replace(part, dst_zip)
+    except Exception:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+
+    # Copy editor_states/<old>.json -> editor_states/<new>.json (if one exists)
+    est_dir = os.path.join(flashback_dir, "editor_states")
+    old_edit = os.path.join(est_dir, f"{replay_uid}.json")
+    new_edit = os.path.join(est_dir, f"{new_uid}.json")
+    if os.path.isfile(old_edit) and not os.path.exists(new_edit):
+        os.makedirs(est_dir, exist_ok=True)
+        sh_mod.copyfile(old_edit, new_edit + ".part")
+        os.replace(new_edit + ".part", new_edit)
+
+    # Copy sidecar (events, moments, captions, music) -> mcsm/<new>.json
+    old_doc = read_panel(flashback_dir, replay_uid)
+    new_doc = {**old_doc, "replay": new_uid, "name": new_name, "file": os.path.basename(dst_zip), "copy": True}
+    save_panel(flashback_dir, new_uid, new_doc)
+
+    # Register in flashback/mcsm/registry.json so mcsm-link unlocks it as a safe copy
+    fbm.register_copy(dst_zip, new_uid, replay_uid, label, new_name)
+
+    # Auto-sync server events & moments onto the new safe copy when a server is loaded
+    if data is not None and not new_doc.get("events"):
+        try:
+            write_all(data, [flashback_dir], say=lambda _m: None)
+        except Exception:
+            pass
+
+    return {"uuid": new_uid, "name": new_name, "file": os.path.basename(dst_zip),
+            "path": dst_zip, "flashback": flashback_dir, "original": replay_uid}
 
 
 def panel_data(data: m.ServerData, r: m.Replay, moments: list[dict] | None = None) -> dict:
@@ -53,13 +464,18 @@ def panel_data(data: m.ServerData, r: m.Replay, moments: list[dict] | None = Non
         if mo["end"] < ms0 or mo["start"] > ms1:
             continue
         out_m.append({"tick": max(0, int((mo["start"] - ms0) / 50)), "end_tick": int((min(mo["end"], ms1) - ms0) / 50),
-                      "title": mo.get("title", "")[:160], "score": mo.get("score", 0)})
+                      "title": mo.get("title", "")[:160], "score": mo.get("score", 0),
+                      "mood": mo.get("mood") or "", "tags": list(mo.get("tags") or [])})
     out_m.sort(key=lambda x: x["tick"])
     return {"events": events, "moments": out_m}
 
 
-def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=print) -> dict:
-    """Write the panel's file for every recording of *data* that is in a Flashback replays folder."""
+def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=print,
+              tracks: dict | None = None) -> dict:
+    """Write the panel's file for every recording of *data* that is in a Flashback replays folder.
+
+    Preserves any existing ``captions`` and ``music`` already stored in each sidecar file.
+    """
     from . import moments as mo
     if flashback_dirs is None:
         flashback_dirs = [f["path"] for f in fbm.flashback_folders()]
@@ -67,7 +483,7 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
     by_stem = {}
     for r in data.replays:
         by_stem.setdefault(_stem(r.path.replace("\\", "/").rstrip("/").split("/")[-1]), r)
-    moments = mo.find_moments(data)
+    moments = mo.find_moments(data, tracks=tracks)
     out = {"written": 0, "unknown": 0}
     for fb in flashback_dirs:
         fbm.register_existing(fb)
@@ -89,14 +505,15 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
             if r is None:
                 out["unknown"] += 1
                 continue
+            existing = read_panel(fb, uid)
             doc = {"version": VERSION, "replay": uid, "name": meta.get("name") or name, "file": name,
                    "copy": bool(copy), "made": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                   **panel_data(data, r, moments)}
-            p = os.path.join(fbm.mcsm_dir(fb), f"{uid}.json")
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p + ".part", "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, separators=(",", ":"))
-            os.replace(p + ".part", p)
+                   **panel_data(data, r, moments),
+                   "music": existing.get("music"),
+                   "songs": existing.get("songs") or [],
+                   "groups": existing.get("groups") or [],
+                   "captions": existing.get("captions") or []}
+            save_panel(fb, uid, doc)
             out["written"] += 1
     say(f"Flashback panel: events for {out['written']} recordings written"
         + (f" ({out['unknown']} recordings not part of the loaded server)" if out["unknown"] else ""))

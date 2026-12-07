@@ -125,23 +125,68 @@ def find_link(timeout: float = 0.6) -> tuple[Link | None, str]:
     return None, "Minecraft with Flashback isn't running: start it and open the replay"
 
 
-def bundled_mod() -> str | None:
-    """The mod jar that came with the app (newest), if any."""
+def bundled_mods() -> list[str]:
+    """All companion mod jars bundled with this copy of the app."""
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "mod")
-    jars = sorted(glob.glob(os.path.join(here, MOD_PREFIX + "*.jar")))
-    return jars[-1] if jars else None
+    return sorted(glob.glob(os.path.join(here, MOD_PREFIX + "*.jar")))
 
 
-MIN_MC = (26, 1)                         # the mod's fabric.mod.json: "minecraft": ">=26.1"
+def _jar_mc_tag(jar_path: str) -> str | None:
+    """Extract the ``+mc<ver>`` suffix from a jar filename, or ``None`` for legacy 26.1+ jars."""
+    import re
+    base = os.path.basename(jar_path)
+    m = re.search(r"\+mc(\d+(?:\.\d+)*)(?=\.jar$)", base)
+    return m.group(1) if m else None
+
+
+def _mc_tuple(mc: str | None) -> tuple[int, ...] | None:
+    import re
+    m = re.match(r"(\d+(?:\.\d+)*)", (mc or "").strip())
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def bundled_mod(mc: str | None = None) -> str | None:
+    """The bundled mod jar matching Minecraft version *mc* (or the newest 26.1+ jar when *mc* is None)."""
+    jars = bundled_mods()
+    if not jars:
+        return None
+    if not mc:
+        modern = [j for j in jars if (_jar_mc_tag(j) or "26.1").startswith("26.")]
+        return modern[-1] if modern else jars[-1]
+    want = _mc_tuple(mc)
+    if not want:
+        return jars[-1]
+    # 1) Exact version match (e.g. 1.21.11 -> +mc1.21.11.jar)
+    exact = [j for j in jars if _mc_tuple(_jar_mc_tag(j)) == want]
+    if exact:
+        return exact[-1]
+    # 2) Minecraft 26.1+ shares one unobfuscated jar (+mc26.1 or unsuffixed)
+    if want >= MIN_MC:
+        modern = [j for j in jars if (_mc_tuple(_jar_mc_tag(j)) or MIN_MC) >= MIN_MC]
+        if modern:
+            return modern[-1]
+    # 3) Exact major.minor match if a generic jar exists (e.g. +mc1.21)
+    if len(want) >= 2:
+        mm = [j for j in jars if _mc_tuple(_jar_mc_tag(j)) == want[:2]]
+        if mm:
+            return mm[-1]
+    return None
+
+
+MIN_MC = (26, 1)                         # unobfuscated 26.1+ jars support any 26.1+ release
+SUPPORTED_LEGACY_MC = {"1.21.5", "1.21.10", "1.21.11"}
 
 
 def supports(mc: str | None) -> bool | None:
-    """Whether the mod runs in Minecraft *mc* (None: version unknown)."""
-    import re
-    m = re.match(r"(\d+)\.(\d+)", mc or "")
-    if not m:
+    """Whether a compatible companion mod jar is available for Minecraft *mc* (None: version unknown)."""
+    want = _mc_tuple(mc)
+    if not want:
         return None
-    return (int(m.group(1)), int(m.group(2))) >= MIN_MC
+    if bundled_mods():
+        return bundled_mod(mc) is not None
+    return want >= MIN_MC or (mc or "").strip() in SUPPORTED_LEGACY_MC
 
 
 def installed_version(mods_dir: str) -> str | None:
@@ -152,11 +197,11 @@ def installed_version(mods_dir: str) -> str | None:
     return os.path.basename(jars[-1])[len(MOD_PREFIX):-4] or "?"
 
 
-def install_mod(mods_dir: str, jar: str | None = None) -> str:
+def install_mod(mods_dir: str, jar: str | None = None, mc: str | None = None) -> str:
     """Copy the mod into a Minecraft instance's ``mods`` folder (replacing an older copy of it only)."""
-    jar = jar or bundled_mod()
+    jar = jar or bundled_mod(mc)
     if not jar or not os.path.isfile(jar):
-        raise ValueError("the companion mod isn't part of this build of the app")
+        raise ValueError(f"no companion mod build is bundled for Minecraft {mc or 'this version'}")
     os.makedirs(mods_dir, exist_ok=True)
     for old in glob.glob(os.path.join(mods_dir, MOD_PREFIX + "*.jar")):
         if os.path.basename(old) != os.path.basename(jar):

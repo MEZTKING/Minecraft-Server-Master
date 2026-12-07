@@ -3,6 +3,60 @@
 Every completed change, newest first (moved here from `PROJECT_STATUS.md`, unchanged). Add new entries
 at the top.
 
+## 2026-12-07 — Montage Roadmap (`mcsm-link 0.7.0` multi-version, Montage Project & multi-song stitcher, 3D lyrics)
+
+- **Multi-version `mcsm-link 0.7.0` (`1.21.5`, `1.21.10`, `1.21.11`, `26.1+`)**: parameterized Gradle/Fabric Loom build
+  producing both unobfuscated `26.1+` and Intermediary-remapped `1.21.5` / `1.21.10` / `1.21.11` jars from one
+  codebase. `mcsm/flashlink.py`, `mcsm flashback-link install --instance all`, the desktop installer dialog
+  (*Install into ALL*), and GitHub Actions CI (`build-installer.yml`) automatically match and bundle all 4 versions.
+- **Full Flashback 3D studio inside `mcsm-link 0.7.0`**:
+  - 60-step **Undo / Redo**, real-time paused editing preview, 16 entrance / 6 idle / 8 exit animations, bold/italic/
+    underline/strikethrough, 2-colour gradients, outlines, 3D extruded depth, glow halo, and style presets.
+  - **Follow-up text linking & rapid timing**: `+ Chain next`, `+ Cut here & next`, `+ Stack below`, `Appear Here (Now)`,
+    `End Here (Now)`, `Gap` & `Lasts` quick pills, and `Preview chain`.
+  - **Caption Groups**: organize captions into custom sections (`Intro`, `Meeting`, `Fighting`, `Outro`, etc.) with
+    collapsible headers, filter pills, and jump-to-section.
+  - **Non-teleporting 3D Mouse Move**: Left-Drag slides smoothly from the current position (zero jump), Shift+Click
+    snaps onto blocks/walls, Scroll adjusts distance in-place, Ctrl+Scroll resizes, Alt+Scroll rotates, Right-Click
+    finishes, and `Revert` restores.
+  - **Multi-song Flashback timeline editing & DSP**: add multiple songs on independent named Flashback `AUDIO` tracks
+    with trim, loop, split at playhead, volume/pan, fade curves, ducking zones, 3-band EQ, speed, reverb, muffle, and
+    reverse; beats UI collapsed as optional.
+  - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
+    `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
+    cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Safe-copy protection & sidecar fixes**: originals are locked read-only by default inside Flashback; desktop
+    `Remove song` clears both `music` and `songs[]` plus all `mcsm` timeline audio tracks; sidecars auto-sync when
+    exporting highlights or creating safe copies.
+- **Montage Project manager & Multi-Song Stitcher (`mcsm/montage.py`, `mcsm/videojoin.py`, `mcsm montage`)**:
+  - Track multi-version year-in-review montages (`2026 Montage`, `2025 Montage`) with per-clip pipeline status
+    (`Shortlisted` → `Safe Copy` → `Exported (.mp4)` → `Done`), highlight/folder/safe-copy import, reordering,
+    per-clip trim/transition/game-volume, continuous multi-song chapters, seamless cross-version MP4 rendering, and
+    **DaVinci Resolve Final Cut Pro XML (`.fcpxml`)** timeline export.
+- **Streamlined 5-tab Desktop UI (`mcsm/gui.py`)**: reorganized into **Library**, **Find Moments**, **Flashback Studio**,
+  **Montage**, and **Tools** (grouping Statistics report, Live map, Export data, legacy Flashback markers/timelapse, and
+  Video & music sync) with hover tooltips for every button.
+
+## 2026-12-07 — Native Flashback add-on (`mcsm-link 0.3.0`), fixed in-world captions, gatherings & triage
+
+- **Native Flashback ImGui add-on (`mcsm-link 0.3.0`, backlog `0q`)**: fail-safe ImGui panel (`McsmPanel`,
+  `ImGuiBridge`, `FlashbackBridge`) hooked into Flashback's `WindowType.renderAll()` and `MainMenuBar.renderInner()`
+  with zero compile-time dependency on Flashback's jar (auto-discovers Flashback's shaded ImGui package at runtime).
+- **Live world-anchored 3D captions (`WorldCaptionManager`, `SidecarData`, `GameRendererMixin`)**: client-side
+  `Display.TextDisplay` entities synced before `GameRenderer.renderLevel` (visible in both live preview and
+  Flashback video export), defaulting to `fixed` world anchoring (no longer glued to the camera), with
+  "+ Place where I'm looking" block raycast placement, live X/Y/Z/Yaw/Pitch/Roll/Colour/Size/Timing/Animation
+  controls, and export-time animation clock (`EditorState.realTimeMapping`) so timelapses don't speed them up.
+- **Fixed in-world caption default everywhere**: `videotext.py` and `videotext.html` now default in-world titles to
+  `facing = "fixed"` instead of `"auto"` (which previously billboarding-followed the camera).
+- **Export-time music & beats inside Flashback (`MusicPlayer`, `fbpanel.py` v2)**: plays the sidecar song synced
+  to export video seconds (never warped by timelapses), with clickable bars/beats and "Snap playhead to nearest beat".
+  `fbpanel.write_all` now preserves existing `captions` and `music`, and new CLI/GUI commands (`mcsm flashback-panel
+  write|music|caption`, Videos tab buttons) manage sidecars cleanly.
+- **High-signal event discovery & triage**: added version-independent 3+ player physical gathering detection
+  (`activity.find_gatherings` → `moments.py`) and per-world moment triage (`TriageStore`, `/api/triage`, Keep/Maybe/Skip
+  controls + gathering filter in `history.html`).
+
 ## What the "Last updated" line listed (every piece of work, newest first, up to 2026-11-30)
 
 - inventory icons of blocks and beds in 3D

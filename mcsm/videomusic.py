@@ -173,9 +173,10 @@ def plan(match: dict, music: dict, music_dir: str) -> dict:
             "bpm": grid.bpm if grid else None}
 
 
-def set_audio_track(edit_path: str, song_path: str | None, tick: int = 0) -> None:
+def set_audio_track(edit_path: str, song_path: str | None, tick: int = 0,
+                    remove_names: set[str] | list[str] | None = None) -> None:
     """Put the song on the edit's AUDIO track named ``mcsm music`` (replacing the app's earlier one;
-    your own tracks are left alone). *song_path* None removes the app's track."""
+    your own tracks are left alone). *song_path* None removes the app's track(s)."""
     from . import editbackup
     editbackup.snapshot(edit_path, "before the app set the song")
     with open(edit_path, encoding="utf-8") as fh:
@@ -185,8 +186,17 @@ def set_audio_track(edit_path: str, song_path: str | None, tick: int = 0) -> Non
         raise ValueError("the edit has no scenes")
     idx = int(state.get("sceneIndex") or 0)
     sc = scenes[idx if 0 <= idx < len(scenes) else 0]
-    tracks = [t for t in (sc.get("keyframeTracks") or []) if t.get("customName") != TRACK_NAME]
-    if not song_path and len(tracks) == len(sc.get("keyframeTracks") or []):
+    names = {TRACK_NAME} | ({n for n in remove_names if n} if remove_names else set())
+
+    def _is_ours(t: dict) -> bool:
+        cn = t.get("customName") or ""
+        if cn in names:
+            return True
+        return not song_path and t.get("keyframeType") == "AUDIO" and cn.startswith("mcsm: ")
+
+    orig_tracks = sc.get("keyframeTracks") or []
+    tracks = [t for t in orig_tracks if not _is_ours(t)]
+    if not song_path and len(tracks) == len(orig_tracks):
         return                                              # nothing of ours to remove: the file stays as it is
     if song_path:
         tracks.append({"keyframeType": "AUDIO",

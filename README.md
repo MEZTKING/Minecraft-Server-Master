@@ -58,8 +58,10 @@ to finished videos, and how to keep the waiting and disk use down.
 3. Open **Minecraft Server Master** from the Start menu, click **Zip file…**, and pick your
    server download.
 
-The window has five tabs: **Statistics report**, **Video & music sync**, **Export
-data**, **Flashback** and **Live map**.
+The window has five tabs: **Library**, **Find Moments**, **Flashback Studio**, **Montage**,
+and **Tools** (Statistics report, Live map, Export data, Flashback markers & timelapse, and
+Video & music sync). See [docs/MONTAGE_ROADMAP.md](docs/MONTAGE_ROADMAP.md) and
+[companion/README.md](companion/README.md) for the full multi-version Flashback & montage workflow.
 
 - **Loading bar.** Anything that takes a while (reading your library at start, loading a server or a
   whole library world, imports, exports) shows a bar at the bottom with what it's doing (e.g. "Reading

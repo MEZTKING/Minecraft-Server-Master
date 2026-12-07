@@ -183,8 +183,10 @@ kbd { background:#2a2f37; border:1px solid var(--line); border-radius:3px; paddi
     <h2>Turn</h2>
     <label><span>Rotate</span><input id="roll" type="range" min="-180" max="180" step="1" title="Turned in its own plane, degrees clockwise"><span class="val" id="rollV"></span></label>
     <label class="worldOnly"><span>Faces</span><select id="facing" title="Which way the text looks">
-      <option value="auto">the camera (automatic)</option><option value="camera">the camera, always</option>
-      <option value="upright">the camera, staying upright</option><option value="fixed">one way, like a sign</option></select></label>
+      <option value="fixed">one way, like a sign (in the world)</option>
+      <option value="upright">the camera, staying upright</option>
+      <option value="camera">the camera, always</option>
+      <option value="auto">the camera (automatic)</option></select></label>
     <label class="tiltRow"><span>Turn</span><input id="turn" type="range" min="-180" max="180" step="1" title="Turned left/right (degrees)"><span class="val" id="turnV"></span></label>
     <label class="tiltRow"><span>Tilt</span><input id="tilt" type="range" min="-90" max="90" step="1" title="Tipped back/forward (degrees); in the world -90 = lying on the ground face up"><span class="val" id="tiltV"></span></label>
     <div class="hint worldOnly" id="facingHint"></div>
@@ -315,7 +317,7 @@ const COLOURS = { white: "#ffffff", gold: "#ffaa00", yellow: "#ffff55", aqua: "#
   gray: "#aaaaaa", black: "#000000", dark_gray: "#555555", dark_blue: "#0000aa", dark_red: "#aa0000" };
 const DEFAULTS = { kind: "world", lines: [["Title", 5.5]], start: null, until: null, animation: "pop", anim: 0.4, word_gap: 0.3,
   fade_out: 0, colour: "white", border: true, border_colour: "black", shadow: false, glow: true, box: false, style: "outline",
-  font: "", right: 0, up: 0, distance: 55, size: 1, x: 0.5, y: 0.16, opacity: 1, roll: 0, facing: "auto", turn: 0, tilt: 0,
+  font: "", right: 0, up: 0, distance: 55, size: 1, x: 0.5, y: 0.16, opacity: 1, roll: 0, facing: "fixed", turn: 0, tilt: 0,
   depth: 0, italic: false, underline: false, after: null, length: null, file: "", height: 0.25, aspect: 1,
   colour2: "", halo: false, exit: "fade" };
 const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;

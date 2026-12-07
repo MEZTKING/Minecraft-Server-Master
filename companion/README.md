@@ -1,28 +1,41 @@
-# mcsm-link: the Flashback companion mod
+# mcsm-link: native Flashback add-on for Minecraft Server Master
 
-A small Fabric client mod that lets the Minecraft Server Master video editor show the **real Minecraft
-picture** from a running Flashback, instead of the app's own map.
+Fabric client mod (`v0.7.0`) supporting **Minecraft `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`**. Adds a native
+**MCSM** ImGui panel directly inside Flashback's editor with live world-anchored 3D captions, multi-song timeline audio
+editing, optional 3D in-world synced lyrics, server events & moments jumping, and the local `127.0.0.1` link server.
 
-- Starts a tiny HTTP server inside the game on **127.0.0.1 only** (first free port from 8796).
-- Writes the port and a random **token** to `<instance>/minecraft/config/mcsm-link.json`; every request
-  must carry the token (`X-MCSM-Token`), so only programs that can read your Minecraft folder can use it.
-- `GET /status`: is a Flashback replay open, its id and name, the current tick, its length, the export
-  range. `POST /view`: pause, go to a tick and put the camera at a position/angle/FOV/roll (the way
-  Flashback's own camera keyframes do: the local spectator player). `GET /frame?width=N`: the picture the
-  game draws right now, as PNG. `POST /ticket` + `GET /stream?k=<ticket>&w=&fps=`: a live MJPEG stream
-  (frames captured on the game side every 1/fps s, copied off the render thread and encoded with LWJGL's
-  stb as JPEG; only the newest frame is sent; one-time tickets, so the long-lived token never reaches the
-  page). `POST /path` (the editor's camera path in ticks), `POST /play {tick}` / `POST /pause` (Flashback
-  plays, the mod puts the camera on the path every frame), `GET /clock` (the replay tick).
-- Flashback has no API for other mods, so it is used through reflection with the names in its own code
-  (`Flashback.getReplayServer`, `ReplayServer.goToReplayTick/getReplayTick/replayPaused`,
-  `EditorStateManager.getCurrent().replayVisuals.setFov/overrideRoll`), checked against Flashback 0.40
-  (Minecraft 26.1) and its current source. If Flashback renames something, requests answer with an
-  error instead of crashing the game.
+## What it does inside Flashback
 
-Build (Java 25, Gradle 9.8): `gradle build` → `build/libs/mcsm-link-<version>.jar`. CI builds it and
-the installer bundles it as `mcsm/assets/mod/`; the app's *Install the Flashback link…* button (or
-`mcsm flashback-link install --instance NAME`) copies it into the instance's `mods` folder.
+- **MCSM menu + fail-safe ImGui panel**: hooks `WindowType.renderAll()`, `MainMenuBar.renderInner()`, and
+  `ReplayUI.handleBasicInputs()` (`@Pseudo`, `require = 0`, auto-disables cleanly on error; discovers Flashback's shaded
+  ImGui package at runtime from `ReplayUI.font`, so it builds without Flashback's proprietary jar).
+- **Safe-copy protection**: Original replays are locked read-only by default (with a clear banner and opt-in unlock);
+  safe copies created in MCSM are immediately unlocked for editing.
+- **Live world-anchored 3D captions** (`WorldCaptionManager`, `SidecarData`, `GameRendererMixin`):
+  - Client-side `Display.TextDisplay` entities (up to 256 captions) rendered in **both live preview and Flashback video
+    export**, defaulting to **`fixed`** world anchoring (real parallax, shaders, lighting, and depth occlusion).
+  - **60-step Undo / Redo**, real-time paused editing preview, 16 entrance / 6 idle / 8 exit animations, bold/italic/
+    underline/strikethrough, 2-colour gradients, outlines, 3D extruded depth, glow halo, and style presets.
+  - **Follow-up linking & rapid timing**: `+ Chain next`, `+ Cut here & next`, `+ Stack below`, `Appear Here (Now)`,
+    `End Here (Now)`, quick `Gap` & `Lasts` pills, and `Preview chain`.
+  - **Caption Groups**: organize texts into custom collapsible sections (`Intro`, `Meeting`, `Fighting`, `Outro`, etc.).
+  - **Non-teleporting 3D Mouse Move**: Left-Drag slides smoothly from the current spot (zero jump), Shift+Click snaps to
+    blocks/walls, Scroll pulls closer/further in place, Ctrl+Scroll resizes, Alt+Scroll rotates, Right-Click finishes.
+- **Multi-song Flashback timeline editing & DSP** (`AudioProcessor`, `FlashbackBridge`):
+  - Add multiple MP3/WAV/OGG/FLAC/M4A songs inside Flashback; each song gets its own named Flashback `AUDIO` track.
+  - Trim, loop, split at playhead, volume/pan, fade curves, ducking zones, 3-band EQ, speed, reverb, muffle, reverse.
+  - Beats list collapsed under an optional toggle.
+- **Optional 3D In-World Synced Lyrics** (`LyricsService`):
+  - Auto-fetch synced lyrics from LRCLIB or load local `.lrc`/`.srt` files, then place them in their own `Lyrics` group
+    either **along your Flashback camera path** or **where you're looking**, with 1-click `Re-sync timing` and removal.
+- **Events & Moments tab**: lists server deaths, advancements, chat, joins, and ranked moments (including 3+ player
+  physical gatherings) with click-to-jump.
 
-Targets Minecraft 26.1.x with Fabric Loader 0.17+ (the owner's Flashback instance). Minecraft 26.1 isn't
-obfuscated, so no mappings are needed.
+## Build & install
+
+Build with Java 25 and Gradle 9.8.2:
+- MC 26.1+: `gradle build` -> `build/libs/mcsm-link-0.7.0+mc26.1.jar`
+- MC 1.21.x: `gradle clean build -Pmc_target=1.21.11` (or `1.21.10`, `1.21.5`) -> `build/libs/mcsm-link-0.7.0+mc1.21.11.jar`
+
+CI builds all 4 jars into `mcsm/assets/mod/`. Install into any or all PrismLauncher Flashback instances via
+**Flashback Studio -> Install the Flashback add-on…** (or `mcsm flashback-link install --instance all`).

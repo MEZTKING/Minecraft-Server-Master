@@ -2,18 +2,21 @@
   "schemaVersion": 1,
   "id": "mcsm_link",
   "version": "${version}",
-  "name": "Minecraft Server Master link",
-  "description": "Lets the Minecraft Server Master video editor show the real Flashback picture: it moves the replay camera and time on request and sends back what the game draws. Only listens on this computer (127.0.0.1), with a secret token.",
+  "name": "Minecraft Server Master for Flashback",
+  "description": "Native Flashback add-on for Minecraft Server Master: in-world 3D captions (live preview + video export), server events & moments list with click-to-jump, export-time music & beat markers, plus the local 127.0.0.1 link.",
   "authors": ["Minecraft Server Master"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": ["mcsm.link.McsmLink"]
   },
+  "mixins": [
+    "mcsm_link.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.17.0",
-    "minecraft": ">=26.1",
-    "java": ">=25"
+    "minecraft": "${mc_range}",
+    "java": ">=${java_ver}"
   },
   "recommends": {
     "flashback": "*"

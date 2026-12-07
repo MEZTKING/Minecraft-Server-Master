@@ -66,7 +66,7 @@ import java.util.regex.Pattern;
  * the request fails with a message instead of the game crashing.
  */
 public class McsmLink implements ClientModInitializer {
-    static final String VERSION = "0.2.0";
+    static final String VERSION = "0.7.0";
     static String token;
     static int port = -1;
     static final SecureRandom RANDOM = new SecureRandom();
@@ -141,7 +141,7 @@ public class McsmLink implements ClientModInitializer {
         try {
             var target = mc.getMainRenderTarget();
             int down = Math.max(1, Math.round(target.width / (float) Math.max(160, streamWidth)));
-            Screenshot.takeScreenshot(target, down, (NativeImage img) -> {
+            takeScreenshotCompat(target, down, (NativeImage img) -> {
                 ByteBuffer copy = null;
                 int w = img.getWidth(), h = img.getHeight(), comp = img.format().components();
                 try (img) {
@@ -490,7 +490,7 @@ public class McsmLink implements ClientModInitializer {
 
     private static String status() {
         StringBuilder sb = new StringBuilder("{\"mod\": \"" + VERSION + "\", \"minecraft\": "
-                + quote(SharedConstants.getCurrentVersion().name()));
+                + quote(currentMcVersion()));
         sb.append(", \"flashback\": ").append(quote(FabricLoader.getInstance().getModContainer("flashback")
                 .map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse(null)));
         try {
@@ -552,7 +552,7 @@ public class McsmLink implements ClientModInitializer {
             try {
                 var target = mc.getMainRenderTarget();
                 int down = Math.max(1, Math.round(target.width / (float) Math.max(160, width)));
-                Screenshot.takeScreenshot(target, down, (NativeImage img) -> {
+                takeScreenshotCompat(target, down, (NativeImage img) -> {
                     try (img) {
                         Path tmp = Files.createTempFile("mcsm-link-", ".png");
                         try {
@@ -573,6 +573,38 @@ public class McsmLink implements ClientModInitializer {
     }
 
     // --- small helpers ---------------------------------------------------------------------------------
+
+    private static String currentMcVersion() {
+        return FabricLoader.getInstance().getModContainer("minecraft")
+                .map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("unknown");
+    }
+
+    private static void takeScreenshotCompat(Object renderTarget, int downscale,
+                                             java.util.function.Consumer<NativeImage> onDone) throws Exception {
+        Method threeArg = null, twoArg = null;
+        for (Method m : Screenshot.class.getDeclaredMethods()) {
+            if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 3 && pt[0].isInstance(renderTarget) && pt[1] == int.class
+                    && java.util.function.Consumer.class.isAssignableFrom(pt[2])) {
+                threeArg = m;
+                break;
+            }
+            if (pt.length == 2 && pt[0].isInstance(renderTarget)
+                    && java.util.function.Consumer.class.isAssignableFrom(pt[1])) {
+                twoArg = m;
+            }
+        }
+        if (threeArg != null) {
+            threeArg.setAccessible(true);
+            threeArg.invoke(null, renderTarget, downscale, onDone);
+        } else if (twoArg != null) {
+            twoArg.setAccessible(true);
+            twoArg.invoke(null, renderTarget, onDone);
+        } else {
+            throw new NoSuchMethodException("Screenshot.takeScreenshot not found");
+        }
+    }
     private static double d(Map<String, String> v, String k) {
         String s = v.get(k);
         return s == null || s.equals("null") ? 0.0 : Double.parseDouble(s);

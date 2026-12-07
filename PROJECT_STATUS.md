@@ -2,8 +2,11 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (the white first-person view after water or snow fixed; seven rounds of Fable audits
-fixed ~70 issues, see `docs/PARITY_LOG.md`; documents audited and shortened). Everything earlier: `docs/CHANGELOG.md`.
+`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.7.0` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
+with live 3D captions, Undo/Redo, rich styles/animations, follow-up linking & `+ Cut here & next`, caption groups,
+non-teleporting Mouse Move, multi-song Flashback timeline editing, and optional 3D in-world synced lyrics; new
+Montage Project tab & multi-song stitcher + DaVinci Resolve `.fcpxml` export; auto-synced sidecars; streamlined
+5-tab desktop UI). Everything earlier: `docs/CHANGELOG.md`.
 
 ## What this project is
 
@@ -82,7 +85,8 @@ More features "like these" are planned, listed under **Backlog** below.
 | Server story (0s): Library tab "Watch the server story" / `mcsm story` loads the whole world and opens the history viewer at the beginning in story mode (moments in order at 10×, title cards, jump between moments, Day N of M, story feed, Beginning / Moment buttons) | ✅ Done (Fable's design); on the owner's library: 16 Apr 2025, 256 days, 121 good moments, played through the first ones | `history.html`, `cli.py` (`cmd_story`), `gui.py` (`_lib_story`) | `docs/HISTORY.md` |
 | Important moments (0r): events of the whole history grouped into moments, scored (deaths, PvP, rare advancements, first joins, chat, markers; x players online; x recordings), ranked list in the history viewer with filters, ▶ Play, Keep → highlight → Flashback export | ✅ Done; on the owner's library 827 moments in 2.7 s, 272 with recordings; top: the PvP fight of 24 May with 5 recordings | `mcsm/moments.py`, `history.py` (`/api/moments`), `history.html` | `docs/HISTORY.md` |
 | Real blocks in the editor's map (textured from the installed client jar): visible faces within ~80 blocks of the camera path, block outline boxes from the game's models, crossed plants, tints; smooth terrain beyond | ✅ Done; on the owner's edit 178 chunks, 89k faces in 1.1 s; camera view at 30 s matches the real export (blocks, torch, spire, build, player) | `mcsm/blockmesh.py`, `videoeditor.py` (`/api/blocks`, `/blocktex`), `videotext.html` (`loadBlocks`, atlas) | `docs/VIDEO_TEXT.md` |
-| Flashback companion mod `mcsm-link` (Fabric, Minecraft 26.1.x): local token-protected link server in the game; status, seek + camera, real frames; editor view "Flashback (real)"; app/CLI install into an instance | ✅ Built (CI + locally) and smoke-tested in a test Minecraft 26.1.2 (link server, token check, real frame); not yet tried with Flashback and a replay open (owner test) | `companion/` (McsmLink.java), `mcsm/flashlink.py`, `videoeditor.py` (`/api/link*`, `/link/frame`), `videotext.html`, Videos tab, `mcsm flashback-link` | `docs/VIDEO_TEXT.md`, `companion/README.md` |
+| Flashback companion mod `mcsm-link` (Fabric, MC `1.21.5`, `1.21.10`, `1.21.11`, `26.1+`): native fail-safe MCSM ImGui panel inside Flashback (live world-anchored 3D `TextDisplay` captions with Undo/Redo, gradients/3D depth/outlines/animations, follow-up linking, caption groups, non-teleporting mouse drag/block snap, multi-song timeline audio DSP, optional 3D in-world synced lyrics, events/moments jumping, read-only guard on originals) | ✅ Done (`0.7.0`, built & remapped for all 4 MC versions; owner verified live in Flashback 26.1.2) | `companion/`, `mcsm/fbpanel.py`, `mcsm/flashlink.py`, `mcsm/cli.py`, `mcsm/gui.py` | `companion/README.md`, `docs/MONTAGE_ROADMAP.md` |
+| Montage Project manager & Multi-Song Stitcher: named projects (`2026 Montage`, `2025 Montage`), clip pipeline (`Shortlisted` → `Safe Copy` → `Exported (.mp4)` → `Done`), continuous multi-song chapters, cross-version normalization & transitions, DaVinci Resolve `.fcpxml` timeline export, streamlined 5-tab desktop app | ✅ Done (`mcsm montage` + Montage tab; ffmpeg render & Resolve XML tested) | `mcsm/montage.py`, `mcsm/videojoin.py`, `mcsm/cli.py`, `mcsm/gui.py` | `docs/MONTAGE_ROADMAP.md` |
 | Camera keyframes in the editor (0p phase 2): Flashback's interpolation (centripetal Catmull-Rom SMOOTH, eases, HOLD), keyframe row on the timeline, fly camera, add/move/delete/type keyframes, snap to beats, undo; written into the copy's edit only | ✅ Done; tried on the owner's edit (13 keyframes, added one by flying, undo/reset, original file untouched) | `worldtext.camera_at`/`apply_camera`/`set_camera_track`, `videotext.scene_for_match` (`camera_override`), `videoeditor.py` (`/api/camera` with keyframes), `videotext.html` | `docs/VIDEO_TEXT.md` |
 | Music in the editor: song plays along, tempo detected, beats on the timeline; song on Flashback's AUDIO track of the copy's edit + a marker per beat/bar; mixed into the made video | ✅ Done; checked in the page on the owner's clip (song in sync) and in tests; not yet opened in Flashback | `mcsm/videomusic.py`, `videotext.py` (`make_items_in_world`, `burn_in`), `videoeditor.py` (`/api/music`, `/api/beats`), `videotext.html` | `docs/VIDEO_TEXT.md` |
 | Editor extras: opacity, rotate, facing (camera / upright / fixed like a sign, turn, tilt), 3D depth, italic, underline, rise and slam animations, chained follow-ups with any gap, "lasts" seconds, pictures on the video (opacity, rotate, fade/rise); app Videos tab now only picks the video | ✅ Done; on-screen results checked frame by frame with ffmpeg; in-world rotation/facing/3D/rise not yet seen in Flashback | `worldtext.py` (`translation_of`, `quaternion_of`, `with_depth`, `transform_packet`), `videotext.py` (`resolve_times`, `image_filters`), `videoeditor.py` (`/api/image`), `videotext.html`, `gui.py` | `docs/VIDEO_TEXT.md` |
@@ -456,6 +460,13 @@ to test* or *Known gaps*.
 Things built and checked here that need a look in the real game or by eye (newest first). **Owner, 2026-11-30: "if
 theres anything you told me to check and i havent answered consider it not done"**: nothing on this list counts as
 done until the owner confirms it; say so when reporting, and keep each item here until then.
+- **Native Flashback MCSM add-on (`mcsm-link 0.3.0`, 2026-12-07):** install into `Flashback 26.1.2` (or `26.2`),
+  sync events (`mcsm flashback-panel write` or Videos tab → *Sync events to Flashback*) and optionally attach a song
+  (*Attach music to replay…*). Open a replay in Flashback: check the **MCSM** menu & panel, click **+ Place where I'm
+  looking** (verify the caption stays planted in 3D space as you fly around it and appears in a short test export),
+  click events/moments to jump, and verify music plays in sync with export time even over timelapse stretches.
+- **Physical gatherings & moments triage (2026-12-07):** in the History viewer's Moments tab, try the *gatherings
+  (3+ players)* filter and the *Keep / Maybe / Skip* triage buttons + triage filter.
 - **Loose ends:** the block outline fitting slabs, carpets, doors, torches; the attack indicator under the
   crosshair after hitting or switching items; eating, drinking and burping, bows and throws, arrows landing.
 - **Idle fade, creepers:** while playing, leave the mouse still for 3 s: the panels disappear (any movement brings

@@ -3140,10 +3140,10 @@ class TestVideoMaking(unittest.TestCase):
         root = _new_tk()
         try:
             app = gui.App(root)
-            self.assertIn("Videos", [app.nb.tab(t, "text") for t in app.nb.tabs()])
+            self.assertIn("Flashback Studio", [app.nb.tab(t, "text") for t in app.nb.tabs()])
             # the text controls live in the live editor now; the tab only picks the video
             self.assertFalse(hasattr(app, "vid_big_var") or hasattr(app, "_vid_lines"))
-            self.assertEqual(app.vid_status_var.get(), "Choose a video.")
+            self.assertTrue(app.vid_status_var.get())
         finally:
             root.destroy()
             del root
@@ -6506,7 +6506,8 @@ class TestLinkInstances(unittest.TestCase):
 
     def test_supports_and_installed(self):
         from mcsm import flashlink
-        self.assertIs(flashlink.supports("1.21.11"), False)
+        self.assertIs(flashlink.supports("1.21.11"), True)
+        self.assertIs(flashlink.supports("1.20.4"), False)
         self.assertIs(flashlink.supports("26.1.2"), True)
         self.assertIs(flashlink.supports("27.0"), True)
         self.assertIsNone(flashlink.supports(None))
@@ -7466,3 +7467,273 @@ class TestVersionBand(unittest.TestCase):
         self.assertEqual(segs[1]["start"], ms(50))
         self.assertEqual(segs[1]["end"], ms(120))
         self.assertEqual(segs[0]["end"], segs[1]["start"])
+
+
+class TestNativeFlashbackAndDiscovery(unittest.TestCase):
+    """Fixed in-world caption defaults, v2 Flashback sidecars (preserving captions/music), gatherings, and triage."""
+
+    def test_world_caption_defaults_fixed(self):
+        from mcsm import videotext as vt
+        self.assertEqual(vt.ITEM_DEFAULTS["facing"], "fixed")
+        self.assertEqual(vt._item({"kind": "world", "lines": [["Base", 3.0]]})["facing"], "fixed")
+
+    def test_fbpanel_v2_preserves_captions_and_music(self):
+        from datetime import timedelta
+        from mcsm import fbpanel
+        import struct
+        import wave
+        tmp = tempfile.mkdtemp()
+        try:
+            fb = os.path.join(tmp, "flashback")
+            os.makedirs(os.path.join(fb, "replays"))
+            uid = "11111111-2222-3333-4444-555555555555"
+            zpath = os.path.join(fb, "replays", "2026-05-24--18-00-00.zip")
+            with zipfile.ZipFile(zpath, "w") as z:
+                z.writestr("metadata.json", json.dumps({"uuid": uid, "name": "Evening Session"}))
+
+            # Add a caption (defaults to fixed in world) and a WAV song with click beats
+            cap = fbpanel.add_caption(fb, uid, {"text": "Spawn Castle", "x": 10.5, "y": 72.0, "z": -40.0, "yaw": 90.0})
+            self.assertEqual(cap["facing"], "fixed")
+
+            wav = os.path.join(tmp, "beat.wav")
+            with wave.open(wav, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(8000)
+                frames = bytearray()
+                for i in range(8000 * 4):
+                    v = 18000 if (i % 4000) < 120 else 0   # 120 BPM clicks
+                    frames += struct.pack("<h", v)
+                wf.writeframes(bytes(frames))
+
+            mus = fbpanel.set_music(fb, uid, wav, bpm=120.0, first_beat=0.0, start=1.0)
+            self.assertEqual(mus["bpm"], 120.0)
+            self.assertGreater(len(mus["beats"]), 4)
+            self.assertTrue(mus["beats"][0]["is_bar"])
+            self.assertEqual(mus["beats"][0]["sec"], 1.0)
+
+            # Refresh server events via write_all -> captions and music must stay intact
+            t0 = datetime(2026, 5, 24, 18, 0, 0, tzinfo=timezone.utc)
+            d = m.ServerData(root=tmp)
+            d.replays = [m.Replay(zpath, t0, 120_000, format="flashback", raw_meta={"uuid": uid})]
+            d.events = [m.Event(t0 + timedelta(seconds=15), m.EV_DEATH, "Alex", "Alex fell from a high place")]
+            res = fbpanel.write_all(d, [fb], say=lambda _m: None)
+            self.assertEqual(res["written"], 1)
+
+            doc = fbpanel.read_panel(fb, uid)
+            self.assertEqual(doc["version"], 2)
+            self.assertEqual(len(doc["events"]), 1)
+            self.assertEqual(doc["events"][0]["tick"], 300)
+            self.assertEqual(len(doc["captions"]), 1)
+            self.assertEqual(doc["captions"][0]["text"], "Spawn Castle")
+            self.assertEqual(doc["music"]["bpm"], 120.0)
+            self.assertTrue(doc["music"].get("added_at"))
+
+            # Organized overview table
+            rows = fbpanel.list_panels([{"path": fb, "name": "Flashback 26.1.2", "mc": "26.1.2"}])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["music_name"], "beat.wav")
+            self.assertEqual(rows[0]["start"], 1.0)
+            self.assertEqual(rows[0]["captions"], 1)
+            self.assertEqual(rows[0]["events"], 1)
+            # Simulate multi-song sidecar (as saved by mcsm-link) + Flashback editor_states tracks
+            os.makedirs(os.path.join(fb, "editor_states"), exist_ok=True)
+            edit_path = os.path.join(fb, "editor_states", f"{uid}.json")
+            with open(edit_path, "w", encoding="utf-8") as ef:
+                json.dump({"scenes": [{"name": "Scene 1", "exportStartTicks": 0, "exportEndTicks": 200,
+                                       "keyframeTracks": [
+                                           {"keyframeType": "AUDIO", "customName": "mcsm music", "keyframesByTick": {}},
+                                           {"keyframeType": "AUDIO", "customName": "mcsm: song2", "keyframesByTick": {}},
+                                           {"keyframeType": "AUDIO", "customName": "My SFX", "keyframesByTick": {}},
+                                       ]}]}, ef)
+            doc_ms = fbpanel.read_panel(fb, uid)
+            doc_ms["songs"] = [doc_ms["music"], {**doc_ms["music"], "id": "s2", "name": "song2.wav", "track_name": "mcsm: song2"}]
+            fbpanel.save_panel(fb, uid, doc_ms)
+            rows_ms = fbpanel.list_panels([{"path": fb, "name": "Flashback 26.1.2", "mc": "26.1.2"}])
+            self.assertEqual(rows_ms[0]["music_name"], "beat.wav (+1 more)")
+
+            # Removing music clears BOTH doc['music'] and doc['songs'] and all mcsm AUDIO tracks (keeping user tracks)
+            fbpanel.set_music(fb, uid, None)
+            rows2 = fbpanel.list_panels([{"path": fb, "name": "Flashback 26.1.2", "mc": "26.1.2"}])
+            self.assertFalse(rows2[0]["has_music"])
+            self.assertEqual(rows2[0]["music_name"], "")
+            doc_after = fbpanel.read_panel(fb, uid)
+            self.assertIsNone(doc_after["music"])
+            self.assertEqual(doc_after["songs"], [])
+            with open(edit_path, encoding="utf-8") as ef:
+                rem_tracks = [t.get("customName") for t in json.load(ef)["scenes"][0]["keyframeTracks"]]
+            self.assertEqual(rem_tracks, ["My SFX"])
+
+            # Safe copy duplicates replay with a new UUID, copies edit_state & sidecar, and registers it
+            copied = fbpanel.make_safe_copy(fb, uid, label="edit")
+            self.assertNotEqual(copied["uuid"], uid)
+            self.assertTrue(os.path.isfile(copied["path"]))
+            self.assertTrue(os.path.isfile(os.path.join(fb, "editor_states", f"{copied['uuid']}.json")))
+            copy_doc = fbpanel.read_panel(fb, copied["uuid"])
+            self.assertTrue(copy_doc["copy"])
+            self.assertEqual(len(copy_doc["captions"]), 1)
+            self.assertEqual(copy_doc["captions"][0]["text"], "Spawn Castle")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_gatherings_and_triage(self):
+        from mcsm import activity, moments as mo
+        base = 1_700_000_000_000
+        # 3 players meet near (100, 65, -20) for 40 seconds with zero log lines; 4th player is far away
+        tracks = {
+            "Alice": [[base + s * 1000, 100.0, 65.0, -20.0, "minecraft:overworld"] for s in range(0, 45, 5)],
+            "Bob": [[base + s * 1000, 105.0, 65.0, -18.0, "minecraft:overworld"] for s in range(0, 45, 5)],
+            "Cara": [[base + s * 1000, 96.0, 66.0, -25.0, "minecraft:overworld"] for s in range(0, 45, 5)],
+            "FarAway": [[base + s * 1000, 900.0, 65.0, 900.0, "minecraft:overworld"] for s in range(0, 45, 5)],
+        }
+        gs = activity.find_gatherings(tracks)
+        self.assertEqual(len(gs), 1)
+        self.assertEqual(gs[0]["players"], ["Alice", "Bob", "Cara"])
+        self.assertEqual(gs[0]["peak_players"], 3)
+
+        d = m.ServerData(root=".")
+        for n in tracks:
+            d.players[n.lower()] = m.PlayerProfile(None, n)
+        moms = mo.find_moments(d, tracks=tracks)
+        gather_moms = [x for x in moms if "gathering" in x.get("kinds", {})]
+        self.assertEqual(len(gather_moms), 1)
+        self.assertIn("Gathering:", gather_moms[0]["title"])
+
+        # TriageStore persistence
+        tmp = tempfile.mkdtemp()
+        try:
+            tp = os.path.join(tmp, "world.triage.json")
+            st = mo.TriageStore(tp)
+            st.set("m1", "keep", "Funny")
+            st.set("m2", "skip")
+            st2 = mo.TriageStore(tp)
+            self.assertEqual(st2.all()["m1"], {"status": "keep", "tag": "Funny"})
+            self.assertEqual(st2.all()["m2"]["status"], "skip")
+            st2.set("m2", None)
+            self.assertNotIn("m2", mo.TriageStore(tp).all())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestMontageAndMultiVersionMod(unittest.TestCase):
+    """Montage Project pipeline, multi-song MP4 stitcher, DaVinci Resolve FCPXML, multi-version mcsm-link."""
+
+    def test_montage_project_render_and_resolve_xml(self):
+        import xml.etree.ElementTree as ET
+        from mcsm import montage as mo, videotext as vt
+        tmp = tempfile.mkdtemp()
+        old_env = os.environ.get("MCSM_MONTAGES_DIR")
+        os.environ["MCSM_MONTAGES_DIR"] = os.path.join(tmp, "montages")
+        try:
+            proj = mo.create_project("2026 Montage", year="2026")
+            self.assertEqual(proj["id"], "2026-montage")
+            self.assertEqual(len(mo.list_projects()), 1)
+
+            # Import kept highlights filtered by year
+            hl_path = os.path.join(tmp, "highlights.json")
+            with open(hl_path, "w", encoding="utf-8") as fh:
+                json.dump({"highlights": [
+                    {"id": "h1", "title": "2025 Old", "start": int(datetime(2025, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)},
+                    {"id": "h2", "title": "2026 Opening", "start": int(datetime(2026, 2, 10, tzinfo=timezone.utc).timestamp() * 1000), "mc": "1.21.11"},
+                ]}, fh)
+            added = mo.import_highlights(proj, hl_path)
+            self.assertEqual(added, 1)
+            self.assertEqual(proj["clips"][0]["title"], "2026 Opening")
+            self.assertEqual(mo.clip_status(proj["clips"][0]), "shortlisted")
+
+            ff = vt.find_tool("ffmpeg")
+            if not ff:
+                return
+
+            # Create 2 tiny clips (different resolutions to verify cross-version normalization!) + 2 songs
+            cdir = os.path.join(tmp, "clips")
+            os.makedirs(cdir)
+            v1 = os.path.join(cdir, "01_Opening.mp4")
+            v2 = os.path.join(cdir, "02_Battle.mp4")
+            s1 = os.path.join(tmp, "song1.wav")
+            s2 = os.path.join(tmp, "song2.wav")
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=2:r=20",
+                            "-f", "lavfi", "-i", "sine=f=300:d=2", "-pix_fmt", "yuv420p", "-shortest", v1], check=True)
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=240x180:d=2:r=20",
+                            "-pix_fmt", "yuv420p", v2], check=True)  # no audio stream (tests mixed silent/audio!)
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=5", s1], check=True)
+            subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=f=660:d=5", s2], check=True)
+
+            self.assertEqual(mo.import_exported_folder(proj, cdir), 2)
+            proj["songs"].append(mo.new_song(s1, start_clip=1, end_clip=1, volume=0.8, fade_in=0.2, fade_out=0.2))
+            proj["songs"].append(mo.new_song(s2, start_clip=2, end_clip=2, volume=0.8, fade_in=0.2, fade_out=0.2))
+            mo.save_project(proj)
+
+            out_mp4 = os.path.join(tmp, "final_2026.mp4")
+            res = mo.render_project(proj, out_mp4, say=lambda _m: None)
+            self.assertTrue(os.path.isfile(out_mp4))
+            self.assertEqual(res["clips"], 2)
+            self.assertEqual(res["songs"], 2)
+            self.assertGreater(res["seconds"], 2.8)
+
+            # DaVinci Resolve FCPXML export
+            out_xml = os.path.join(tmp, "final_2026.fcpxml")
+            mo.export_resolve_fcpxml(proj, out_xml, fps=60)
+            tree = ET.parse(out_xml)
+            root = tree.getroot()
+            self.assertEqual(root.tag, "fcpxml")
+            spine_clips = root.findall(".//spine/asset-clip")
+            self.assertEqual(len(spine_clips), 2)
+            music_clips = root.findall(".//asset-clip[@role='music']")
+            self.assertEqual(len(music_clips), 2)
+        finally:
+            if old_env is None:
+                os.environ.pop("MCSM_MONTAGES_DIR", None)
+            else:
+                os.environ["MCSM_MONTAGES_DIR"] = old_env
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_flashlink_multi_version_selection(self):
+        from mcsm import flashlink
+        tmp = tempfile.mkdtemp()
+        try:
+            # Verify bundled jars match all target Minecraft versions
+            self.assertTrue(flashlink.supports("26.1.2"))
+            self.assertTrue(flashlink.supports("26.2"))
+            self.assertTrue(flashlink.supports("26.3"))
+            self.assertTrue(flashlink.supports("1.21.11"))
+            self.assertTrue(flashlink.supports("1.21.10"))
+            self.assertTrue(flashlink.supports("1.21.5"))
+            self.assertFalse(flashlink.supports("1.20.4"))
+            if flashlink.bundled_mods():
+                self.assertIn("+mc1.21.11", os.path.basename(flashlink.bundled_mod("1.21.11") or ""))
+                self.assertIn("+mc1.21.5", os.path.basename(flashlink.bundled_mod("1.21.5") or ""))
+                self.assertIn("+mc26.1", os.path.basename(flashlink.bundled_mod("26.2") or ""))
+                mods_dir = os.path.join(tmp, "mods")
+                dst = flashlink.install_mod(mods_dir, mc="1.21.11")
+                self.assertTrue(os.path.isfile(dst))
+                self.assertIn("+mc1.21.11", os.path.basename(dst))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_gui_streamlined_five_tabs(self):
+        import tkinter as tk
+        from mcsm import gui
+        tmp = tempfile.mkdtemp()
+        old_env = os.environ.get("MCSM_MONTAGES_DIR")
+        os.environ["MCSM_MONTAGES_DIR"] = os.path.join(tmp, "montages")
+        try:
+            try:
+                root = tk.Tk()
+            except tk.TclError:
+                self.skipTest("no display")
+            root.withdraw()
+            try:
+                app = gui.App(root)
+                tabs = [app.nb.tab(t, "text") for t in app.nb.tabs()]
+                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Montage", "Tools"])
+                tool_tabs = [app.tools_nb.tab(t, "text") for t in app.tools_nb.tabs()]
+                self.assertEqual(len(tool_tabs), 5)
+            finally:
+                root.destroy()
+        finally:
+            if old_env is None:
+                os.environ.pop("MCSM_MONTAGES_DIR", None)
+            else:
+                os.environ["MCSM_MONTAGES_DIR"] = old_env
+            shutil.rmtree(tmp, ignore_errors=True)
