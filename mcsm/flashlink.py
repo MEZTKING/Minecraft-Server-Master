@@ -93,11 +93,38 @@ class Link:
     def pause(self) -> dict:
         return self.json("POST", "/pause", {})
 
+    def open_replay(self, replay_path: str) -> dict:
+        """Ask the running game to open *replay_path* directly in Flashback."""
+        return self.json("POST", "/open-replay", {"path": os.path.abspath(replay_path)}, timeout=8.0)
+
     def frame(self, width: int = 960) -> bytes:
         code, data = self.request("GET", f"/frame?width={int(width)}")
         if code != 200:
             raise RuntimeError(data.decode("utf-8", "replace")[:300])
         return data
+
+
+def find_link_for_instance(flashback_or_mc_dir: str, timeout: float = 0.5) -> Link | None:
+    """Return a live :class:`Link` only if *that specific* Minecraft instance is currently running."""
+    base = os.path.abspath(flashback_or_mc_dir)
+    if os.path.basename(base).lower() == "flashback":
+        mc_dir = os.path.dirname(base)
+    else:
+        mc_dir = base
+    link_file = os.path.join(mc_dir, "config", LINK_FILE)
+    try:
+        with open(link_file, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    inst = next((i for i in instances() if os.path.abspath(i["minecraft"]) == os.path.abspath(mc_dir)),
+                {"name": os.path.basename(os.path.dirname(mc_dir)), "minecraft": mc_dir, "link_file": link_file})
+    link = Link(cfg.get("port", 0), cfg.get("token", ""), inst)
+    try:
+        link.status(timeout=timeout)
+        return link
+    except OSError:
+        return None
 
 
 def find_link(timeout: float = 0.6) -> tuple[Link | None, str]:

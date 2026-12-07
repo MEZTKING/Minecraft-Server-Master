@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **1-click Auto-Open in Flashback (`0.7.3`)**: clicking **`▶ Open in Flashback`** (or Double-Click / Enter /
+    right-click) in **Flashback Studio** — or **`▶ Watch in Flashback`** in **Find Moments** — automatically launches
+    the matching Prism Launcher Minecraft version and opens that exact replay straight inside Flashback (or switches
+    straight into it via `POST /open-replay` if that Minecraft instance is already running, never disconnecting from
+    multiplayer servers).
   - **In-game `Keys & Guide` tab (`0.7.2`)**: compact cheat-sheet tab inside Flashback's `MCSM` panel covering all
     Flashback playback/timeline/camera shortcuts, 4-step camera path setup, and MCSM 3D Text mouse-move controls.
   - **Safe-copy protection & Flashback Studio QoL**: originals are locked read-only by default inside Flashback;

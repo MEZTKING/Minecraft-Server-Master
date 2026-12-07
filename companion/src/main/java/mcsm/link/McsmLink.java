@@ -66,7 +66,7 @@ import java.util.regex.Pattern;
  * the request fails with a message instead of the game crashing.
  */
 public class McsmLink implements ClientModInitializer {
-    static final String VERSION = "0.7.2";
+    static final String VERSION = "0.7.3";
     static String token;
     static int port = -1;
     static final SecureRandom RANDOM = new SecureRandom();
@@ -78,7 +78,8 @@ public class McsmLink implements ClientModInitializer {
     static volatile long latestSeq;
     static final AtomicInteger streamers = new AtomicInteger();
     static final AtomicBoolean capturing = new AtomicBoolean();
-    static volatile long captureStarted, lastCapture, lastNudge;
+    static volatile long captureStarted, lastCapture, lastNudge, lastAutoOpenCheck;
+    static final AtomicBoolean autoOpening = new AtomicBoolean();
     static volatile int streamWidth = 960, streamFps = 30;
     static final Map<String, Long> tickets = new ConcurrentHashMap<>();
     // following the editor's camera path while Flashback plays
@@ -119,6 +120,10 @@ public class McsmLink implements ClientModInitializer {
                 });
             }
             long now = System.currentTimeMillis();
+            if (now - lastAutoOpenCheck >= 600) {
+                lastAutoOpenCheck = now;
+                checkAutoOpen(mc);
+            }
             if (streamers.get() > 0) {
                 if (now - lastNudge > 1000) {             // keep the game from slowing down while you're in the editor
                     lastNudge = now;
@@ -347,6 +352,9 @@ public class McsmLink implements ClientModInitializer {
                     boolean play = path.equals("/play");
                     String json = new String(body, StandardCharsets.UTF_8);
                     send(out, 200, "application/json", onClient(() -> play(play, json)).getBytes(StandardCharsets.UTF_8));
+                } else if (method.equals("POST") && path.equals("/open-replay")) {
+                    String json = new String(body, StandardCharsets.UTF_8);
+                    send(out, 200, "application/json", onClient(() -> openReplayHttp(json)).getBytes(StandardCharsets.UTF_8));
                 } else {
                     send(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
                 }
@@ -570,6 +578,89 @@ public class McsmLink implements ClientModInitializer {
             }
         });
         return done.get(10, TimeUnit.SECONDS);
+    }
+
+    // --- auto-open replay from MCSM desktop app --------------------------------------------------------
+
+    private static Path autoOpenTriggerFile() {
+        return FabricLoader.getInstance().getGameDir().resolve("flashback").resolve("mcsm").resolve("auto_open.json");
+    }
+
+    private static void checkAutoOpen(Minecraft mc) {
+        if (mc == null || autoOpening.get()) return;
+        Path trigger = autoOpenTriggerFile();
+        if (!Files.isRegularFile(trigger)) return;
+        final String replayPathStr;
+        final double ts;
+        try {
+            String raw = Files.readString(trigger, StandardCharsets.UTF_8);
+            var obj = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+            replayPathStr = obj.has("path") && !obj.get("path").isJsonNull() ? obj.get("path").getAsString() : "";
+            ts = obj.has("ts") && !obj.get("ts").isJsonNull() ? obj.get("ts").getAsDouble() : 0.0;
+        } catch (Throwable t) {
+            try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
+            return;
+        }
+        double ageSec = (System.currentTimeMillis() / 1000.0) - ts;
+        if (replayPathStr.isEmpty() || (ts > 0.0 && ageSec > 300.0)) {
+            try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
+            return;
+        }
+        if (!autoOpening.compareAndSet(false, true)) return;
+        mc.execute(() -> {
+            try {
+                // Wait until Mojang splash overlay finishes and title screen (or world) is ready
+                if (mc.getOverlay() != null) return;
+                if (mc.screen == null && mc.level == null) return;
+                // Consume trigger immediately so we never loop
+                try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
+                // Never kick the user out of a live multiplayer server
+                if (mc.getCurrentServer() != null) {
+                    System.out.println("[mcsm-link] Skipped auto-open because player is connected to a multiplayer server.");
+                    return;
+                }
+                Path rp = Path.of(replayPathStr);
+                if (!Files.exists(rp)) {
+                    System.err.println("[mcsm-link] Auto-open replay not found: " + rp);
+                    return;
+                }
+                openReplayPathOnClient(rp);
+            } catch (Throwable t) {
+                System.err.println("[mcsm-link] Auto-open failed: " + t);
+            } finally {
+                autoOpening.set(false);
+            }
+        });
+    }
+
+    private static String openReplayHttp(String json) {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.getCurrentServer() != null) {
+                return "{\"ok\": false, \"error\": \"Cannot switch to replay while connected to a multiplayer server\"}";
+            }
+            var obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            String p = obj.has("path") && !obj.get("path").isJsonNull() ? obj.get("path").getAsString() : "";
+            if (p.isEmpty()) {
+                return "{\"ok\": false, \"error\": \"Missing replay path\"}";
+            }
+            Path rp = Path.of(p);
+            if (!Files.exists(rp)) {
+                return "{\"ok\": false, \"error\": " + quote("Replay file not found: " + p) + "}";
+            }
+            openReplayPathOnClient(rp);
+            return "{\"ok\": true, \"path\": " + quote(rp.toAbsolutePath().toString()) + "}";
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return "{\"ok\": false, \"error\": " + quote(c.getClass().getSimpleName() + ": " + c.getMessage()) + "}";
+        }
+    }
+
+    private static void openReplayPathOnClient(Path replayPath) throws Exception {
+        Class<?> fbClass = Class.forName("com.moulberry.flashback.Flashback");
+        Method openMethod = fbClass.getMethod("openReplayWorld", Path.class);
+        System.out.println("[mcsm-link] Opening replay in Flashback: " + replayPath);
+        openMethod.invoke(null, replayPath);
     }
 
     // --- small helpers ---------------------------------------------------------------------------------

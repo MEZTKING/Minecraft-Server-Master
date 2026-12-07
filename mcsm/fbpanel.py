@@ -511,6 +511,82 @@ def delete_safe_copy(flashback_dir: str, replay_uid: str) -> dict:
     return {"uuid": replay_uid, "name": target_name, "removed": removed_files}
 
 
+def write_auto_open(flashback_dir: str, replay_path: str) -> str:
+    """Write a one-shot trigger file so ``mcsm-link`` auto-opens *replay_path* when Flashback boots."""
+    import time
+    d = fbm.mcsm_dir(flashback_dir)
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "auto_open.json")
+    payload = {"path": os.path.abspath(replay_path), "ts": time.time()}
+    with open(p + ".part", "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    os.replace(p + ".part", p)
+    return p
+
+
+def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_name: str = "") -> dict:
+    """Open *replay_file_or_path* straight inside the matching Minecraft Flashback instance.
+
+    - If that exact Minecraft instance is already running with ``mcsm-link`` 0.7.3+, switches straight
+      into the replay via ``POST /open-replay`` without launching a duplicate Minecraft window.
+    - Otherwise writes ``auto_open.json`` and launches that exact Prism Launcher instance so
+      ``mcsm-link`` opens the replay automatically as soon as Minecraft reaches the title screen.
+    """
+    from . import flashlink
+    replay_path = (replay_file_or_path if os.path.isabs(replay_file_or_path)
+                   else os.path.join(flashback_dir, "replays", replay_file_or_path))
+    if not os.path.exists(replay_path):
+        raise FileNotFoundError(f"Replay not found: {replay_path}")
+
+    fb_abs = os.path.abspath(flashback_dir)
+    pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == fb_abs), None)
+    inst_name = instance_name or (pick.get("name") if pick else "") or os.path.basename(os.path.dirname(fb_abs))
+    shown = os.path.basename(replay_path)
+
+    # 1. If that exact instance is already running, ask mcsm-link to open the replay directly!
+    link = flashlink.find_link_for_instance(flashback_dir)
+    if link is not None:
+        try:
+            res = link.open_replay(replay_path)
+            if res.get("ok"):
+                return {
+                    "mode": "live",
+                    "instance": inst_name,
+                    "replay_path": replay_path,
+                    "message": f"Opening '{shown}' directly inside running {inst_name}!",
+                }
+            err = res.get("error") or ""
+            if "multiplayer" in err.lower():
+                raise RuntimeError(err)
+        except OSError:
+            pass
+        # Older mcsm-link running (< 0.7.3): write trigger file and let user know
+        write_auto_open(flashback_dir, replay_path)
+        return {
+            "mode": "running_old_mod",
+            "instance": inst_name,
+            "replay_path": replay_path,
+            "message": f"{inst_name} is already running (restart it after updating mcsm-link to auto-open '{shown}', or pick it in Flashback).",
+        }
+
+    # 2. Not running yet: write 1-shot auto_open.json and launch the exact Prism Launcher instance
+    write_auto_open(flashback_dir, replay_path)
+    if pick and pick.get("launcher") and pick.get("launcher") != "PrismLauncher":
+        return {
+            "mode": "manual",
+            "instance": inst_name,
+            "replay_path": replay_path,
+            "message": f"Queued '{shown}' to auto-open — start {inst_name} ({pick.get('launcher')}) and it will load straight into Flashback.",
+        }
+    fbm.launch_instance(inst_name)
+    return {
+        "mode": "launched",
+        "instance": inst_name,
+        "replay_path": replay_path,
+        "message": f"Launching {inst_name} — '{shown}' will open automatically in Flashback!",
+    }
+
+
 def panel_data(data: m.ServerData, r: m.Replay, moments: list[dict] | None = None) -> dict:
     """Events and moments during recording *r*, in its ticks."""
     if r.start is None:

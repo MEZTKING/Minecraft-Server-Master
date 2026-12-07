@@ -562,10 +562,11 @@ def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str =
         pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == os.path.abspath(fb)), None)
         if pick:
             inst_name = pick.get("name") or ""
-            if launch and pick.get("launcher") == "PrismLauncher":
+            if launch:
                 try:
-                    started = fbm.launch_instance(pick["name"])
-                except (OSError, ValueError) as exc:
+                    res = fbpanel.open_in_flashback(fb, dst, instance_name=inst_name)
+                    started = res.get("message") or f"Starting {inst_name}"
+                except (OSError, ValueError, RuntimeError) as exc:
                     started = f"couldn't start it ({exc})"
 
     return {

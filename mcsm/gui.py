@@ -119,6 +119,9 @@ BUTTON_TIPS = {
     "Chat & events as subtitles": "Write subtitle files with the chat, joins, deaths and advancements at the right "
                                   "moments of the video.",
     "Subtitles": "Write subtitle files (.srt / .ass) with chat, joins, deaths and advancements synced to the finished video.",
+    "▶ Open in Flashback": "Launch the matching Minecraft version in Prism Launcher and open the selected replay straight inside Flashback (or switch straight into it if that Minecraft is already running).",
+    "Sync events": "Write server events & moments sidecars for every replay in your Flashback folders (preserves existing captions and music).",
+    "Install add-on…": "Install or update the mcsm-link companion add-on into your Flashback Minecraft instances.",
     "Make safe copy": "Duplicate the selected Flashback replay into a safe copy with a new UUID (originals stay untouched).",
     "Make Safe Copy": "Create a safe editable Flashback copy for the selected clip (originals stay untouched).",
     "Attach / change song…": "Attach or replace a song on the selected Flashback replay (offers to make a safe copy first).",
@@ -1361,12 +1364,13 @@ class App(ttk.Frame):
                   font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
         fb_btns = ttk.Frame(f)
         fb_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 4))
-        ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 6))
-        ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 6))
-        ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 6))
-        ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 6))
-        ttk.Button(fb_btns, text="Sync events to Flashback", command=self._vid_sync_panel).pack(side="left", padx=(0, 6))
-        ttk.Button(fb_btns, text="Install the Flashback add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="▶ Open in Flashback", command=self._vid_open_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Sync events", command=self._vid_sync_panel).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Install add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
 
         tbl_frame = ttk.Frame(f)
@@ -1391,14 +1395,15 @@ class App(ttk.Frame):
         self.fb_panel_tree.configure(yscrollcommand=sb.set)
         self.fb_panel_tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
-        self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_panel_music())
+        self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_open_flashback())
+        self.fb_panel_tree.bind("<Return>", lambda _e: self._vid_open_flashback())
         self.fb_panel_tree.bind("<Delete>", lambda _e: self._vid_delete_copy())
         self.fb_panel_tree.bind("<Button-3>", self._vid_panel_menu)
         self.fb_panel_rows: list[dict] = []
         f.rowconfigure(2, weight=1, minsize=145)
         self.after(300, self._vid_refresh_panels)
 
-        self.vid_status_var = tk.StringVar(value="Select a replay above to make a safe copy or attach music.")
+        self.vid_status_var = tk.StringVar(value="Select a replay and click '▶ Open in Flashback' (or Double-Click) to launch the right Minecraft version straight into it.")
         ttk.Label(f, textvariable=self.vid_status_var, foreground="gray", wraplength=740, justify="left").grid(
             row=3, column=0, columnspan=3, sticky="w", pady=(0, 6))
 
@@ -1810,6 +1815,8 @@ class App(ttk.Frame):
         replay_zip = os.path.join(pick["flashback"], "replays", pick["file"])
         exports_dir = os.path.join(pick["flashback"], "exports")
         menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label="▶ Open in Flashback", command=self._vid_open_flashback)
+        menu.add_separator()
         menu.add_command(
             label="Open replay in folder",
             command=lambda: show_in_folder(replay_zip if os.path.isfile(replay_zip) else os.path.join(pick["flashback"], "replays")),
@@ -1838,6 +1845,24 @@ class App(ttk.Frame):
             menu.tk_popup(ev.x_root, ev.y_root)
         finally:
             menu.grab_release()
+
+    def _vid_open_flashback(self) -> None:
+        """Launch the matching Minecraft version in Prism Launcher and auto-open the selected replay in Flashback."""
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a replay in the table first.")
+            return
+        from . import fbpanel
+
+        def job(_data):
+            res = fbpanel.open_in_flashback(pick["flashback"], pick["file"], instance_name=pick["instance"])
+            print(res["message"])
+            return res
+
+        def done(res):
+            self.vid_status_var.set(res["message"])
+
+        self._run(f"Opening '{pick['name']}' in {pick['instance']}…", job, done)
 
     def _vid_sync_panel(self) -> None:
         """Write server events & moments sidecars for every replay in all Flashback folders."""
