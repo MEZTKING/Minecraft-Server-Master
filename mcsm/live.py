@@ -614,6 +614,11 @@ def _make_handler(live: LiveMap):
                 self._send(404, b"not found", "text/plain")
             except (BrokenPipeError, ConnectionResetError):
                 pass
+            except Exception as exc:  # noqa: BLE001 -- answered (500), not a dropped connection
+                try:
+                    self._send(500, json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode(), "application/json")
+                except OSError:
+                    pass
 
         def do_POST(self):  # noqa: N802
             """Changes (history viewer highlights) as JSON. Only from our own page: the custom
@@ -625,6 +630,7 @@ def _make_handler(live: LiveMap):
             host = self.headers.get("Host", "")
             if (handler is None or self.headers.get("X-MCSM") != "1" or not self._local_ok()
                     or (origin and urlparse(origin).netloc != host)):
+                self.close_connection = True           # (its body unread: never taken for a next request)
                 return self._send(403, b"forbidden", "text/plain")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -634,6 +640,7 @@ def _make_handler(live: LiveMap):
                     return self._send(413, b"too large", "text/plain")
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
             except ValueError:
+                self.close_connection = True
                 return self._send(400, b"bad json", "text/plain")
             try:
                 obj = handler(path, body)

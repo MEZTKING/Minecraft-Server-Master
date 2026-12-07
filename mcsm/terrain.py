@@ -169,6 +169,8 @@ _NAME_SPEC = {b"Name": "val", b"id": "val", b"": "val"}    # see _block_name for
 
 def _skip(b: bytes, t: int, pos: int) -> int:
     if t in _FIXED:
+        if pos + _FIXED[t] > len(b):                   # (past the end: damaged, not a count to spin through)
+            raise ValueError("NBT past its end")
         return pos + _FIXED[t]
     if t in _ARRAY_ITEM:
         n = _I32.unpack_from(b, pos)[0]

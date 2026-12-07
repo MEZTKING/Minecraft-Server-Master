@@ -69,7 +69,7 @@ def _get(url: str, limit: int) -> bytes | None:
                 return None
             data = r.read(limit + 1)
             return data if len(data) <= limit else None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, __import__("http.client").client.HTTPException):
         return None
 
 
@@ -115,9 +115,8 @@ def skin(uuid: str | None, folder: str | None = None, fetch=_get, now: float | N
             # keep using an older copy when Mojang can't be reached
             return {"file": file, "slim": bool(entry.get("slim"))} if entry and os.path.isfile(file) else None
         os.makedirs(folder, exist_ok=True)
-        with open(file + ".part", "wb") as fh:
-            fh.write(data)
-        os.replace(file + ".part", file)
+        if not _write_new(file, data) and not os.path.isfile(file):
+            return None
         index = _load_index(folder)
         index[u] = {"slim": info["slim"], "checked": now}
         _save_index(folder, index)
@@ -222,11 +221,31 @@ def texture(hash_: str, folder: str | None = None, fetch=_get) -> str | None:
     file = os.path.join(folder, f"tex-{hash_}.png")
     if os.path.isfile(file):
         return file
+    if time.time() - _tex_failed.get(hash_, 0) < 300:   # (failed a moment ago: not waited on again for 5 minutes)
+        return None
     data = fetch(f"https://{TEXTURE_HOST}/texture/{hash_}", MAX_BYTES)
     if not data or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        _tex_failed[hash_] = time.time()
         return None
     os.makedirs(folder, exist_ok=True)
-    with open(file + ".part", "wb") as fh:
-        fh.write(data)
-    os.replace(file + ".part", file)
-    return file
+    return file if _write_new(file, data) or os.path.isfile(file) else None
+
+
+_tex_failed: dict[str, float] = {}
+
+
+def _write_new(file: str, data: bytes) -> bool:
+    """Write a file whole (a part file of this thread's own, then put in place); False if another request's copy
+    is being read and can't be replaced just now (Windows) - that copy is the same picture."""
+    part = f"{file}.{threading.get_ident()}.part"
+    try:
+        with open(part, "wb") as fh:
+            fh.write(data)
+        os.replace(part, file)
+        return True
+    except OSError:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return False

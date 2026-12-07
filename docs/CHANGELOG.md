@@ -136,6 +136,9 @@ at the top.
 
 ## Entries
 
+- **2026-12-07:** Audit round 5: refused requests close their connection, bad parts no longer break moment pieces,
+  skins downloaded safely, the scoreboard worked out once a frame, spectators' figures, HUD by game mode.
+
 - **2026-12-07:** Audit round 4: mobs after a hit typed right again (regression since 2026-12-06), local server only
   for this PC's pages, damaged recordings and packets skipped, no endless loop on bad NBT, gone mobs not brought back.
 

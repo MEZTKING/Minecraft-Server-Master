@@ -2014,7 +2014,7 @@ def exact_rows(zip_path: str, cache_dir: str | None, players: dict[bytes, str] |
     try:
         with gzip.open(out, "rt", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, ValueError, EOFError):
+    except (OSError, ValueError, EOFError, __import__("zlib").error):   # (damaged: worked out again)
         if not build:
             return None
     who: list = []

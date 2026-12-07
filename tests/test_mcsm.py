@@ -1329,6 +1329,27 @@ class TestPosesAndMobs(unittest.TestCase):
         for bit in ("died >= 1000 && c && c.pos", "m.wasGone = true", "plates || m.wasGone"):
             self.assertIn(bit, page)
 
+    def test_audit_round5_fixes(self):
+        """Round 5: refused posts close the connection, bad parts kept apart, skins written safely side by side."""
+        import tempfile
+        import threading
+        from mcsm import skins, moment
+        self.assertTrue(hasattr(moment, "_BAD_PARTS"))
+        d = tempfile.mkdtemp()
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
+        out = []
+        ts = [threading.Thread(target=lambda: out.append(skins.texture("a" * 64, d, fetch=lambda u, n: png))) for _ in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertTrue(all(out) and len(out) == 4)
+        live = open(os.path.join(os.path.dirname(skins.__file__), "live.py"), encoding="utf-8").read()
+        self.assertIn("self.close_connection = True           # (its body unread", live)
+        page = open(os.path.join(os.path.dirname(__file__), "..", "mcsm", "assets", "web", "history.html"), encoding="utf-8").read()
+        for bit in ("const SB_MEMO =", "m.spectating = undefined;", "survival = gmode !== 1 && gmode !== 3"):
+            self.assertIn(bit, page)
+
     def test_audit_round4_fixes(self):
         """Round 4: damage types in their own name (mobs typed right), bad NBT lengths raise, packets isolated, local
         requests only."""

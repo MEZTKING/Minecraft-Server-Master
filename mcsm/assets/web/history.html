@@ -3295,6 +3295,8 @@ function updateMobs() {
     if (label.startsWith("#shoulder#") || label.startsWith("#spawner#")) continue;   // (shoulderStep, spawnersStep)
     if (mobMeshes.size > 600) {                          // only the box is the mob's own: models share geometry
       mobGroup.remove(o.mesh); o.box.geometry.dispose(); o.box.material.dispose(); mobMeshes.delete(label);
+      if (o.tag && o.tag.remove) o.tag.remove();          // (its name label, and pieces of its own: shared ones stay)
+      o.mesh.traverse(x => { if (x.geometry && x.userData.own) x.geometry.dispose(); });
     } else o.mesh.visible = false;
   }
 }
@@ -4189,7 +4191,10 @@ function setFigure(name, real) {
   F.fig.rotation.y = old.fig.rotation.y;
   m.group.remove(old.fig); m.group.remove(old.ring); m.group.add(F.fig); m.group.add(F.ring);
   F.mat.opacity = old.mat.opacity; F.ring.material.opacity = old.ring.material.opacity;
-  m.F = F; m.mat = F.mat;
+  m.F = F; m.mat = F.mat; m.spectating = undefined;       // (the new figure: its spectator look set again)
+  for (const o of [old.fig, old.ring]) o.traverse(x => {   // (the old one let go; skin textures are shared, kept)
+    if (x.geometry) x.geometry.dispose();
+    if (x.material) for (const mt of [].concat(x.material)) if (mt !== F.mat) mt.dispose(); });
 }
 // The skin each player had in their recordings ({name: [[t, hash, slim], ...]}): at any time, the one from their last
 // recording before it (before their first: that first one's). Players with no recording: their current skin.
@@ -7007,7 +7012,13 @@ function effectNow(who, name) {
 }
 // The scoreboard and teams as the recorded player's game knew them at T (their "sbo", "sbs", "sbr", "sbd" and "team"
 // events replayed in order)
+const SB_MEMO = { T: null, ev: null, m: new Map() };
 function scoreboardAt(who) {
+  if (SB_MEMO.T !== T || SB_MEMO.ev !== EXACT.ev) { SB_MEMO.T = T; SB_MEMO.ev = EXACT.ev; SB_MEMO.m.clear(); }
+  if (!SB_MEMO.m.has(who)) SB_MEMO.m.set(who, scoreboardAtNow(who));
+  return SB_MEMO.m.get(who);
+}
+function scoreboardAtNow(who) {
   const ev = (EXACT.on && EXACT.ev[who]) || {}, all = [];
   for (const k of ["sbo", "sbs", "sbr", "sbd", "team"]) for (const [t, v] of ev[k] || []) if (t <= T) all.push([t, k, v]);
   if (!all.length) return null;
@@ -7134,7 +7145,8 @@ function hudStep(now) {
   const bs = b && b.available ? b.slots : {};
   const slots = ex.slots.map((e, i) => e !== undefined ? e : (bs[i] || null));
   const sel = ex.sel ?? (b && b.selected) ?? 0;
-  const hp = stateAt(who, "hp", T, null);
+  const gmode = stateAt(who, "gm", T, 0), survival = gmode !== 1 && gmode !== 3;   // (Gui: creative, spectator: none of it)
+  const hp = survival ? stateAt(who, "hp", T, null) : null;
   let armor = 0;                                        // armour points from what they wear (as the game counts them)
   ["head", "chest", "legs", "feet"].forEach((k, i) => { const v = stateAt(who, `eq:${k}`, T, null);
     const mm = v && ARMOUR.exec(v[0]); if (mm) armor += (ARMOR_PTS[mm[1]] || [0, 0, 0, 0])[i]; });
@@ -7142,9 +7154,10 @@ function hudStep(now) {
   // hearts' kind (poisoned, withered, frozen), the hearts blinking after a hit, the air left, the experience
   const effs = hudEffects(who);
   const has = n => effs.some(e => e.name === n);
-  const fz = stateAt(who, "fz", T, 0), air = stateAt(who, "air", T, 300);
+  const fz = stateAt(who, "fz", T, 0), air = survival ? stateAt(who, "air", T, 300) : 300;
   const heartKind = has("poison") ? "poisoned_" : has("wither") ? "withered_" : fz >= 140 ? "frozen_" : "";
-  const blink = hudBlink(who), xp = stateAt(who, "xp", T, null);
+  const blink = hudBlink(who), xp = survival ? stateAt(who, "xp", T, null) : null;
+  if (!survival) armor = 0;
   const tick = Math.floor(T / 50), low = hp && Math.ceil(hp[0]) <= 4, regen = has("regeneration");
   const hardcore = !!worldSet().hardcore, hcP = hardcore ? "hardcore_" : "", hcS = hardcore ? "_hardcore" : "";   // Gui: hardcore hearts
   const absorb = Math.ceil(stateAt(who, "abs", T, 0) || 0), rows = Math.ceil((20 + absorb) / 2 / 10), rowH = Math.max(10 - (rows - 2), 3);

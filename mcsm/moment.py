@@ -495,7 +495,8 @@ _PACKETS: dict = {}                                   # (zip, entry) -> chunk pa
 _INDEXES: dict = {}
 
 
-_LRU_LOCK = __import__("threading").Lock()          # (the server reads recordings on several threads at once)
+_LRU_LOCK = __import__("threading").Lock()
+_BAD_PARTS: dict = {}                                # parts that can't be read (kept apart from _PARTS)          # (the server reads recordings on several threads at once)
 
 
 def _remember(d: dict, key, value, keep: int):
@@ -662,12 +663,15 @@ def edits_between(zip_path: str, tick0: int, tick1: int) -> list[list]:
         if end > tick0 and start <= tick1:                                                       # before it)
             key = (zip_path, n)
             data = _PARTS.get(key)
-            if data is None:
+            if data is None and key not in _BAD_PARTS:
                 try:
                     data = _read_part(zip_path, meta, n, start)
                 except (struct.error, IndexError, ValueError, KeyError):
                     data = None
-                data = _remember(_PARTS, key, data or {"edits": [], "respawns": [], "bad": True}, 48)
+                if data is not None:
+                    _remember(_PARTS, key, data, 48)
+                elif os.path.isfile(zip_path):          # (damaged or not readable here: not read again; a passing
+                    _remember(_BAD_PARTS, key, True, 256)   # error, a file gone, is tried again)
             if data:
                 out += [e for e in data["edits"] if tick0 <= e[0] <= tick1 and e[1] is not None]
         start = end

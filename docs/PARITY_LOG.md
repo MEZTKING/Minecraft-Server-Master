@@ -15,6 +15,25 @@ stood again where they died until they moved. Now (LivingEntity.tickDeath) the b
 poofs, and their name too, until they're seen somewhere else (respawned: over 1.5 blocks from where they died).
 Not seen here (the recordings' detail for that day was being read again).
 
+**Owner, 2026-12-07 (3):** Fable's fifth audit (95f91c4's wrap and checks confirmed; players, mobs, HUD, skins,
+routes); fixed:
+1. A refused POST (403) or a bad one (400) left its body unread on the kept-alive connection, so a body crafted as
+   a request ran as one with headers of its choosing: those answers close the connection (checked with a raw socket:
+   one 403, nothing more).
+2. Round 4's empty stand-in for a bad part, kept in `_PARTS`, made `recording_state` fail ("proto") for that
+   recording's moment pieces: bad parts kept apart (`_BAD_PARTS`), a passing error tried again.
+3. Any error in a GET route dropped the connection: answered with a 500.
+4. Skins: two requests for one skin raced on the same part file (Windows: 16 of 20 failed): each its own part file;
+   a cut connection caught; a failed texture not waited on again for 5 minutes (checked: 0 of 80 failed).
+5. `scoreboardAt` replayed all scoreboard events for every name plate every frame: once per moment and player.
+6. `setFigure` kept the old spectator state (a spectator's whole body showing after their skin came) and never freed
+   the old figure: reset and freed.
+7. The HUD drew hearts, food, armour, air and experience in creative and spectator: not (Gui).
+8. Counted NBT loops over fixed-size types could spin on a damaged count: past the end is an error.
+9. A corrupt exact cache (zlib) is worked out again instead of skipped forever.
+10. Smaller: an evicted mob's name label removed; one damaged recording no longer empties the change list (the
+    others' and the Ledger's kept); the same warning once.
+
 **Owner, 2026-12-07 (2):** (keep auditing) Fable's fourth audit (062c6f0, the local server's security, decoder
 robustness); fixed:
 1. Regression from 2026-12-06 (ebcfba7): the damage_event branch assigned the damage-type registry to `types`, the

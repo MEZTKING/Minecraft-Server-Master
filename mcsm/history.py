@@ -1216,7 +1216,11 @@ class HistoryMap(TerrainServer):
             names = moment.state_names(rec["zip"])
             k0, k1 = rec["tick_of"](t0), rec["tick_of"](t1)
             had: dict = {}                             # each place's block before (from 20 minutes back)
-            for tick, d, x, y, z, sid in moment.edits_between(rec["zip"], max(0, k0 - 24_000), k1):
+            try:
+                edits = moment.edits_between(rec["zip"], max(0, k0 - 24_000), k1)
+            except Exception:                          # (that recording damaged: the others' and the Ledger's still)
+                edits = []
+            for tick, d, x, y, z, sid in edits:
                 nm = names[sid] if 0 <= sid < len(names) else ""
                 t = rec["when"](tick)
                 if d == dim and t0 <= t <= t1:
@@ -1589,8 +1593,9 @@ class HistoryMap(TerrainServer):
                         self.__dict__.setdefault("_exact_failed", {})[zp] = (os.path.getmtime(zp) if os.path.exists(zp) else 0,
                                                                              _time.time())
                         warns = self.__dict__.setdefault("warnings", [])
-                        if isinstance(warns, list) and len(warns) < 200:
-                            warns.append(f"{os.path.basename(zp)}: not readable for exact playback ({exc})")
+                        msg = f"{os.path.basename(zp)}: not readable for exact playback ({exc})"
+                        if isinstance(warns, list) and len(warns) < 200 and msg not in warns:
+                            warns.append(msg)
             finally:
                 with self._exact_lock:
                     self._exact_jobs.discard(zp)
