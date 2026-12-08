@@ -37,6 +37,27 @@ from . import models as m
 KINDS = (m.EV_JOIN, m.EV_LEAVE, m.EV_CHAT, m.EV_DEATH, m.EV_ADVANCEMENT)
 VERSION = 2
 
+STATUS_OPTIONS = ("", "Planned", "Editing", "Nearly Done", "Exported", "Done")
+
+_KF_LABELS = {
+    "CAMERA": ("Camera", "Cam"),
+    "CAMERA_ORBIT": ("Camera Orbit", "Orbit"),
+    "TRACK_ENTITY": ("Track Entity", "Track"),
+    "CAMERA_SHAKE": ("Camera Shake", "Shake"),
+    "FOV": ("FOV", "FOV"),
+    "SPEED": ("Speed", "Speed"),
+    "TICKRATE": ("Speed", "Speed"),
+    "TIMELAPSE": ("Timelapse", "Timelapse"),
+    "TIME_OF_DAY": ("Time of Day", "Time"),
+    "FREEZE": ("Freeze", "Freeze"),
+    "AUDIO": ("Audio", "Audio"),
+    "BLOCK_OVERRIDE": ("Block Override", "Block"),
+}
+_KF_ORDER = (
+    "CAMERA", "CAMERA_ORBIT", "TRACK_ENTITY", "CAMERA_SHAKE",
+    "FOV", "SPEED", "TICKRATE", "TIMELAPSE", "TIME_OF_DAY", "FREEZE", "AUDIO", "BLOCK_OVERRIDE",
+)
+
 CAPTION_DEFAULTS = {
     "group": "",
     "text": "New caption",
@@ -100,6 +121,8 @@ def save_panel(flashback_dir: str, uid: str, doc: dict) -> str:
     out.setdefault("captions", [])
     out.setdefault("groups", [])
     out.setdefault("songs", [])
+    out.setdefault("note", "")
+    out.setdefault("status", "")
     if "music" not in out:
         out["music"] = None
     with open(p + ".part", "w", encoding="utf-8") as fh:
@@ -241,6 +264,116 @@ def build_music_entry(song_path: str, flashback_dir: str, *, bpm: float | None =
     }
 
 
+def _fmt_ticks(ticks: int | None) -> str:
+    if ticks is None or ticks < 0:
+        return "—"
+    sec = max(0, int(round(ticks / 20.0)))
+    h, rem = divmod(sec, 3600)
+    mn, s = divmod(rem, 60)
+    return f"{h}:{mn:02d}:{s:02d}" if h else f"{mn:02d}:{s:02d}"
+
+
+def editor_state_summary(flashback_dir: str, uid: str) -> dict:
+    """Inspect ``<flashback>/editor_states/<uid>.json`` for keyframe counts, breakdown, scenes & export range."""
+    empty = {
+        "scenes": 0,
+        "scene_name": "",
+        "export_start": None,
+        "export_end": None,
+        "export_sec": None,
+        "export_label": "—",
+        "export_range_label": "Not set",
+        "keyframes_total": 0,
+        "keyframes_by_type": {},
+        "keyframes_short": "—",
+        "keyframes_detail": "No keyframes yet",
+    }
+    ep = os.path.join(flashback_dir, "editor_states", f"{uid}.json")
+    if not os.path.isfile(ep):
+        return empty
+    try:
+        with open(ep, encoding="utf-8") as fh:
+            ed = json.load(fh)
+    except (OSError, ValueError):
+        return empty
+    scenes = ed.get("scenes") or []
+    if not scenes:
+        return empty
+    idx = ed.get("sceneIndex", 0)
+    sc = scenes[idx] if isinstance(idx, int) and 0 <= idx < len(scenes) else scenes[0]
+    counts_raw: dict[str, int] = {}
+    for tr in sc.get("keyframeTracks") or []:
+        if not isinstance(tr, dict):
+            continue
+        ktype = str(tr.get("keyframeType") or "OTHER").upper()
+        n = len(tr.get("keyframesByTick") or {})
+        if n > 0:
+            counts_raw[ktype] = counts_raw.get(ktype, 0) + n
+    ordered_keys = [k for k in _KF_ORDER if k in counts_raw] + [k for k in sorted(counts_raw) if k not in _KF_ORDER]
+    by_type: dict[str, int] = {}
+    short_parts: list[str] = []
+    detail_parts: list[str] = []
+    total = 0
+    for k in ordered_keys:
+        n = counts_raw[k]
+        total += n
+        full_lbl, short_lbl = _KF_LABELS.get(k, (k.replace("_", " ").title(), k.replace("_", " ").title()))
+        by_type[full_lbl] = by_type.get(full_lbl, 0) + n
+        short_parts.append(f"{short_lbl} {n}")
+        detail_parts.append(f"{full_lbl} ×{n}")
+
+    es = sc.get("exportStartTicks")
+    ee = sc.get("exportEndTicks")
+    if isinstance(es, (int, float)) and isinstance(ee, (int, float)) and es >= 0 and ee > es:
+        exp_start, exp_end = int(es), int(ee)
+        exp_sec = round((exp_end - exp_start) / 20.0, 1)
+        exp_label = _fmt_ticks(exp_end - exp_start)
+        exp_range_label = f"{_fmt_ticks(exp_start)} → {_fmt_ticks(exp_end)} ({exp_sec:.1f}s)"
+    else:
+        exp_start = exp_end = exp_sec = None
+        exp_label = "—"
+        exp_range_label = "Not set (press I & O in Flashback)"
+
+    if total > 0:
+        short_str = f"{total} (" + ", ".join(short_parts[:3]) + (", …" if len(short_parts) > 3 else "") + ")"
+        detail_str = ", ".join(detail_parts)
+    else:
+        short_str = "—"
+        detail_str = "No keyframes yet"
+
+    return {
+        "scenes": len(scenes),
+        "scene_name": str(sc.get("name") or "Main"),
+        "export_start": exp_start,
+        "export_end": exp_end,
+        "export_sec": exp_sec,
+        "export_label": exp_label,
+        "export_range_label": exp_range_label,
+        "keyframes_total": total,
+        "keyframes_by_type": by_type,
+        "keyframes_short": short_str,
+        "keyframes_detail": detail_str,
+    }
+
+
+def set_note(flashback_dir: str, uid: str, *, note: str | None = None, status: str | None = None,
+             name: str = "", file: str = "", copy: bool | None = None) -> dict:
+    """Save a custom note and/or status tag for *uid* inside its MCSM sidecar JSON (originals stay untouched)."""
+    doc = read_panel(flashback_dir, uid)
+    if name and not doc.get("name"):
+        doc["name"] = name
+    if file and not doc.get("file"):
+        doc["file"] = file
+    if copy is not None and "copy" not in doc:
+        doc["copy"] = bool(copy)
+    if note is not None:
+        doc["note"] = str(note).strip()
+    if status is not None:
+        doc["status"] = str(status).strip()
+    save_panel(flashback_dir, uid, doc)
+    return {"uuid": uid, "note": doc.get("note", ""), "status": doc.get("status", "")}
+
+
 def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[dict]:
     """Overview of every Flashback replay on this PC with its attached song, timing, captions and events.
 
@@ -286,6 +419,14 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
                          if has_sidecar else "")
             added_at = (mus.get("added_at") or mtime_iso) if mus else ""
             mname = ((mus.get("name") or "") + (f" (+{extra_songs} more)" if extra_songs else "")) if mus else ""
+            ed_sum = editor_state_summary(fb_path, uid)
+            total_ticks = int(meta.get("total_ticks") or 0)
+            song_list = [
+                f"{s.get('name') or 'Song'}" + (f" ({s['bpm']:.0f} BPM)" if s.get("bpm") else "")
+                for s in (songs if songs else ([legacy_mus] if legacy_mus else []))
+            ]
+            note_txt = str(doc.get("note") or "").strip()
+            status_txt = str(doc.get("status") or "").strip()
             rows.append({
                 "instance": inst,
                 "mc": mc,
@@ -296,17 +437,24 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
                 "copy": bool(reg.get(uid) or doc.get("copy")),
                 "has_music": bool(mus),
                 "music_name": mname,
+                "song_list": song_list,
                 "bpm": mus.get("bpm") if mus else None,
                 "beats": len(mus.get("beats") or []) if mus else 0,
                 "start": float(mus.get("start", 0.0)) if mus else None,
                 "offset": float(mus.get("offset", 0.0)) if mus else None,
                 "added_at": added_at,
                 "captions": len(doc.get("captions") or []),
+                "groups": len(doc.get("groups") or []),
                 "events": len(doc.get("events") or []),
                 "moments": len(doc.get("moments") or []),
+                "total_ticks": total_ticks,
+                "duration_label": _fmt_ticks(total_ticks) if total_ticks > 0 else "—",
+                "note": note_txt,
+                "status": status_txt,
                 "updated_at": mtime_iso,
+                **ed_sum,
             })
-    rows.sort(key=lambda r: (0 if r["has_music"] else (1 if r["captions"] else 2),
+    rows.sort(key=lambda r: (0 if (r["has_music"] or r["note"] or r["status"]) else (1 if (r["captions"] or r["keyframes_total"]) else 2),
                              -(datetime.fromisoformat(r["added_at"]).timestamp() if r["added_at"] else 0.0),
                              r["instance"].lower(), r["file"].lower()))
     return rows
@@ -652,7 +800,9 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
                    "music": existing.get("music"),
                    "songs": existing.get("songs") or [],
                    "groups": existing.get("groups") or [],
-                   "captions": existing.get("captions") or []}
+                   "captions": existing.get("captions") or [],
+                   "note": existing.get("note") or "",
+                   "status": existing.get("status") or ""}
             save_panel(fb, uid, doc)
             out["written"] += 1
     say(f"Flashback panel: events for {out['written']} recordings written"

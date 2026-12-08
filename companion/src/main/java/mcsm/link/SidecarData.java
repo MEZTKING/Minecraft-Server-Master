@@ -29,6 +29,8 @@ public final class SidecarData {
         public String file = "";
         public boolean copy = false;
         public String made = "";
+        public String status = "";
+        public String note = "";
         public List<EventItem> events = new ArrayList<>();
         public List<MomentItem> moments = new ArrayList<>();
         public MusicConfig music = null;
@@ -37,6 +39,8 @@ public final class SidecarData {
         public List<CaptionItem> captions = new ArrayList<>();
 
         public void normalize() {
+            if (status == null) status = "";
+            if (note == null) note = "";
             if (events == null) events = new ArrayList<>();
             if (moments == null) moments = new ArrayList<>();
             if (captions == null) captions = new ArrayList<>();

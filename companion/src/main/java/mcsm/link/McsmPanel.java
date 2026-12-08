@@ -207,6 +207,13 @@ public final class McsmPanel {
         } else {
             ImGuiBridge.textColored(1.0f, 0.55f, 0.35f, 1.0f, "ORIGINAL REPLAY (READ-ONLY) - make a safe copy in MCSM first");
         }
+        String st = doc.status == null ? "" : doc.status.trim();
+        String nt = doc.note == null ? "" : doc.note.trim().replace('\n', ' ');
+        if (!st.isEmpty() || !nt.isEmpty()) {
+            String noteLine = (!st.isEmpty() ? ("[" + st + "] ") : "") + nt;
+            if (noteLine.length() > 90) noteLine = noteLine.substring(0, 89) + "...";
+            ImGuiBridge.textColored(1.0f, 0.88f, 0.45f, 1.0f, "Note: " + noteLine);
+        }
 
         ImGuiBridge.text(String.format(Locale.ROOT, "Tick %d / %d  |  Video %.2fs",
                 (int) Math.round(tick), FlashbackBridge.totalTicks(), videoSec));

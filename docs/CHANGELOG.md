@@ -26,6 +26,12 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Flashback Studio Keyframe Breakdown, Export Span, Status & Notes (`0.7.7`)**: Flashback Studio now inspects
+    each replay's `editor_states/<uuid>.json` to display total keyframes & per-type breakdown (e.g.
+    `56 (Cam 40, FOV 11, Timelapse 4, Audio 1)`), Export In→Out span & clip duration, scene count, and full song list;
+    added editable per-replay **Status** (`Planned`, `Editing`, `Nearly Done`, `Exported`, `Done`) and **Notes** stored
+    safely in the MCSM sidecar JSON (preserved by `mcsm-link 0.7.7`, which also displays your note in-game in the MCSM
+    panel header).
   - **Audio Track Right-Click Cut, Trim & FX Tools (`0.7.6`)**: right-clicking any Audio waveform directly on
     Flashback's timeline (and in `MCSM -> Music & Beats`) now adds live-applying **Cut BEFORE playhead**,
     **Cut AFTER playhead**, **Split in 2 at playhead**, **Fit Export (In->Out)**, **Uncut full**, **Move Start**

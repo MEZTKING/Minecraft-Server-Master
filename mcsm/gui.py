@@ -120,6 +120,7 @@ BUTTON_TIPS = {
                                   "moments of the video.",
     "Subtitles": "Write subtitle files (.srt / .ass) with chat, joins, deaths and advancements synced to the finished video.",
     "▶ Open in Flashback": "Launch the matching Minecraft version in Prism Launcher and open the selected replay straight inside Flashback (or switch straight into it if that Minecraft is already running).",
+    "Save note": "Save your custom status tag and notes for the selected replay (stored in MCSM's sidecar JSON; original recordings stay untouched).",
     "Sync events": "Write server events & moments sidecars for every replay in your Flashback folders (preserves existing captions and music).",
     "Install add-on…": "Install or update the mcsm-link companion add-on into your Flashback Minecraft instances.",
     "Make safe copy": "Duplicate the selected Flashback replay into a safe copy with a new UUID (originals stay untouched).",
@@ -1388,41 +1389,79 @@ class App(ttk.Frame):
         tbl_frame.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
-        cols = ("instance", "status", "replay", "song", "bpm", "timing", "added", "counts")
+        cols = ("instance", "type", "progress", "replay", "keyframes", "export", "song", "counts", "note")
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
-            ("instance", "Instance", 105, "w"),
-            ("status", "Type", 68, "w"),
+            ("instance", "Instance", 98, "w"),
+            ("type", "Type", 64, "w"),
+            ("progress", "Status", 78, "w"),
             ("replay", "Replay", 185, "w"),
-            ("song", "Song", 155, "w"),
-            ("bpm", "BPM", 48, "e"),
-            ("timing", "Start / Offset", 90, "w"),
-            ("added", "Song Added", 112, "w"),
-            ("counts", "Caps / Evs", 68, "e"),
+            ("keyframes", "Keyframes", 160, "w"),
+            ("export", "Export", 54, "e"),
+            ("song", "Song", 145, "w"),
+            ("counts", "Caps/Evs", 60, "e"),
+            ("note", "Notes", 170, "w"),
         ):
             self.fb_panel_tree.heading(cid, text=heading)
-            self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "song")))
+            self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "keyframes", "song", "note")))
         sb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.fb_panel_tree.yview)
         self.fb_panel_tree.configure(yscrollcommand=sb.set)
         self.fb_panel_tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
+        self.fb_panel_tree.bind("<<TreeviewSelect>>", lambda _e: self._vid_on_select())
         self.fb_panel_tree.bind("<Double-1>", lambda _e: self._vid_open_flashback())
         self.fb_panel_tree.bind("<Return>", lambda _e: self._vid_open_flashback())
         self.fb_panel_tree.bind("<Delete>", lambda _e: self._vid_delete_copy())
         self.fb_panel_tree.bind("<Button-3>", self._vid_panel_menu)
         self.fb_panel_rows: list[dict] = []
-        f.rowconfigure(2, weight=1, minsize=145)
+        self._vid_active_key: str | None = None
+        self._vid_note_dirty: bool = False
+        f.rowconfigure(2, weight=1, minsize=140)
         self.after(300, self._vid_refresh_panels)
+
+        # Selected Replay Details + Editable Status & Notes card
+        det = ttk.LabelFrame(f, text="Selected Replay Details & Notes", padding=(8, 4))
+        det.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        det.columnconfigure(1, weight=1)
+        self.vid_detail_txt = tk.Text(det, height=3, wrap="word", state="disabled",
+                                      background="#f6f7f9", foreground="#1f2328",
+                                      relief="solid", borderwidth=1, font=("Segoe UI", 9))
+        self.vid_detail_txt.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+
+        from . import fbpanel as _fbp
+        nrow = ttk.Frame(det)
+        nrow.grid(row=1, column=0, columnspan=3, sticky="ew")
+        nrow.columnconfigure(3, weight=1)
+        ttk.Label(nrow, text="Status:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.vid_note_status_var = tk.StringVar(value="")
+        self.vid_note_status_cb = ttk.Combobox(
+            nrow, textvariable=self.vid_note_status_var, values=list(_fbp.STATUS_OPTIONS),
+            state="readonly", width=12,
+        )
+        self.vid_note_status_cb.grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.vid_note_status_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_save_note(quiet=True))
+        ttk.Label(nrow, text="Notes:").grid(row=0, column=2, sticky="nw", padx=(0, 4), pady=2)
+        self.vid_note_txt = tk.Text(nrow, height=2, wrap="word", font=("Segoe UI", 9),
+                                    relief="solid", borderwidth=1)
+        self.vid_note_txt.grid(row=0, column=3, sticky="ew", padx=(0, 6))
+        self.vid_note_txt.bind("<KeyRelease>", lambda _e: self._vid_mark_note_dirty())
+        self.vid_note_txt.bind("<Control-s>", lambda _e: (self._vid_save_note(), "break")[1])
+        self.vid_note_txt.bind("<Control-S>", lambda _e: (self._vid_save_note(), "break")[1])
+        nbtns = ttk.Frame(nrow)
+        nbtns.grid(row=0, column=4, sticky="ns")
+        ttk.Button(nbtns, text="Save note", command=self._vid_save_note).pack(side="top", anchor="e")
+        self.vid_note_saved_var = tk.StringVar(value="")
+        ttk.Label(nbtns, textvariable=self.vid_note_saved_var, foreground="gray", font=("Segoe UI", 8)).pack(side="top", anchor="e", pady=(2, 0))
 
         self.vid_status_var = tk.StringVar(value="Select a replay and click '▶ Open in Flashback' (or Double-Click) to launch the right Minecraft version straight into it.")
         ttk.Label(f, textvariable=self.vid_status_var, foreground="gray", wraplength=740, justify="left").grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(0, 6))
+            row=4, column=0, columnspan=3, sticky="w", pady=(0, 4))
 
-        ttk.Separator(f, orient="horizontal").grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 6))
+        ttk.Separator(f, orient="horizontal").grid(row=5, column=0, columnspan=3, sticky="ew", pady=(2, 4))
 
         # Compact bottom tools: Join montage clips and Finished-video overlay/subtitle tools
         tools = ttk.Frame(f)
-        tools.grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        tools.grid(row=6, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
         ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
         self.vid_var = tk.StringVar()
@@ -1435,7 +1474,7 @@ class App(ttk.Frame):
         ttk.Checkbutton(f, text="Open the editor, history viewer and live map in their own window (Edge/Chrome app window); off = browser tab",
                         variable=self.app_window_var,
                         command=lambda: appwindow.set_enabled(self.app_window_var.get())).grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(2, 0))
+            row=7, column=0, columnspan=3, sticky="w", pady=(2, 0))
         self.vid_info = None
         return f
 
@@ -1757,8 +1796,7 @@ class App(ttk.Frame):
         self._run("Opening the Flashback edit", work, after)
 
     def _vid_refresh_panels(self) -> None:
-        """Populate the Videos-tab table of Flashback replays, attached songs, timings, captions & events."""
-        from datetime import datetime
+        """Populate the Flashback Studio table with replays, keyframe breakdowns, export spans, songs & notes."""
         from . import fbpanel
         try:
             rows = fbpanel.list_panels()
@@ -1772,32 +1810,125 @@ class App(ttk.Frame):
         keep_uid = sel[0] if sel else None
         tree.delete(*tree.get_children())
         for r in rows:
-            bpm = f"{r['bpm']:.1f}" if r["bpm"] is not None else "—"
-            if r["has_music"]:
-                timing = f"{r['start']:.1f}s" + (f" (+{r['offset']:.1f}s)" if (r["offset"] or 0) > 0.01 else "")
-            else:
-                timing = "—"
-            added = "—"
-            if r["added_at"]:
-                try:
-                    added = datetime.fromisoformat(r["added_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
-                except ValueError:
-                    added = r["added_at"][:16].replace("T", " ")
             iid = f"{r['flashback']}|{r['uuid']}"
+            note_one_line = (r.get("note") or "").replace("\r", " ").replace("\n", " ").strip()
             tree.insert("", "end", iid=iid, values=(
                 r["instance"],
                 "Safe Copy" if r["copy"] else "Original",
+                r.get("status") or "—",
                 r["name"],
+                r.get("keyframes_short") or "—",
+                r.get("export_label") or "—",
                 r["music_name"] or "—",
-                bpm,
-                timing,
-                added,
-                f"{r['captions']} / {r['events']}",
+                f"{r['captions']}/{r['events']}",
+                note_one_line or "—",
             ))
         if keep_uid and tree.exists(keep_uid):
             tree.selection_set(keep_uid)
-        elif tree.get_children():
-            tree.selection_set(tree.get_children()[0])
+        elif rows:
+            first_iid = f"{rows[0]['flashback']}|{rows[0]['uuid']}"
+            if tree.exists(first_iid):
+                tree.selection_set(first_iid)
+        self._vid_on_select(auto_save_prev=False)
+
+    def _vid_mark_note_dirty(self) -> None:
+        self._vid_note_dirty = True
+        if hasattr(self, "vid_note_saved_var"):
+            self.vid_note_saved_var.set("Unsaved (Ctrl+S)")
+
+    def _vid_save_note(self, *, quiet: bool = False, key_override: str | None = None) -> None:
+        """Persist the Status & Notes box into the selected replay's MCSM sidecar JSON."""
+        from . import fbpanel
+        key = key_override or getattr(self, "_vid_active_key", None)
+        if not key:
+            pick = self._vid_selected_panel()
+            if not pick:
+                if not quiet:
+                    messagebox.showinfo(APP_NAME, "Select a replay in the table first.")
+                return
+            key = f"{pick['flashback']}|{pick['uuid']}"
+        pick = next((r for r in self.fb_panel_rows if f"{r['flashback']}|{r['uuid']}" == key), None)
+        if not pick or not hasattr(self, "vid_note_txt"):
+            return
+        note_val = self.vid_note_txt.get("1.0", "end-1c").strip()
+        status_val = self.vid_note_status_var.get().strip()
+        try:
+            fbpanel.set_note(
+                pick["flashback"], pick["uuid"],
+                note=note_val, status=status_val,
+                name=pick["name"], file=pick["file"], copy=pick["copy"],
+            )
+        except Exception as exc:
+            if not quiet:
+                messagebox.showerror(APP_NAME, f"Could not save note: {exc}")
+            return
+        pick["note"] = note_val
+        pick["status"] = status_val
+        self._vid_note_dirty = False
+        self.vid_note_saved_var.set("Saved ✓")
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is not None and tree.exists(key):
+            note_one_line = note_val.replace("\r", " ").replace("\n", " ").strip()
+            tree.item(key, values=(
+                pick["instance"],
+                "Safe Copy" if pick["copy"] else "Original",
+                status_val or "—",
+                pick["name"],
+                pick.get("keyframes_short") or "—",
+                pick.get("export_label") or "—",
+                pick["music_name"] or "—",
+                f"{pick['captions']}/{pick['events']}",
+                note_one_line or "—",
+            ))
+        if not quiet:
+            self.vid_status_var.set(f"Saved note for '{pick['name']}'.")
+
+    def _vid_on_select(self, *, auto_save_prev: bool = True) -> None:
+        """Update the Selected Replay Details & Notes box when the table selection changes."""
+        if auto_save_prev and getattr(self, "_vid_note_dirty", False) and getattr(self, "_vid_active_key", None):
+            self._vid_save_note(quiet=True, key_override=self._vid_active_key)
+        pick = self._vid_selected_panel()
+        dbox = getattr(self, "vid_detail_txt", None)
+        nbox = getattr(self, "vid_note_txt", None)
+        if dbox is None or nbox is None:
+            return
+        if not pick:
+            self._vid_active_key = None
+            self._vid_note_dirty = False
+            dbox.configure(state="normal")
+            dbox.delete("1.0", "end")
+            dbox.insert("1.0", "Select a replay above to inspect its keyframes, export span, songs, captions & notes.")
+            dbox.configure(state="disabled")
+            self.vid_note_status_var.set("")
+            nbox.delete("1.0", "end")
+            self.vid_note_saved_var.set("")
+            return
+        self._vid_active_key = f"{pick['flashback']}|{pick['uuid']}"
+        kind = "Safe Copy" if pick["copy"] else "Original (protected)"
+        scenes_txt = (f"Scene: {pick.get('scene_name') or 'Main'}"
+                      + (f" ({pick.get('scenes')} scenes)" if (pick.get("scenes") or 0) > 1 else ""))
+        line1 = (f"{pick['name']}  •  {pick['instance']}  •  {kind}  •  "
+                 f"Length: {pick.get('duration_label') or '—'}  •  Export: {pick.get('export_range_label') or 'Not set'}  •  {scenes_txt}")
+        kf_tot = pick.get("keyframes_total") or 0
+        kf_det = pick.get("keyframes_detail") or "No keyframes yet"
+        caps_txt = f"{pick['captions']} 3D caption(s)" + (f" in {pick.get('groups')} group(s)" if pick.get("groups") else "")
+        line2 = f"Keyframes ({kf_tot}): {kf_det}   |   {caps_txt}   |   {pick['events']} server events"
+        slist = pick.get("song_list") or []
+        if slist:
+            line3 = f"Songs ({len(slist)}): " + "  •  ".join(slist)
+        else:
+            line3 = "Songs: none attached yet (attach here or inside Flashback -> MCSM -> Music & Beats)"
+        dbox.configure(state="normal")
+        dbox.delete("1.0", "end")
+        dbox.insert("1.0", f"{line1}\n{line2}\n{line3}")
+        dbox.configure(state="disabled")
+
+        self.vid_note_status_var.set(pick.get("status") or "")
+        nbox.delete("1.0", "end")
+        if pick.get("note"):
+            nbox.insert("1.0", pick["note"])
+        self._vid_note_dirty = False
+        self.vid_note_saved_var.set("Saved ✓" if (pick.get("note") or pick.get("status")) else "")
 
     def _vid_selected_panel(self) -> dict | None:
         tree = getattr(self, "fb_panel_tree", None)
@@ -1827,6 +1958,7 @@ class App(ttk.Frame):
         exports_dir = os.path.join(pick["flashback"], "exports")
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="▶ Open in Flashback", command=self._vid_open_flashback)
+        menu.add_command(label="Edit note / status", command=lambda: self.vid_note_txt.focus_set())
         menu.add_separator()
         menu.add_command(
             label="Open replay in folder",
