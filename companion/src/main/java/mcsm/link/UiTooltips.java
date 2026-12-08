@@ -120,6 +120,8 @@ public final class UiTooltips {
         EXACT.put("Put lyrics in 3D world", "Spawn all loaded synced lyric lines as 3D in-world captions in their own 'Lyrics' group.");
         EXACT.put("Re-sync timing", "Update all spawned 3D lyric captions to match your current song start, Skip Intro, speed & Sync offset.");
         EXACT.put("Remove from world", "Delete all spawned 3D lyric captions for this song from the world (keeps lyrics loaded).");
+        EXACT.put("Sync", "Pause right when you hear this lyric line begin singing, then click Sync to snap ALL lyrics & 3D captions into exact sync with the playhead!");
+        EXACT.put("Reset 0s", "Reset the manual lyric sync offset back to 0.0s.");
         EXACT.put("Clean", "Crisp white bold 3D lyrics with drop shadow.");
         EXACT.put("Outline", "Bold white 3D lyrics with a dark outline border.");
         EXACT.put("Gold 3D", "Extruded gold-to-orange 3D depth lyric style.");

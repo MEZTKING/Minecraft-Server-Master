@@ -116,3 +116,14 @@ A complete log of the real-world issues hit while building and using **Minecraft
   - Updated `FlashbackBridge.activeTickDouble()` to return `job.getSettings().startTick() + job.getCurrentTickDouble()` during export.
   - Added `@Inject(method = "extract", at = @At("HEAD"), require = 0)` to `GameRendererMixin` alongside `renderLevel` so MC `26.1+` and `26.2` sync 3D captions before entity extraction.
   - Switched `NowPlayingOverlay` elapsed time to `FlashbackBridge.realSecondsBetween(...)` (timelapse/speed-accurate) and added an `F1` Hide-HUD preflight warning + automatic unhide when exporting with `No GUI = OFF`.
+
+### 11. Synced Lyrics Were ~16 Seconds Out of Sync on a Continued / Split Song (`Blow Me Away`)
+- **Problem:** On a continued clip (`02 Breaking Benjamin - Blow Me Away.flac`, `205.333s`, offset `0:45.3`), lyrics were ~16 seconds early compared to the music, and `Re-sync timing` moved a clipped line (`Show me the way`) to 22 ticks *before* the clip's audio start.
+- **Root Cause:**
+  1. On LRCLIB, a mis-tagged upload claimed `duration: 205s` while actually containing the `189s` radio-edit timestamps (`[00:11.74] They fall in line`) instead of the full `205s` Halo 2 timestamps (`[00:27.68] They fall in line`, agreed on by 10 other `205s–206s` candidates). Because `LyricsService.smartSearch` only compared duration and broke ties by API order, it auto-picked the mis-tagged entry.
+  2. `WorldCaptionManager.resyncSongLyrics` didn't clamp lines to `[song.offset, song.offset + clip_length * speed]`, and `spawnLyricsInWorld` omitted `lyric_offset` and `speed` when checking `clipMaxSongSec`.
+  3. Audio cut/split/continue methods (`cutBeforePlayhead`, `cutAfterPlayhead`, `splitAndSendToNextClip`, `sendRestToNextClip`, `fitClipToExport`) used `(tickDiff)/20.0` instead of `FlashbackBridge.realSecondsBetween(...)` and did not auto-resync placed 3D lyrics.
+- **Solution (`mcsm-link 0.8.10`):**
+  - Added consensus + end-of-song fit ranking, deduplication, and `(duration, 1st mm:ss)` labels in `LyricsService.smartSearch` (verified live: #1 for `Blow Me Away` `205.333s` is now `1st 0:28` / `27.68s`).
+  - Fixed `resyncSongLyrics` & `spawnLyricsInWorld` clamping with `lyric_offset` and `speed`, switched cut/split/continue math to `realSecondsBetween(...)`, and auto-resynced 3D lyrics on every audio move/nudge/cut/sync change.
+  - Added a 1-click **`Sync`** button beside every lyric line so pausing when a line starts singing snaps all lyrics, 3D captions, and future continuations into exact tick sync instantly.

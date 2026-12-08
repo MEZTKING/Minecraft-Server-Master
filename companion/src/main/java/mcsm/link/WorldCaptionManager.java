@@ -799,6 +799,25 @@ public final class WorldCaptionManager {
         return Math.max(0, songStartTick + (int) Math.round(elapsedClipSec * 20.0));
     }
 
+    /**
+     * Calibrates {@code song.lyric_offset} so the lyric line at {@code lineSongSec} starts at the exact
+     * Flashback playhead {@code targetTick}, then re-syncs all already-placed 3D lyric captions for this song!
+     * Returns the new {@code lyric_offset} in seconds.
+     */
+    public static double syncLyricLineToTick(SidecarData.MusicConfig song, int songStartTick,
+                                             double lineSongSec, int targetTick) {
+        if (song == null) return 0.0;
+        pushUndo("lyrics_sync_line");
+        double speed = Math.max(0.5, Math.min(2.0, song.speed));
+        double actualElapsedSec = FlashbackBridge.realSecondsBetween(songStartTick, targetTick);
+        double newOffset = actualElapsedSec * speed - (lineSongSec - song.offset);
+        newOffset = Math.max(-120.0, Math.min(120.0, Math.round(newOffset * 20.0) / 20.0));
+        song.lyric_offset = newOffset;
+        resyncSongLyricsInternal(song, songStartTick, false);
+        saveNow();
+        return newOffset;
+    }
+
     /** Counts how many 3D captions currently belong to {@code songId}. */
     public static int countSongLyrics(SidecarData.PanelDoc doc, String songId) {
         if (doc == null || songId == null || songId.isEmpty()) return 0;
@@ -824,23 +843,44 @@ public final class WorldCaptionManager {
 
     /**
      * Re-times every existing 3D lyric caption for {@code song} to match the song's current timeline
-     * start tick, trim offset, speed, and {@code lyric_offset} — preserving all your custom 3D positions & styles!
+     * start tick, trim offset, clip length, speed, and {@code lyric_offset} — preserving all custom 3D positions & styles!
      */
     public static int resyncSongLyrics(SidecarData.MusicConfig song, int songStartTick) {
+        int n = resyncSongLyricsInternal(song, songStartTick, true);
+        if (n > 0) saveNow();
+        return n;
+    }
+
+    private static int resyncSongLyricsInternal(SidecarData.MusicConfig song, int songStartTick, boolean recordUndo) {
         if (activeDoc == null || song == null || song.id == null || song.id.isEmpty()) return 0;
+        double speed = Math.max(0.5, Math.min(2.0, song.speed));
+        double clipMaxSongSec = song.clip_length > 0.05
+                ? (song.offset + song.clip_length * speed)
+                : Double.POSITIVE_INFINITY;
+        int[] range = FlashbackBridge.exportRange();
+        int maxTick = Math.max(range[1], FlashbackBridge.totalTicks());
         int updated = 0;
         for (SidecarData.CaptionItem c : activeDoc.captions) {
             if (!song.id.equals(c.song_id) || c.song_sec < 0.0) continue;
-            if (updated == 0) pushUndo("lyrics_resync");
-            int st = lyricTickForSongSec(song, songStartTick, c.song_sec);
+            if (updated == 0 && recordUndo) pushUndo("lyrics_resync");
             double endSongSec = c.song_end_sec > c.song_sec ? c.song_end_sec : (c.song_sec + 3.5);
-            int et = Math.max(st + 6, lyricTickForSongSec(song, songStartTick, endSongSec));
+            double minAllowed = song.offset - song.lyric_offset;
+            double maxAllowed = Double.isFinite(clipMaxSongSec) ? (clipMaxSongSec - song.lyric_offset) : Double.POSITIVE_INFINITY;
+            double clampedStart = Math.max(minAllowed, c.song_sec);
+            double clampedEnd = Math.min(maxAllowed, endSongSec);
+            if (clampedEnd <= clampedStart + 0.05) {
+                // Line is outside this trimmed clip window; keep its natural timing so user can still see or re-spawn
+                clampedStart = c.song_sec;
+                clampedEnd = endSongSec;
+            }
+            int st = lyricTickForSongSec(song, songStartTick, clampedStart);
+            int et = Math.max(st + 6, lyricTickForSongSec(song, songStartTick, clampedEnd));
+            if (et > maxTick && st <= maxTick) et = maxTick;
             c.start_tick = st;
             c.end_tick = et;
             c.duration_sec = Math.round(((et - st) / 20.0f) * 20.0f) / 20.0f;
             updated++;
         }
-        if (updated > 0) saveNow();
         return updated;
     }
 
@@ -893,17 +933,23 @@ public final class WorldCaptionManager {
 
         int[] range = FlashbackBridge.exportRange();
         int maxTick = Math.max(range[1], FlashbackBridge.totalTicks());
-        double clipMaxSongSec = song.clip_length > 0.05 ? (song.offset + song.clip_length) : Double.POSITIVE_INFINITY;
+        double speed = Math.max(0.5, Math.min(2.0, song.speed));
+        double clipMaxSongSec = song.clip_length > 0.05
+                ? (song.offset + song.clip_length * speed)
+                : Double.POSITIVE_INFINITY;
         int placed = 0;
 
         for (SidecarData.LyricLine ll : song.lyrics) {
             if (ll == null || ll.text == null || ll.text.isBlank()) continue;
             double endSongSec = ll.end_sec > ll.start_sec ? ll.end_sec : (ll.start_sec + 3.5);
             if (endSongSec + song.lyric_offset <= song.offset + 0.05) continue;
-            if (ll.start_sec >= clipMaxSongSec) continue;
+            if (ll.start_sec + song.lyric_offset >= clipMaxSongSec - 0.05) continue;
 
             double clampedStart = Math.max(song.offset - song.lyric_offset, ll.start_sec);
-            double clampedEnd = Math.min(clipMaxSongSec, endSongSec);
+            double clampedEnd = Double.isFinite(clipMaxSongSec)
+                    ? Math.min(clipMaxSongSec - song.lyric_offset, endSongSec)
+                    : endSongSec;
+            if (clampedEnd <= clampedStart + 0.05) continue;
             int st = lyricTickForSongSec(song, songStartTick, clampedStart);
             int et = Math.max(st + 6, lyricTickForSongSec(song, songStartTick, clampedEnd));
             if (st > maxTick) continue;

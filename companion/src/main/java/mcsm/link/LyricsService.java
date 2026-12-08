@@ -46,9 +46,12 @@ public final class LyricsService {
     public static final class Candidate {
         public String trackName = "";
         public String artistName = "";
+        public String albumName = "";
         public double duration = 0.0;
         public String syncedLyrics = "";
         public String plainLyrics = "";
+        public double firstTimestampSec = -1.0;
+        public double lastTimestampSec = -1.0;
 
         public boolean hasSynced() {
             return syncedLyrics != null && !syncedLyrics.isBlank();
@@ -58,9 +61,20 @@ public final class LyricsService {
             int mins = (int) (duration / 60.0);
             int secs = (int) Math.round(duration % 60.0);
             String dur = duration > 0 ? String.format("%d:%02d", mins, secs) : "";
+            String firstTag = "";
+            if (hasSynced() && firstTimestampSec >= 0.0) {
+                int fm = (int) (firstTimestampSec / 60.0);
+                int fs = (int) Math.round(firstTimestampSec % 60.0);
+                if (fs == 60) { fm++; fs = 0; }
+                firstTag = String.format("1st %d:%02d", fm, fs);
+            }
+            String meta = "";
+            if (!dur.isEmpty() && !firstTag.isEmpty()) meta = " (" + dur + ", " + firstTag + ")";
+            else if (!dur.isEmpty()) meta = " (" + dur + ")";
+            else if (!firstTag.isEmpty()) meta = " (" + firstTag + ")";
             String tag = hasSynced() ? "[Synced]" : "[Plain]";
             String artist = (artistName != null && !artistName.isEmpty()) ? (" - " + artistName) : "";
-            return (tag + " " + trackName + artist + (dur.isEmpty() ? "" : " (" + dur + ")")).trim();
+            return (tag + " " + trackName + artist + meta).trim();
         }
     }
 
@@ -133,17 +147,76 @@ public final class LyricsService {
             }
         }
 
-        // Rank: synced lyrics first, then closest match to actual song duration!
+        // Compute first/last lyric timestamps for every synced candidate
+        for (Candidate c : out) {
+            populateTimestampBounds(c);
+        }
+
+        // Smart consensus + duration + end-fit ranking:
+        // LRCLIB sometimes has a mis-tagged upload whose duration matches (e.g. 205s) while its timestamps
+        // come from a shorter radio edit (e.g. 189s, starting 16s early!). Counting how many same-duration
+        // candidates agree on firstTimestampSec (±2s) cleanly rejects mis-tagged outliers!
         final double durTarget = audioDurationSec;
-        out.sort((a, b) -> {
-            int syncCmp = Boolean.compare(b.hasSynced(), a.hasSynced());
-            if (syncCmp != 0) return syncCmp;
-            if (durTarget > 5.0 && a.duration > 5.0 && b.duration > 5.0) {
-                return Double.compare(Math.abs(a.duration - durTarget), Math.abs(b.duration - durTarget));
+        java.util.IdentityHashMap<Candidate, Double> scores = new java.util.IdentityHashMap<>();
+        for (Candidate c : out) {
+            double score = 0.0;
+            if (c.hasSynced()) score += 1000.0;
+            double durDiff = (durTarget > 5.0 && c.duration > 5.0) ? Math.abs(c.duration - durTarget) : 999.0;
+            boolean durClose = durDiff <= 4.0;
+            if (durTarget > 5.0 && c.duration > 5.0) {
+                if (durClose) score += 200.0 - durDiff * 4.0;
+                else score += Math.max(0.0, 120.0 - durDiff * 3.0);
             }
-            return 0;
-        });
-        return out;
+            if (c.hasSynced() && c.firstTimestampSec >= 0.0) {
+                int peers = 0;
+                for (Candidate other : out) {
+                    if (other == c || !other.hasSynced() || other.firstTimestampSec < 0.0) continue;
+                    boolean otherClose = durTarget <= 5.0 || other.duration <= 5.0
+                            || Math.abs(other.duration - durTarget) <= 4.5;
+                    if (durClose && !otherClose) continue;
+                    if (Math.abs(other.firstTimestampSec - c.firstTimestampSec) <= 2.0) peers++;
+                }
+                // Strongly reward timing consensus among matching-duration synced entries
+                score += Math.min(peers, 12) * 18.0;
+
+                // Penalize LRC files that end suspiciously early compared to audioDurationSec
+                // (e.g. a 189s edit ending at 3:01 on a 3:25 track -> 24s trailing dead air vs ~8s)
+                if (durTarget > 30.0 && c.lastTimestampSec > 10.0) {
+                    double tailGap = durTarget - c.lastTimestampSec;
+                    if (tailGap < -4.0) {
+                        score -= 40.0; // lyrics run past the end of the audio!
+                    } else if (tailGap > 22.0) {
+                        score -= Math.min(35.0, (tailGap - 22.0) * 1.5);
+                    }
+                }
+            }
+            scores.put(c, score);
+        }
+
+        out.sort((a, b) -> Double.compare(scores.getOrDefault(b, 0.0), scores.getOrDefault(a, 0.0)));
+
+        // Deduplicate near-identical timing variants so the picker shows distinct choices instead of 5 copies
+        List<Candidate> dedup = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Candidate c : out) {
+            int durBucket = (int) Math.round(c.duration);
+            int firstBucket = c.firstTimestampSec >= 0.0 ? (int) Math.round(c.firstTimestampSec / 1.5) : -1;
+            String key = (c.hasSynced() ? "S|" : "P|")
+                    + c.trackName.toLowerCase(java.util.Locale.ROOT).trim() + "|"
+                    + c.artistName.toLowerCase(java.util.Locale.ROOT).trim() + "|"
+                    + durBucket + "|" + firstBucket;
+            if (seen.add(key)) dedup.add(c);
+        }
+        return dedup;
+    }
+
+    private static void populateTimestampBounds(Candidate c) {
+        if (c == null || !c.hasSynced()) return;
+        List<SidecarData.LyricLine> parsed = parseLrc(c.syncedLyrics);
+        if (!parsed.isEmpty()) {
+            c.firstTimestampSec = parsed.get(0).start_sec;
+            c.lastTimestampSec = parsed.get(parsed.size() - 1).start_sec;
+        }
     }
 
     /** Queries LRCLIB public search API and returns candidates sorted with synced lyrics first. */
@@ -177,6 +250,7 @@ public final class LyricsService {
             Candidate c = new Candidate();
             c.trackName = strField(o, "trackName");
             c.artistName = strField(o, "artistName");
+            c.albumName = strField(o, "albumName");
             if (o.has("duration") && o.get("duration").isJsonPrimitive()) {
                 try { c.duration = o.get("duration").getAsDouble(); } catch (Throwable ignored) {}
             }

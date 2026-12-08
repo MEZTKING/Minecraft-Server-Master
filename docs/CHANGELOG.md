@@ -26,6 +26,21 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Synced Lyrics & Split-Clip Sync Overhaul (`mcsm-link 0.8.10`)**:
+    - **Smart LRCLIB consensus ranking & deduplication (`LyricsService`)**: detects and rejects mis-tagged LRCLIB uploads
+      whose duration matches while timestamps come from a shorter edit (e.g., `Blow Me Away` `205s` Halo 2 track with
+      `0:27.6` vocal start vs mis-tagged `205s` upload using `0:11.7` radio-edit timestamps — 16s off!). Counts timing
+      consensus across matching-duration synced candidates, penalizes early-ending outliers, deduplicates identical
+      timings, and displays `(3:25, 1st 0:28)` right in the match picker.
+    - **1-click `Sync` button per lyric line + `Reset 0s` (`McsmPanel`, `WorldCaptionManager`)**: pause right when you
+      hear a lyric line begin singing and click **`Sync`** next to that line to snap ALL lyrics, placed 3D captions,
+      and `MusicHandoff` into exact tick sync; live `Song @ mm:ss.s (Clip start->end)` readout and dimmed out-of-clip
+      lines for split/continued songs.
+    - **Split/cut/timelapse & auto-resync fixes**: clamped `resyncSongLyrics` & `spawnLyricsInWorld` accurately with
+      `lyric_offset` and `speed`; switched `cutBeforePlayhead`, `cutAfterPlayhead`, `splitAndSendToNextClip`,
+      `sendRestToNextClip`, `splitAtPlayhead`, and `fitClipToExport` from raw replay ticks to
+      `FlashbackBridge.realSecondsBetween(...)`; and auto-resynced placed 3D lyrics whenever you adjust `Sync(s)`, cut,
+      trim, fit, nudge, or move the audio track.
   - **Desktop Dark Mode (`mcsm/gui.py`)**: added a persistent **`🌙 Dark mode` / `☀ Light mode`** toggle next to
     **Guide & Hotkeys** (saved via `updater.save_settings()`), styling all `ttk` widgets (`clam` dark palette),
     `tk.Text`, `tk.Listbox`, `tk.Menu`, Combobox dropdowns, tooltips, year-header rows, popup dialogs (`Toplevel`), and

@@ -1206,7 +1206,7 @@ public final class McsmPanel {
         int[] clipTicks = FlashbackBridge.getAudioTicksForTrack(track);
         int primaryTick = clipTicks.length > 0 ? clipTicks[0] : FlashbackBridge.tickForVideoSeconds(m.start);
         int curTick = FlashbackBridge.currentTick();
-        double clipRelSec = Math.max(0.0, (curTick - primaryTick) / 20.0);
+        double clipRelSec = Math.max(0.0, FlashbackBridge.realSecondsBetween(primaryTick, curTick));
 
         if (FlashbackBridge.isTimelineAudioSupported()) {
             if (ImGuiBridge.button(audioRendering ? "Working..." : "+ Put at export start")) {
@@ -1241,13 +1241,13 @@ public final class McsmPanel {
                 int beatTicks = Math.max(1, (int) Math.round((60.0 / Math.max(20.0, m.bpm)) * 20.0));
                 ImGuiBridge.text("Nudge:");
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("-1s")) { WorldCaptionManager.pushUndo("Nudge audio -1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s"); }
+                if (ImGuiBridge.smallButton("-1s")) { WorldCaptionManager.pushUndo("Nudge audio -1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s"); autoResyncSongLyrics(doc, m); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("-beat")) { WorldCaptionManager.pushUndo("Nudge audio -1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -beatTicks), "-1 beat"); }
+                if (ImGuiBridge.smallButton("-beat")) { WorldCaptionManager.pushUndo("Nudge audio -1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -beatTicks), "-1 beat"); autoResyncSongLyrics(doc, m); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("+beat")) { WorldCaptionManager.pushUndo("Nudge audio +1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, beatTicks), "+1 beat"); }
+                if (ImGuiBridge.smallButton("+beat")) { WorldCaptionManager.pushUndo("Nudge audio +1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, beatTicks), "+1 beat"); autoResyncSongLyrics(doc, m); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("+1s")) { WorldCaptionManager.pushUndo("Nudge audio +1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s"); }
+                if (ImGuiBridge.smallButton("+1s")) { WorldCaptionManager.pushUndo("Nudge audio +1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s"); autoResyncSongLyrics(doc, m); }
             }
             if (!timelineAudioMsg.isEmpty()) {
                 ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
@@ -1807,8 +1807,8 @@ public final class McsmPanel {
 
         // LRCLIB search results (click any match to load!)
         if (!lyricCandidates.isEmpty()) {
-            ImGuiBridge.text("Pick a match:");
-            int shown = Math.min(5, lyricCandidates.size());
+            ImGuiBridge.text("Pick a match (duration + 1st lyric time):");
+            int shown = Math.min(8, lyricCandidates.size());
             for (int i = 0; i < shown; i++) {
                 LyricsService.Candidate cand = lyricCandidates.get(i);
                 ImGuiBridge.pushID(61000 + i);
@@ -1819,6 +1819,7 @@ public final class McsmPanel {
                     if (!parsed.isEmpty()) {
                         WorldCaptionManager.pushUndo("lyrics_load");
                         m.lyrics = parsed;
+                        m.lyric_offset = 0.0;
                         m.lyric_source = cand.trackName + (cand.artistName.isEmpty() ? "" : (" - " + cand.artistName))
                                 + (cand.hasSynced() ? " (synced)" : " (estimated)");
                         lyricCandidates = java.util.Collections.emptyList();
@@ -1848,18 +1849,29 @@ public final class McsmPanel {
             }
 
             float[] fd = {lyricDistBlocks};
-            ImGuiBridge.setNextItemWidth(78f);
+            ImGuiBridge.setNextItemWidth(74f);
             if (ImGuiBridge.sliderFloat("Dist", fd, 4.0f, 24.0f)) lyricDistBlocks = Math.round(fd[0] * 2.0f) / 2.0f;
             ImGuiBridge.sameLine();
             float[] fs = {lyricSize};
-            ImGuiBridge.setNextItemWidth(78f);
+            ImGuiBridge.setNextItemWidth(74f);
             if (ImGuiBridge.sliderFloat("Size", fs, 0.6f, 4.5f)) lyricSize = Math.round(fs[0] * 10.0f) / 10.0f;
             ImGuiBridge.sameLine();
             float[] loff = {(float) m.lyric_offset};
-            ImGuiBridge.setNextItemWidth(82f);
+            ImGuiBridge.setNextItemWidth(78f);
             if (ImGuiBridge.dragFloat("Sync(s)", loff, 0.05f)) {
-                m.lyric_offset = Math.max(-30.0, Math.min(30.0, Math.round(loff[0] * 20.0) / 20.0));
-                WorldCaptionManager.markDirty();
+                m.lyric_offset = Math.max(-120.0, Math.min(120.0, Math.round(loff[0] * 20.0) / 20.0));
+                if (inWorldCount > 0) WorldCaptionManager.resyncSongLyrics(m, songStartTick);
+                else WorldCaptionManager.markDirty();
+            }
+            if (Math.abs(m.lyric_offset) > 0.01) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Reset 0s")) {
+                    WorldCaptionManager.pushUndo("lyrics_reset_sync");
+                    m.lyric_offset = 0.0;
+                    if (inWorldCount > 0) WorldCaptionManager.resyncSongLyrics(m, songStartTick);
+                    WorldCaptionManager.saveNow();
+                    lyricStatusMsg = "Reset lyric sync offset to 0.0s.";
+                }
             }
 
             if (ImGuiBridge.button("Put lyrics in 3D world")) {
@@ -1881,19 +1893,50 @@ public final class McsmPanel {
                 }
             }
 
-            // 3) Live synced preview list (click any line to jump straight to that moment!)
+            // 3) Live synced preview list (click any line to jump, or click 'Sync' to snap that line to playhead!)
             ImGuiBridge.separator();
-            ImGuiBridge.text("Lyrics preview (click any line to jump):");
+            double spd = Math.max(0.5, Math.min(2.0, m.speed));
+            double curElapsed = FlashbackBridge.realSecondsBetween(songStartTick, curTick);
+            double curSongSec = m.offset + curElapsed * spd;
+            double clipEndSongSec = m.clip_length > 0.05 ? (m.offset + m.clip_length * spd) : Double.POSITIVE_INFINITY;
+            String clipSpanTxt = Double.isFinite(clipEndSongSec)
+                    ? String.format(Locale.ROOT, "Clip %s->%s", fmtSecDec(m.offset), fmtSecDec(clipEndSongSec))
+                    : String.format(Locale.ROOT, "Clip %s->end", fmtSecDec(m.offset));
+            ImGuiBridge.textColored(0.70f, 0.86f, 1.0f, 1.0f,
+                    String.format(Locale.ROOT, "Song @ %s  (%s) — click line to jump, or 'Sync' at playhead:",
+                            curElapsed >= -0.05 ? fmtSecDec(Math.max(0.0, curSongSec)) : "before clip",
+                            clipSpanTxt));
             for (int i = 0; i < m.lyrics.size(); i++) {
                 SidecarData.LyricLine ll = m.lyrics.get(i);
                 int lt = WorldCaptionManager.lyricTickForSongSec(m, songStartTick, ll.start_sec);
                 double endSec = ll.end_sec > ll.start_sec ? ll.end_sec : (ll.start_sec + 3.5);
                 int et = WorldCaptionManager.lyricTickForSongSec(m, songStartTick, endSec);
                 boolean activeNow = curTick >= lt && curTick <= et;
+                double effStart = ll.start_sec + m.lyric_offset;
+                double effEnd = endSec + m.lyric_offset;
+                boolean inClip = effEnd > m.offset + 0.05 && effStart < clipEndSongSec - 0.05;
                 ImGuiBridge.pushID(62000 + i);
-                String row = String.format(Locale.ROOT, "[%s] %s", fmtSec(ll.start_sec), ll.text);
+                if (ImGuiBridge.smallButton("Sync")) {
+                    double prevOff = m.lyric_offset;
+                    double newOff = WorldCaptionManager.syncLyricLineToTick(m, songStartTick, ll.start_sec, curTick);
+                    // Also keep continuation handoff in sync if it points to this song
+                    MusicHandoff.Payload hNow = MusicHandoff.loadCached();
+                    if (hNow != null && m.file != null && m.file.equalsIgnoreCase(hNow.file)) {
+                        MusicHandoff.save(m, hNow.next_offset_sec, hNow.from_replay, hNow.from_replay_uuid);
+                    }
+                    boolean bigShift = Math.abs(newOff - prevOff) > 1.5 && inWorldCount > 0;
+                    lyricStatusMsg = String.format(Locale.ROOT,
+                            "Synced '%s' to playhead (Sync = %+.2fs)%s",
+                            ll.text.length() > 26 ? ll.text.substring(0, 26) + "..." : ll.text,
+                            newOff,
+                            bigShift ? " — click 'Put lyrics in 3D world' to refresh lines in this clip!" : "!");
+                }
+                ImGuiBridge.sameLine();
+                String row = String.format(Locale.ROOT, "[%s] %s", fmtSec(Math.max(0.0, effStart)), ll.text);
                 if (activeNow) {
                     ImGuiBridge.textColored(1.0f, 0.88f, 0.30f, 1.0f, "> " + row);
+                } else if (!inClip) {
+                    ImGuiBridge.textColored(0.50f, 0.52f, 0.56f, 1.0f, row);
                 } else if (ImGuiBridge.selectable(row, false)) {
                     FlashbackBridge.goToTick(lt);
                 }
@@ -1947,6 +1990,7 @@ public final class McsmPanel {
                                 + (best.hasSynced() ? " (synced)" : " (estimated)");
                         net.minecraft.client.Minecraft.getInstance().execute(() -> {
                             m.lyrics = parsed;
+                            m.lyric_offset = 0.0;
                             m.lyric_source = srcLabel;
                             lyricStatusMsg = "Auto-loaded " + parsed.size() + " "
                                     + (best.hasSynced() ? "synced" : "estimated")
@@ -2199,7 +2243,7 @@ public final class McsmPanel {
             matched.normalizeFields();
             final SidecarData.MusicConfig m = matched;
             final String track = m.track_name;
-            final double clipRelSec = Math.max(0.0, (curTick - clipStartTick) / 20.0);
+            final double clipRelSec = Math.max(0.0, FlashbackBridge.realSecondsBetween(clipStartTick, curTick));
 
             ImGuiBridge.text("Song: " + m.name);
 
@@ -2258,22 +2302,26 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("-> Playhead")) {
                 WorldCaptionManager.pushUndo("Move audio to playhead");
                 nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, curTick), "moved to playhead");
+                autoResyncSongLyrics(doc, m);
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("-> Export In")) {
                 WorldCaptionManager.pushUndo("Move audio to Export In");
                 int[] exp = FlashbackBridge.exportRange();
                 nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, exp[0]), "moved to Export In");
+                autoResyncSongLyrics(doc, m);
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("-1s")) {
                 WorldCaptionManager.pushUndo("Nudge audio -1s");
                 nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s");
+                autoResyncSongLyrics(doc, m);
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("+1s")) {
                 WorldCaptionManager.pushUndo("Nudge audio +1s");
                 nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s");
+                autoResyncSongLyrics(doc, m);
             }
 
             // 3) Quick Volume (perceptual 0-100%, auto-applies live)
@@ -2345,7 +2393,7 @@ public final class McsmPanel {
 
     private static void cutBeforePlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                           int clipStartTick, int playheadTick) {
-        double cutSec = (playheadTick - clipStartTick) / 20.0;
+        double cutSec = FlashbackBridge.realSecondsBetween(clipStartTick, playheadTick);
         if (cutSec <= 0.1) {
             timelineAudioMsg = "Move playhead AFTER clip start to cut before it";
             return;
@@ -2366,7 +2414,7 @@ public final class McsmPanel {
 
     private static void cutAfterPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                          int clipStartTick, int playheadTick) {
-        double keepSec = (playheadTick - clipStartTick) / 20.0;
+        double keepSec = FlashbackBridge.realSecondsBetween(clipStartTick, playheadTick);
         if (keepSec <= 0.2) {
             timelineAudioMsg = "Move playhead AFTER clip start to cut after it";
             return;
@@ -2386,7 +2434,7 @@ public final class McsmPanel {
 
     private static void splitAndSendToNextClip(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                                int clipStartTick, int playheadTick) {
-        double keepSec = (playheadTick - clipStartTick) / 20.0;
+        double keepSec = FlashbackBridge.realSecondsBetween(clipStartTick, playheadTick);
         if (keepSec <= 0.2) {
             timelineAudioMsg = "Move playhead AFTER clip start to split & send 2nd half";
             return;
@@ -2492,9 +2540,9 @@ public final class McsmPanel {
         if (m.clip_length > 0.01) {
             playedSec = m.clip_length;
         } else if (exp[1] > clipStartTick) {
-            playedSec = (exp[1] - clipStartTick) / 20.0;
+            playedSec = FlashbackBridge.realSecondsBetween(clipStartTick, exp[1]);
         } else if (playheadTick > clipStartTick) {
-            playedSec = (playheadTick - clipStartTick) / 20.0;
+            playedSec = FlashbackBridge.realSecondsBetween(clipStartTick, playheadTick);
         } else {
             timelineAudioMsg = "Set Export Out (O) or move playhead past clip start first";
             return;
@@ -2578,7 +2626,7 @@ public final class McsmPanel {
         WorldCaptionManager.pushUndo("Fit audio to Export range");
         int[] exp = FlashbackBridge.exportRange();
         int startTick = (clipStartTick >= exp[0] && clipStartTick < exp[1]) ? clipStartTick : exp[0];
-        double len = Math.max(0.5, (exp[1] - startTick) / 20.0);
+        double len = Math.max(0.5, FlashbackBridge.realSecondsBetween(startTick, exp[1]));
         m.clip_length = Math.round(len * 10.0) / 10.0;
         double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
         m.last_split_sec = Math.round(nextOff * 100.0) / 100.0;
@@ -2633,7 +2681,7 @@ public final class McsmPanel {
 
     private static void splitAtPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                         int clipStartTick, int playheadTick) {
-        double splitSec = (playheadTick - clipStartTick) / 20.0;
+        double splitSec = FlashbackBridge.realSecondsBetween(clipStartTick, playheadTick);
         if (splitSec <= 0.1) {
             timelineAudioMsg = "Move playhead inside the clip to split it";
             return;
@@ -2691,6 +2739,9 @@ public final class McsmPanel {
                     String err = keepExistingTicks
                             ? FlashbackBridge.updateAudioPathOnTrack(track, pathStr)
                             : FlashbackBridge.putAudioOnTrack(track, pathStr, tick, replaceMcsm);
+                    if (err.isEmpty()) {
+                        autoResyncSongLyrics(doc, m);
+                    }
                     timelineAudioMsg = err.isEmpty()
                             ? (keepExistingTicks ? "Updated '" + track + "' (waveform & export updated!)" : ("Placed '" + track + "' at tick " + tick))
                             : err;
@@ -2701,6 +2752,13 @@ public final class McsmPanel {
                 audioRendering = false;
             }
         });
+    }
+
+    private static void autoResyncSongLyrics(SidecarData.PanelDoc doc, SidecarData.MusicConfig m) {
+        if (doc == null || m == null || WorldCaptionManager.countSongLyrics(doc, m.id) <= 0) return;
+        int[] ticks = FlashbackBridge.getAudioTicksForTrack(m.track_name);
+        int startTick = ticks.length > 0 ? ticks[0] : FlashbackBridge.tickForVideoSeconds(m.start);
+        WorldCaptionManager.resyncSongLyrics(m, startTick);
     }
 
     private static void jumpToNearestBeat(SidecarData.MusicConfig m, double videoSec) {
