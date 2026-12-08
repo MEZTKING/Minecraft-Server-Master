@@ -11,7 +11,9 @@
     "FlashbackPanelMixin",
     "FlashbackMenuMixin",
     "FlashbackInputMixin",
-    "FlashbackAudioPopupMixin"
+    "FlashbackAudioPopupMixin",
+    "ReplaySummaryMixin",
+    "SelectReplayScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -26,6 +26,16 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Live MCSM Edit Details Inside Flashback's `Select Replay` Screen (`mcsm-link 0.8.8`)**:
+    - Added `ReplayDetailsOverlay.java`, `ReplaySummaryMixin.java`, and `SelectReplayScreenMixin.java` across all MC
+      versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`) so Flashback's own **Select Replay** screen shows
+      your live MCSM edit details without renaming any `.zip` file:
+      - Coloured inline summary appended onto Line 3 of every row (`Duration: 10m | [Exported] · 12 Cam · Exp 00:40 ·
+        Blow Me Away [0:00->0:30.1] · "done intro"`).
+      - Multi-line MCSM breakdown appended to the thumbnail hover tooltip (`getHoverInfo()`).
+      - Translucent right-side **MCSM Edit Details** card for the highlighted replay when open screen space permits
+        (showing Safe Copy / Original badge, Status, Keyframes, Export span, Song & exact part / continuation source,
+        Captions, Events, Exported `.mp4`, and Note).
   - **Song Part & Continued-Clip Lineage in Flashback Studio (`mcsm-link 0.8.7` + Desktop)**:
     - Added a dedicated **`Song Part / Continued From`** column in **Flashback Studio** (`mcsm/fbpanel.py`,
       `mcsm/gui.py`) showing the exact segment of each song played by every recording (e.g. `0:00→0:30.1` vs
