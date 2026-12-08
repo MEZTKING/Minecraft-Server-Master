@@ -240,6 +240,7 @@ public final class UiTooltips {
         EXACT.put("Turn Audio ON", "Enable Record Audio + Stereo AAC so your music and game sound are included in the exported .mp4.");
         EXACT.put("Put song on timeline", "Render and place your attached MCSM song directly onto Flashback's audio timeline so it exports.");
         EXACT.put("Turn No GUI OFF", "Turn OFF 'No GUI' so your Now Playing HUD and On-Screen (2D) texts render cleanly in the exported video.");
+        EXACT.put("Unhide HUD (F1)", "Turn OFF Minecraft's F1 Hide-HUD toggle so your Now Playing card and On-Screen (2D) texts appear in the export.");
         EXACT.put("1080p60 (30m)", "Recommended YouTube/Montage preset: 1920x1080, 60 FPS, MP4, H264 (AVC), 30m bitrate, SSAA off.");
         EXACT.put("1440p60 (45m)", "High-resolution 2K preset: 2560x1440, 60 FPS, MP4, H264 (AVC), 45m bitrate, SSAA off.");
         EXACT.put("4K60 (60m)", "Ultra-HD 4K preset: 3840x2160, 60 FPS, MP4, H264 (AVC), 60m bitrate, SSAA off (slower render).");

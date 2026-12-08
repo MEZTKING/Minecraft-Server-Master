@@ -3092,6 +3092,9 @@ public final class McsmPanel {
             }
         }
         boolean needsGui = hasNowPlaying || screen2dCount > 0;
+        boolean mcHideGui = net.minecraft.client.Minecraft.getInstance() != null
+                && net.minecraft.client.Minecraft.getInstance().options != null
+                && net.minecraft.client.Minecraft.getInstance().options.hideGui;
         if (cfg.no_gui && needsGui) {
             ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
                     "[FIX] No GUI is ON — this HIDES Now Playing HUD & 2D texts!");
@@ -3099,6 +3102,13 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("Turn No GUI OFF")) {
                 cfg.no_gui = false;
                 ExportHelper.saveConfig(cfg);
+            }
+        } else if (mcHideGui && needsGui) {
+            ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
+                    "[FIX] Hide HUD (F1) is ON — this HIDES Now Playing HUD & 2D texts!");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Unhide HUD (F1)")) {
+                net.minecraft.client.Minecraft.getInstance().options.hideGui = false;
             }
         } else {
             String overlayDesc = needsGui

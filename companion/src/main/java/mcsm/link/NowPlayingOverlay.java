@@ -426,7 +426,7 @@ public final class NowPlayingOverlay {
             s.normalizeFields();
             int[] ticks = FlashbackBridge.getAudioTicksForTrack(s.track_name);
             int startTick = ticks.length > 0 ? ticks[0] : FlashbackBridge.tickForVideoSeconds(s.start);
-            double elapsed = (curTick - startTick) / 20.0;
+            double elapsed = FlashbackBridge.realSecondsBetween(startTick, curTick);
             if (elapsed < -0.05) continue;
             double maxDur = s.clip_length > 0.05
                     ? s.clip_length

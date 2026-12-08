@@ -26,6 +26,17 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Fixed 3D Captions, 2D Screen Text & Now Playing HUD Missing in Video Exports (`0.8.6`)**:
+    - **Root cause:** Flashback's `ExportJob.getCurrentTickDouble()` returns ticks *relative* to
+      `ExportSettings.startTick()` (e.g. `0..809`), NOT absolute replay ticks (`6091..6900`). Whenever a clip started
+      after tick `0`, `FlashbackBridge.activeTickDouble()` returned `0..809` during export, causing all 3D/2D captions
+      and the Now Playing HUD (which use absolute replay ticks) to think they hadn't started yet.
+    - **Fix:** `FlashbackBridge.activeTickDouble()` now returns `job.getSettings().startTick() + job.getCurrentTickDouble()`
+      (matching Flashback's own `ExportJob.doExport` `applyKeyframes` calculation on `0.39.x`, `0.40.x`, and `0.43.x`).
+    - Also added `@Inject(method = "extract", at = @At("HEAD"), require = 0)` to `GameRendererMixin` so MC `26.1+`/`26.2`
+      sync 3D captions before entity extraction during export, switched `NowPlayingOverlay` elapsed time to
+      `FlashbackBridge.realSecondsBetween(...)` (accurate during timelapses/speed keyframes), and added an `F1` Hide-HUD
+      preflight guard + automatic unhide when exporting with `No GUI = OFF`.
   - **Flawless 1-Click Montage Export Helper (`0.8.5`)**:
     - Added a dedicated in-game **`Export`** tab (`ExportHelper.java`, `McsmPanel.java`, `FlashbackBridge.java`) shared
       via `%LOCALAPPDATA%\mcsm\export_config.json` across ALL Minecraft versions (`1.21.5`, `1.21.10`, `1.21.11`,

@@ -77,6 +77,8 @@ public final class FlashbackBridge {
 
     private static Method mExportIsRunning;
     private static Method mExportTickDouble;
+    private static Method mExportGetSettings;
+    private static Method mExportStartTick;
 
     private FlashbackBridge() {}
 
@@ -172,7 +174,9 @@ public final class FlashbackBridge {
                     Class<?> ej = Class.forName("com.moulberry.flashback.exporting.ExportJob");
                     mExportIsRunning = ej.getMethod("isRunning");
                     mExportTickDouble = ej.getMethod("getCurrentTickDouble");
+                    try { mExportGetSettings = ej.getMethod("getSettings"); } catch (Throwable ignored) {}
                     cExportSettings = Class.forName("com.moulberry.flashback.exporting.ExportSettings");
+                    try { mExportStartTick = cExportSettings.getMethod("startTick"); } catch (Throwable ignored) {}
                     ctorExportJob = ej.getConstructor(cExportSettings);
                     cVideoContainer = Class.forName("com.moulberry.flashback.combo_options.VideoContainer");
                     cVideoCodec = Class.forName("com.moulberry.flashback.combo_options.VideoCodec");
@@ -342,14 +346,54 @@ public final class FlashbackBridge {
         }
     }
 
+    /**
+     * Returns the current absolute replay tick (with fractional sub-tick precision).
+     *
+     * <p>CRITICAL: During Flashback video export, {@code ExportJob.getCurrentTickDouble()} is
+     * <em>relative</em> to {@code ExportSettings.startTick()} (0 .. endTick - startTick), whereas
+     * captions, songs, and Flashback keyframes use absolute replay ticks. Adding {@code startTick()}
+     * matches {@code ExportJob.doExport}'s own {@code settings.startTick() + currentTickDouble}.
+     */
     public static double activeTickDouble() {
         if (isExporting() && mExportTickDouble != null) {
             try {
                 Object job = fExportJob.get(null);
-                if (job != null) return (double) mExportTickDouble.invoke(job);
+                if (job != null) {
+                    double rel = (double) mExportTickDouble.invoke(job);
+                    int startTick = 0;
+                    if (mExportGetSettings != null && mExportStartTick != null) {
+                        Object settings = mExportGetSettings.invoke(job);
+                        if (settings != null) {
+                            startTick = (int) mExportStartTick.invoke(settings);
+                        }
+                    } else {
+                        startTick = exportRange()[0];
+                    }
+                    return startTick + rel;
+                }
             } catch (Throwable ignored) {}
         }
         return partialTick();
+    }
+
+    /**
+     * Signed real-video seconds elapsed between {@code fromTick} and {@code toTick}, using
+     * Flashback's {@code RealTimeMapping} when available (accounts for timelapses & speed keyframes).
+     */
+    public static double realSecondsBetween(double fromTick, double toTick) {
+        Object es = editorState();
+        if (es != null && fRealTimeMapping != null && mRealTimeGet != null) {
+            try {
+                if (mUpdateRealTimeMappings != null) mUpdateRealTimeMappings.invoke(es);
+                Object rtm = fRealTimeMapping.get(es);
+                if (rtm != null) {
+                    float t0 = (float) mRealTimeGet.invoke(rtm, (float) fromTick);
+                    float t1 = (float) mRealTimeGet.invoke(rtm, (float) toTick);
+                    return (double) (t1 - t0) / 20.0;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return (toTick - fromTick) / 20.0;
     }
 
     public static int[] exportRange() {
@@ -1593,6 +1637,12 @@ public final class FlashbackBridge {
         ensureResolved();
         if (isExporting()) return "An export is already running!";
         try {
+            if (!noGui) {
+                net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+                if (mc != null && mc.options != null && mc.options.hideGui) {
+                    mc.options.hideGui = false;
+                }
+            }
             syncFlashbackExportDefaults(width, height, fps, bitrateMbps, recordAudio, stereoAudio,
                     noGui, ssaa, resetRng,
                     outputPath.getParent() != null ? outputPath.getParent().toString() : "",

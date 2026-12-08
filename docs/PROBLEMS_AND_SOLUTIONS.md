@@ -106,3 +106,13 @@ A complete log of the real-world issues hit while building and using **Minecraft
   - Added **1-click `▶ Open in Flashback`** (toolbar, Double-Click, Enter, right-click menu on Flashback Studio, and wired into **Find Moments -> `▶ Watch in Flashback`**).
   - If that exact Minecraft instance is **already running**, MCSM calls `POST /open-replay` on `mcsm-link` to switch straight into that replay immediately (refusing safely if connected to a multiplayer server).
   - If **not running yet**, MCSM writes `<flashback>/mcsm/auto_open.json` and launches that exact PrismLauncher instance; as soon as Minecraft reaches the title screen, `mcsm-link` consumes the trigger and calls `Flashback.openReplayWorld(Path)` automatically.
+
+---
+
+### 10. 3D/2D Text & "Now Playing" HUD Showed in Live Preview but Disappeared in Exported `.mp4`
+- **Problem:** When exporting a clip whose Export In (`startTick`) was greater than `0` (e.g., `ticks 6091..6900`), Flashback exported the video and music fine, but both in-world 3D captions and the Now Playing music card did not appear in the exported `.mp4`.
+- **Root Cause:** Bytecode inspection of `ExportJob.doExport` across Flashback `0.39.10`, `0.40.0`, and `0.43.6` revealed that `ExportJob.getCurrentTickDouble()` returns ticks **relative** to `ExportSettings.startTick()` (`0.0 .. endTick - startTick`), NOT absolute replay ticks — Flashback itself always computes `settings.startTick() + currentTickDouble` when calling `EditorState.applyKeyframes(...)`. Meanwhile `FlashbackBridge.activeTickDouble()` returned raw `getCurrentTickDouble()`, so captions/songs at tick `6160..6900` never triggered during `0..809`. Additionally, on MC `26.1+`/`26.2`, `GameRenderer` runs `extract(...)` before `render(...)`.
+- **Solution (`mcsm-link 0.8.6`):**
+  - Updated `FlashbackBridge.activeTickDouble()` to return `job.getSettings().startTick() + job.getCurrentTickDouble()` during export.
+  - Added `@Inject(method = "extract", at = @At("HEAD"), require = 0)` to `GameRendererMixin` alongside `renderLevel` so MC `26.1+` and `26.2` sync 3D captions before entity extraction.
+  - Switched `NowPlayingOverlay` elapsed time to `FlashbackBridge.realSecondsBetween(...)` (timelapse/speed-accurate) and added an `F1` Hide-HUD preflight warning + automatic unhide when exporting with `No GUI = OFF`.
