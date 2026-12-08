@@ -209,6 +209,7 @@ public final class UiTooltips {
         EXACT.put("Chat", "Filter server log events to chat messages only.");
         EXACT.put("X", "Remove this item.");
         EXACT.put("Cancel (Esc)", "Close this popup without adding a keyframe (or press Esc).");
+        EXACT.put("Show uncommon / advanced controls", "Expand less-common shortcuts: extra keyframe hotkeys (R/E/H/V/G/L/T/F), tick stepping, snap-dragging, copy/paste keyframes & Mouse Move extras.");
         EXACT.put("Unlock editing on this original anyway (not recommended)", "Bypass the read-only guard on an Original replay (making a Safe Copy in MCSM is safer!).");
 
         // Keyframe 1-key shortcut buttons inside Keys & Guide

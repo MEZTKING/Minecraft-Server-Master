@@ -463,93 +463,79 @@ class App(ttk.Frame):
         txt.tag_configure("tip", font=("Segoe UI", 9, "italic"), foreground="#57606a", spacing1=2, spacing3=6)
 
         sections = [
-            ("h1", "1. YOUR SIMPLE 4-STEP MONTAGE WORKFLOW\n"),
+            ("h1", "1. COMMON GOTCHAS (DON'T GET CAUGHT BY THESE!)\n"),
+            ("h2", "Exporting Video in Flashback (File -> Export Video):\n"),
+            ("",   "  • ✅ TICK 'Record Audio' — without it, your exported .mp4 will be completely silent!\n"
+                   "  • ⬜ LEAVE 'No GUI' UNCHECKED — Flashback hides vanilla hotbar/chat automatically,\n"
+                   "    and leaving 'No GUI' unchecked lets your 'Now Playing' card & On-Screen (2D) texts render!\n"
+                   "  • Recommended settings (use the same on every clip):\n"
+                   "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 25m–30m  |  SSAA off\n"),
+            ("h2", "Why are there TWO Undo / Redo shortcuts?\n"),
+            ("key", "  Ctrl + Z / Ctrl + Y"), ("", "  Undoes/redoes FLASHBACK keyframes (Camera, FOV, Speed, etc.)\n"),
+            ("key", "  Alt + Z  / Alt + Y "), ("", "  True MCSM Undo/Redo (audio cuts, splits, volume, 3D/2D texts, HUD!)\n"),
+            ("h2", "Text cut off by cave walls or blocks?\n"),
+            ("",   "  • Tick 'In front of blocks' (keeps 3D text in world, renders over all blocks!)\n"
+                   "  • OR click '+ On-screen (2D)' / switch Display to 'On Screen (2D)' for crisp screen text.\n"),
+            ("h2", "Continuing ONE song seamlessly across Clip 1 -> Clip 2:\n"),
+            ("",   "  • On Clip 1: click 'Split -> next clip' or 'Send rest -> next clip' (in Music & Beats\n"
+                   "    or by right-clicking the audio waveform on Flashback's timeline).\n"
+                   "  • On Clip 2 (even a different MC version!): click '+ Continue <song> @ mm:ss.s'.\n"
+                   "  • Full original audio is NEVER lost — use '+ Add back start/end', '+5s', or 'Uncut full'.\n\n"),
+
+            ("h1", "2. SIMPLE 4-STEP MONTAGE WORKFLOW\n"),
             ("",   "Step 1 — Find Moments (MCSM -> Find Moments tab)\n"
-                   "  • Filter by Year (2026 or 2025), Kind, Player, or Search.\n"
-                   "  • Press K (Keep) on moments you want, M (Maybe) for later, S (Skip) to hide.\n"
-                   "  • Click '▶ Watch in Flashback' (or press Enter / Double-Click) — MCSM cuts a fast\n"
-                   "    trimmed Safe Copy, syncs events, and launches the right Minecraft version for you.\n\n"
-                   "Step 2 — Film & Edit That Clip (Inside Flashback in Minecraft)\n"
-                   "  • Edit directly inside Flashback on the Safe Copy (originals stay untouched).\n"
-                   "  • Set up your Camera keyframes, add 3D In-World Texts / Lyrics, and optional clip music.\n"
-                   "  • Export your finished clip from Flashback (File -> Export) into one folder\n"
-                   "    (e.g. Documents\\2026-clips\\) numbered in order: 01_Opening.mp4, 02_Fight.mp4, ...\n\n"
-                   "Step 3 — Repeat for each Kept moment.\n\n"
-                   "Step 4 — Glue Everything Together (MCSM -> Montage tab)\n"
-                   "  • Do this AT THE END once you have exported your .mp4 clips!\n"
-                   "  • Click 'Import folder…' (or '+ Add exported .mp4(s)…'), arrange with ▲ / ▼,\n"
-                   "    double-click any clip to set its cut transition & game audio volume.\n"
-                   "  • Click '+ Add chapter song…' to run continuous songs smoothly across clip ranges\n"
-                   "    (e.g. Song 1 across Clips 1–5, Song 2 across Clips 6–12).\n"
-                   "  • Click 'Render Final Montage (.mp4)…' (or export a DaVinci Resolve .fcpxml timeline).\n"),
-            ("tip", "Tip: You do NOT need to click '+ Send to Montage' before editing — only use it if you want a to-do checklist. Flashback Studio is just for installing/updating the add-on or deleting old safe copies.\n"),
+                   "  • Filter by Year (2025 or 2026), Kind, Player, or Search.\n"
+                   "  • Press K (Keep), M (Maybe), S (Skip). Click '▶ Watch in Flashback' (or Enter) —\n"
+                   "    MCSM cuts a fast Safe Copy and opens it straight in the matching Minecraft version.\n\n"
+                   "Step 2 — Edit & Export That Clip (Inside Flashback in Minecraft)\n"
+                   "  • Film your camera path (press K to drop keyframes), add 3D/2D texts & music.\n"
+                   "  • Press I (Export Start) & O (Export End), then File -> Export Video (tick Record Audio!).\n"
+                   "  • Save numbered .mp4s in one folder (e.g. Documents\\2025-clips\\01_Intro.mp4, 02_Fight.mp4).\n"
+                   "  • Mark the clip 'Done' with a quick Note in Flashback Studio so you track progress.\n\n"
+                   "Step 3 — Repeat for each Kept clip.\n\n"
+                   "Step 4 — Stitch Together AT THE END (MCSM -> Montage tab)\n"
+                   "  • Click 'Import folder…' to load your numbered .mp4 clips in order.\n"
+                   "  • If songs are already baked into your Flashback exports, use 'Hard cut' between clips\n"
+                   "    that continue the same song (and skip adding extra Montage songs over those clips).\n"
+                   "  • Click 'Render Final Montage (.mp4)…' (or export DaVinci Resolve .fcpxml).\n"),
+            ("tip", "Tip: Open MCSM.bat runs live changes immediately; your installed .exe updates via 'Check now -> Update'. Both share 100% of your data.\n"),
 
-            ("h1", "2. HOW TO SET UP CAMERAS & EXPORT IN FLASHBACK\n"),
-            ("",   "Moving the camera in the Flashback viewport:\n"
-                   "  • Left-Click & Hold in the 3D view + move mouse  ->  Look around\n"
-                   "  • W / A / S / D                                  ->  Fly horizontally\n"
-                   "  • Space / Shift                                  ->  Fly up / down\n"
-                   "  • Mouse Wheel (while flying)                     ->  Faster / slower fly speed\n"
-                   "  • Right-Click a player                           ->  Spectate / follow them\n\n"
-                   "Animating a smooth Camera Path (4 quick steps):\n"
-                   "  1. Scrub the timeline to where your clip starts and press  I  (sets blue Export Start).\n"
-                   "  2. Fly to your starting camera angle and press  K  (MCSM hotkey — works on ALL MC\n"
-                   "     versions! Auto-creates the Camera track if needed, or click  +  on Camera).\n"
-                   "  3. Scrub forward a few seconds, fly to your next angle, and press  K  again.\n"
-                   "     Flashback automatically draws a smooth yellow flight path between keyframes!\n"
-                   "     (Right-click any keyframe dot to switch Smooth / Linear / Hold or delete it.)\n"
-                   "  4. Scrub to where your clip ends, press  O  (sets Export End), then File -> Export.\n"),
-            ("tip", "Tip: Press K anywhere in Flashback (as long as you aren't typing in a text box) to drop a Camera Keyframe on 1.21.5–26.2! On 26.1+, Flashback also has a Keybinds button on the top menu bar.\n"),
-
-            ("h1", "3. FLASHBACK & MCSM KEYFRAME HOTKEYS (ALL MC VERSIONS)\n"),
-            ("h2", "MCSM 1-Key Keyframe Shortcuts (works on 1.21.5–26.2; auto-creates tracks!):\n"),
-            ("key", "  K"), ("", "                  Add Camera Keyframe (instant)\n"),
-            ("key", "  R"), ("", "                  Add Camera Orbit Keyframe\n"),
-            ("key", "  E"), ("", "                  Add Track Entity Keyframe\n"),
-            ("key", "  H"), ("", "                  Add Camera Shake Keyframe\n"),
-            ("key", "  V"), ("", "                  Add FOV Keyframe\n"),
-            ("key", "  G"), ("", "                  Add Speed Keyframe\n"),
-            ("key", "  L"), ("", "                  Add Timelapse Keyframe (1st = instant start)\n"),
-            ("key", "  T"), ("", "                  Add Time of Day Keyframe\n"),
-            ("key", "  F"), ("", "                  Add Freeze Keyframe\n\n"),
-            ("h2", "Flashback Editor Defaults:\n"),
-            ("key", "  P"), ("", "                  Play / Pause replay\n"),
-            ("key", "  Left / Right"), ("", "       Step 1 tick back / forward (hold Ctrl for 5 ticks)\n"),
-            ("key", "  Up / Down"), ("", "          Jump to next / previous keyframe or In/Out mark\n"),
-            ("key", "  I  /  Ctrl + I"), ("", "     Mark Export Start (In)  /  Clear In\n"),
-            ("key", "  O  /  Ctrl + O"), ("", "     Mark Export End (Out)   /  Clear Out\n"),
-            ("key", "  =  /  -"), ("", "            Zoom timeline in / out (or Scroll on timeline)\n"),
-            ("key", "  Ctrl + Scroll"), ("", "      Scroll timeline left / right\n"),
-            ("key", "  Ctrl + Scrub"), ("", "       Hold Ctrl while scrubbing to preview camera/keyframes live\n"),
-            ("key", "  Shift + Drag"), ("", "       Hold Shift while scrubbing/dragging to snap to keyframes\n"),
-            ("key", "  Ctrl + C / Ctrl + V"), ("", " Copy / Paste selected keyframes\n"),
+            ("h1", "3. COMMON CONTROLS (YOU WILL USE THESE EVERY CLIP)\n"),
+            ("h2", "Camera, Flying & Playback (Inside Flashback):\n"),
+            ("key", "  Hold LMB + Mouse"), ("", "    Look around in 3D view\n"),
+            ("key", "  W A S D / Space / Shift"), ("", " Fly horizontally / up / down  (Scroll = fly speed)\n"),
+            ("key", "  Right-Click player"), ("", "  Spectate / follow them (no camera keyframes needed!)\n"),
+            ("key", "  K  (MCSM)"), ("", "           Drop a Camera Keyframe right here (ALL MC versions!)\n"),
+            ("key", "  P"), ("", "                   Play / Pause replay\n"),
+            ("key", "  I  /  O"), ("", "             Mark Export Start (In)  /  Export End (Out)\n"),
+            ("key", "  Ctrl + Scrub"), ("", "        Hold Ctrl while dragging playhead to preview camera live\n"),
+            ("key", "  =  /  -  (Scroll)"), ("", "   Zoom timeline in / out   |   Ctrl + Scroll = scroll timeline\n"),
             ("key", "  Ctrl + Z / Ctrl + Y"), ("", " Undo / Redo Flashback keyframes\n"),
-            ("key", "  Alt + Z / Alt + Y"), ("", "   True MCSM Undo / Redo (audio cuts, splits, volume, 3D text, HUD)\n"),
-            ("key", "  Del / Backspace"), ("", "    Delete selected keyframe(s)\n"),
-            ("key", "  F1"), ("", "                 Hide / Show Flashback UI overlays\n\n"),
+            ("key", "  Alt + Z  / Alt + Y "), ("", " True MCSM Undo / Redo (audio cuts, splits, volume, texts, HUD)\n"),
+            ("h2", "Quick Audio & 3D Text Controls:\n"),
+            ("",   "  • Right-click ANY audio waveform on Flashback's timeline -> Cut BEFORE/AFTER playhead,\n"
+                   "    Split -> next clip, Add back cut audio, Move, Volume, Fades, or Duck 4s.\n"
+                   "  • 'Move with Mouse' on a 3D caption: LMB Drag = slide smoothly (zero teleport!), Shift+Click\n"
+                   "    = snap to block, Scroll = closer/further, Right-Click = finish & save.\n"
+                   "  • Hover over ANY button in MCSM (desktop or in-game) for an instant tooltip!\n\n"),
 
-            ("h1", "4. MCSM PANEL INSIDE FLASHBACK (Top Bar -> MCSM)\n"),
-            ("h2", "In-World 3D Captions & Mouse Move:\n"),
-            ("",   "  • '+ Place where I'm looking'  ->  Drops a world-anchored 3D text where you aim.\n"
-                   "  • '+ Group'                    ->  Organize texts into Intro, Meeting, Fighting, Outro...\n"
-                   "  • '+ Cut here & next'          ->  Ends current text at playhead & chains the next one.\n"
-                   "  • 'Appear Here (Now)' / 'End Here (Now)'  ->  1-click timing for linked follow-up texts.\n"
-                   "  • 'Move with Mouse' (zero teleport!):\n"
-                   "       Left-Click & Drag   = slide smoothly from its exact current spot\n"
-                   "       Shift + Left-Click  = snap straight onto a block top or wall face\n"
-                   "       Scroll              = pull closer / push further in place\n"
-                   "       Ctrl + Scroll       = resize  |  Alt + Scroll = rotate yaw\n"
-                   "       Right-Click         = finish & save  |  'Revert' = undo move\n"),
-            ("h2", "Music & 3D Synced Lyrics:\n"),
-            ("",   "  • '+ Add song…' adds multiple songs on separate Flashback timeline tracks.\n"
-                   "  • Volume slider (0–100%) auto-updates Flashback's timeline & waveform live.\n"
-                   "  • Tick 'In-World Lyrics (optional)' -> 'Auto-find synced' -> 'Put lyrics in 3D world'\n"
-                   "    (places synced lyrics along your Camera Path in their own 'Lyrics' group!).\n\n"),
-
-            ("h1", "5. MCSM DESKTOP APP HOTKEYS\n"),
-            ("key", "  Find Moments table:"), ("", "   K = Keep  |  M = Maybe  |  S = Skip  |  Enter / Double-Click = Watch in Flashback\n"),
-            ("key", "  Timeline bar:"), ("", "         Click anywhere on the dark timeline bar to jump to that date\n"),
-            ("key", "  Flashback Studio:"), ("", "     Shift/Ctrl+Click + Delete = delete selected Safe Copies (originals protected)\n"),
+            ("h1", "4. UNCOMMON / ADVANCED CONTROLS (ONLY WHEN YOU NEED THEM)\n"),
+            ("h2", "Extra 1-Key Flashback Keyframes (ALL MC versions via MCSM — ignored while typing):\n"),
+            ("key", "  R"), ("", "   Camera Orbit       "), ("key", "E"), ("", "   Track Entity       "), ("key", "H"), ("", "   Camera Shake\n"),
+            ("key", "  V"), ("", "   FOV                "), ("key", "G"), ("", "   Speed              "), ("key", "L"), ("", "   Timelapse (1st = instant)\n"),
+            ("key", "  T"), ("", "   Time of Day        "), ("key", "F"), ("", "   Freeze\n"),
+            ("h2", "Fine Timeline Editing:\n"),
+            ("key", "  Left / Right Arrow"), ("", "  Step 1 tick back / forward (hold Ctrl for 5 ticks)\n"),
+            ("key", "  Up / Down Arrow"), ("", "     Jump to next / previous keyframe or In/Out mark\n"),
+            ("key", "  Shift + Drag"), ("", "        Snap playhead or keyframe onto other keyframes\n"),
+            ("key", "  Ctrl + I / Ctrl + O"), ("", " Clear Export In / Export Out\n"),
+            ("key", "  Ctrl + C / Ctrl + V"), ("", " Copy / Paste selected keyframes\n"),
+            ("key", "  Del / Backspace"), ("", "     Delete selected keyframe(s)\n"),
+            ("key", "  F1"), ("", "                  Hide / Show Flashback UI overlays\n"),
+            ("h2", "3D Text Extras & Desktop App Shortcuts:\n"),
+            ("key", "  Mouse Move extras:"), ("", "  Ctrl + Scroll = resize  |  Alt + Scroll = rotate yaw  |  Revert = cancel\n"),
+            ("key", "  Find Moments tab:"), ("", "   K = Keep  |  M = Maybe  |  S = Skip  |  Enter/Dbl-Click = Watch in Flashback\n"),
+            ("key", "  Flashback Studio:"), ("", "   Enter/Dbl-Click = Open in Flashback  |  Right-Click = Folder/Note/Continue  |  Del = Delete Safe Copy\n"),
         ]
         for tag, content in sections:
             if tag:

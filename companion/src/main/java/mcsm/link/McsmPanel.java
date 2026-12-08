@@ -38,6 +38,7 @@ public final class McsmPanel {
     private static boolean showLyricsOptional = false;
     private static boolean showNowPlayingOpts = false;
     private static boolean showNowPlayingAdvanced = false;
+    private static boolean showUncommonGuide = false;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -2699,62 +2700,67 @@ public final class McsmPanel {
             ImGuiBridge.endChild();
             return;
         }
-        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "MCSM KEYFRAME HOTKEYS (ALL MC VERSIONS)");
-        for (int i = 0; i < KF_SHORTCUTS.length; i++) {
-            KfShortcut s = KF_SHORTCUTS[i];
-            ImGuiBridge.pushID(9100 + i);
-            if (ImGuiBridge.smallButton(s.keyLabel)) {
-                triggerKeyframeShortcut(s);
-            }
-            ImGuiBridge.sameLine();
-            ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-14s", s.label));
-            ImGuiBridge.sameLine();
-            ImGuiBridge.textWrapped(s.desc);
-            ImGuiBridge.popID();
-        }
-        ImGuiBridge.textColored(0.70f, 0.70f, 0.75f, 1.0f, "Click any key button above or press the key while flying (ignored while typing).");
-
-        ImGuiBridge.separator();
-        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "FLASHBACK TIMELINE & PLAYBACK");
-        drawKeyRow("P", "Play / Pause replay");
-        drawKeyRow("Left / Right", "Step 1 tick (Ctrl = 5 ticks)");
-        drawKeyRow("Up / Down", "Jump to next / prev keyframe");
-        drawKeyRow("I  /  Ctrl+I", "Mark / Clear Export Start (In)");
-        drawKeyRow("O  /  Ctrl+O", "Mark / Clear Export End (Out)");
-        drawKeyRow("=  /  -  (Scroll)", "Zoom timeline in / out");
-        drawKeyRow("Ctrl + Scroll", "Scroll timeline left / right");
-        drawKeyRow("Ctrl + Scrub", "Preview keyframes while scrubbing");
-        drawKeyRow("Shift + Drag", "Snap playhead or keyframe");
-        drawKeyRow("Ctrl+C / Ctrl+V", "Copy / Paste selected keyframes");
-        drawKeyRow("Ctrl+Z / Ctrl+Y", "Undo / Redo Flashback keyframes");
-        drawKeyRow("Alt+Z / Alt+Y", "True MCSM Undo / Redo (audio, cuts, text, HUD!)");
-        drawKeyRow("Del / Backspace", "Delete selected keyframe(s)");
-        drawKeyRow("F1", "Hide / Show Flashback UI overlays");
-
-        ImGuiBridge.separator();
-        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "CAMERA & FLYING");
-        drawKeyRow("K  (MCSM hotkey)", "Drop Camera Keyframe here (all MC vers!)");
+        // 1) COMMON CONTROLS (every single clip)
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "COMMON CONTROLS (EVERY CLIP)");
         drawKeyRow("Hold LMB + Mouse", "Look around in 3D view");
-        drawKeyRow("W A S D", "Fly horizontally");
-        drawKeyRow("Space / Shift", "Fly up / down");
-        drawKeyRow("Scroll (flying)", "Faster / slower fly speed");
+        drawKeyRow("WASD / Space / Shift", "Fly  (Scroll = fly speed)");
         drawKeyRow("Right-Click player", "Spectate / follow them");
-        ImGuiBridge.textColored(0.70f, 0.70f, 0.75f, 1.0f, "Tip: On 26.1+ you can also bind keys in top bar -> Keybinds.");
+        drawKeyRow("K  (MCSM)", "Drop Camera Keyframe here (all MC vers!)");
+        drawKeyRow("P", "Play / Pause replay");
+        drawKeyRow("I  /  O", "Mark Export Start (In) / End (Out)");
+        drawKeyRow("Ctrl + Scrub", "Preview camera live while scrubbing");
+        drawKeyRow("= / -  (Scroll)", "Zoom timeline  |  Ctrl+Scroll = pan");
+        drawKeyRow("Ctrl+Z / Ctrl+Y", "Undo / Redo Flashback keyframes");
+        drawKeyRow("Alt+Z  / Alt+Y", "True MCSM Undo/Redo (audio, text, HUD!)");
 
+        // 2) DON'T GET CAUGHT BY THESE! (confusing gotchas)
         ImGuiBridge.separator();
-        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "QUICK 4-STEP CAMERA PATH & EXPORT");
-        ImGuiBridge.textWrapped("1. Scrub to clip start -> press I (sets Export Start).");
-        ImGuiBridge.textWrapped("2. Fly to starting angle -> press K (auto-creates Camera track!).");
-        ImGuiBridge.textWrapped("3. Scrub forward, move camera -> press K again (right-click dots for Smooth/Linear/Hold).");
-        ImGuiBridge.textWrapped("4. Scrub to clip end -> press O (Export End) -> File -> Export Video.");
+        ImGuiBridge.textColored(1.0f, 0.68f, 0.35f, 1.0f, "IMPORTANT GOTCHAS & EXPORT CHECKLIST");
+        ImGuiBridge.textWrapped("• Export (File -> Export Video): ALWAYS tick 'Record Audio' (otherwise silent!) and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!). Best: 1920x1080, 60 FPS, MP4, H264, 25m-30m, SSAA off.");
+        ImGuiBridge.textWrapped("• 2 Undos: Ctrl+Z = Flashback keyframes; Alt+Z = MCSM audio cuts, splits, volume, captions & HUD.");
+        ImGuiBridge.textWrapped("• Text clipped by walls? Tick 'In front of blocks' or switch to 'On Screen (2D)'.");
+        ImGuiBridge.textWrapped("• Continue song on Clip 2: click 'Split -> next clip' or 'Send rest -> next clip', then click '+ Continue' in your next recording! Full audio is never lost (use '+ Add back').");
+        ImGuiBridge.textWrapped("• Audio waveform right-click: right-click any audio clip on Flashback's timeline for 1-click Cut, Split, Add Back, Volume, Fades & Duck!");
+        ImGuiBridge.textWrapped("• Hover over ANY button in MCSM for a tooltip explaining what it does.");
 
+        // 3) UNCOMMON / ADVANCED CONTROLS (collapsible so the everyday guide stays clean!)
         ImGuiBridge.separator();
-        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "MCSM 3D TEXT (MOVE WITH MOUSE)");
-        drawKeyRow("LMB Drag", "Slide smoothly from current spot");
-        drawKeyRow("Shift + Click", "Snap onto block top or wall");
-        drawKeyRow("Scroll", "Pull closer / push further");
-        drawKeyRow("Ctrl / Alt + Scroll", "Resize  /  Rotate yaw");
-        drawKeyRow("Right-Click", "Finish & save (Revert = undo)");
+        if (ImGuiBridge.checkbox("Show uncommon / advanced controls", showUncommonGuide)) {
+            showUncommonGuide = !showUncommonGuide;
+        }
+        if (showUncommonGuide) {
+            ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "EXTRA 1-KEY KEYFRAMES (ALL MC VERSIONS)");
+            for (int i = 0; i < KF_SHORTCUTS.length; i++) {
+                KfShortcut s = KF_SHORTCUTS[i];
+                ImGuiBridge.pushID(9100 + i);
+                if (ImGuiBridge.smallButton(s.keyLabel)) {
+                    triggerKeyframeShortcut(s);
+                }
+                ImGuiBridge.sameLine();
+                ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-14s", s.label));
+                ImGuiBridge.sameLine();
+                ImGuiBridge.textWrapped(s.desc);
+                ImGuiBridge.popID();
+            }
+
+            ImGuiBridge.separator();
+            ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "FINE TIMELINE EDITING");
+            drawKeyRow("Left / Right", "Step 1 tick (Ctrl = 5 ticks)");
+            drawKeyRow("Up / Down", "Jump to next / prev keyframe");
+            drawKeyRow("Shift + Drag", "Snap playhead or keyframe");
+            drawKeyRow("Ctrl+I / Ctrl+O", "Clear Export In / Export Out");
+            drawKeyRow("Ctrl+C / Ctrl+V", "Copy / Paste selected keyframes");
+            drawKeyRow("Del / Backspace", "Delete selected keyframe(s)");
+            drawKeyRow("F1", "Hide / Show Flashback UI overlays");
+
+            ImGuiBridge.separator();
+            ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "MCSM 3D TEXT (MOVE WITH MOUSE)");
+            drawKeyRow("LMB Drag", "Slide smoothly from current spot");
+            drawKeyRow("Shift + Click", "Snap onto block top or wall");
+            drawKeyRow("Scroll", "Pull closer / push further");
+            drawKeyRow("Ctrl / Alt + Scroll", "Resize  /  Rotate yaw");
+            drawKeyRow("Right-Click", "Finish & save (Revert = undo)");
+        }
 
         ImGuiBridge.endChild();
     }

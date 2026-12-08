@@ -2,7 +2,7 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.8.3` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
+`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.8.4` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
 with live 3D captions, hover tooltips on every in-game button & toggle, True End-to-End Undo/Redo (`Alt+Z`/`Alt+Y` covering captions, lyrics, Now Playing HUD, AND
 Flashback timeline audio cuts/splits/volume/fades/EQ), rich styles/animations, follow-up linking & `+ Cut here & next`,
 caption groups, non-teleporting Mouse Move, multi-song Flashback timeline editing with perceptual 0–100% live-applied

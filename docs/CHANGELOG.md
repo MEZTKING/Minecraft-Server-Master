@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Reorganized Guides: Common vs Uncommon Controls + Confusing Gotchas (`0.8.4`)**: updated both the desktop
+    **Guide & Hotkeys** (`mcsm/gui.py`) and in-game **`Keys & Guide`** tab (`McsmPanel.java`) to front-load the most
+    confusing pitfalls (tick `Record Audio`, leave `No GUI` unchecked, `Ctrl+Z` vs `Alt+Z` Undo, continuing songs across
+    clips, text clipping fixes, when to use Montage) and cleanly separate everyday **Common Controls** from collapsible
+    **Uncommon / Advanced Controls**.
   - **In-Front-of-Blocks 3D Text, On-Screen (2D) Text Mode & Zero-Fade Chaining (`0.8.3`)**:
     - Added **`In front of blocks`** toggle (`see_through` / `FLAG_SEE_THROUGH`) on every 3D caption so cave walls or
       terrain never clip through text.
