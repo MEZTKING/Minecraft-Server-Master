@@ -26,6 +26,16 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Song Part & Continued-Clip Lineage in Flashback Studio (`mcsm-link 0.8.7` + Desktop)**:
+    - Added a dedicated **`Song Part / Continued From`** column in **Flashback Studio** (`mcsm/fbpanel.py`,
+      `mcsm/gui.py`) showing the exact segment of each song played by every recording (e.g. `0:00→0:30.1` vs
+      `↪ 0:30.1→0:44.2 (from FirstMirror7097…)`).
+    - Persists `continued_from` + `continued_from_uuid` in both Java (`SidecarData.java`, `MusicHandoff.java`,
+      `McsmPanel.java`) and Python (`fbpanel.attach_handoff_to_copy`), AND automatically detects continuation chains on
+      existing recordings by matching song identity + timestamp (`±2.0s`).
+    - **Selected Replay Details** shows the full song segment (`[0:30.1 → 0:44.2 of 3:25.3]`) plus both
+      `continued from '...'` and `continues in → '...'`; right-click menu adds 1-click **`↩ Jump to previous clip`** and
+      **`↪ Jump to next clip`**; Status filter adds **`Continued clips`**.
   - **Flashback Studio Year Separation & Find-Moments-Style Filters (`mcsm/fbpanel.py`, `mcsm/gui.py`)**:
     - `fbpanel.list_panels()` now extracts each replay's exact `year` (`2025`, `2026`, ...), `date_label`
       (`2025-11-14 20:40`), and `sort_ts` (from filename/title date, matched server archive timestamp, or zip metadata

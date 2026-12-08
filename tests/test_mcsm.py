@@ -7803,6 +7803,24 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(by_u["u-2025"]["date_label"], "2025-11-14 20:40")
             self.assertEqual(by_u["u-2026"]["year"], "2026")
             self.assertEqual(by_u["u-2026"]["date_label"], "2026-05-24 18:49")
+
+            # Song part & continuation auto-linking across clips
+            fbpanel.save_panel(fb_dir, "u-2025", {
+                "songs": [{"name": "Blow Me Away.flac", "offset": 0.0, "clip_length": 30.1,
+                           "duration": 205.3, "speed": 1.0, "last_split_sec": 30.1}]
+            })
+            fbpanel.save_panel(fb_dir, "u-2026", {
+                "songs": [{"name": "Blow Me Away.flac", "offset": 30.1, "clip_length": 14.2,
+                           "duration": 205.3, "speed": 1.0}]
+            })
+            panels2 = fbpanel.list_panels([{"path": fb_dir, "name": "Flashback 1.21.10", "mc": "1.21.10"}])
+            by_u2 = {p["uuid"]: p for p in panels2}
+            self.assertEqual(by_u2["u-2025"]["song_part_label"], "0:00→0:30.1")
+            self.assertEqual(by_u2["u-2025"]["continued_in"], "Meeting Room")
+            self.assertTrue(by_u2["u-2026"]["is_continued"])
+            self.assertEqual(by_u2["u-2026"]["continued_from"], "2025-11-14 20.40 — Intro")
+            self.assertIn("0:30.1→0:44.3", by_u2["u-2026"]["song_part_label"])
+            self.assertIn("from Intro", by_u2["u-2026"]["song_part_label"])
         finally:
             if old_m is None:
                 os.environ.pop("MCSM_MONTAGES_DIR", None)

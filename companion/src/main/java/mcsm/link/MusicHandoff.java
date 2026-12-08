@@ -44,6 +44,7 @@ public final class MusicHandoff {
         public String lyric_source = "";
         public double lyric_offset = 0.0;
         public String from_replay = "";
+        public String from_replay_uuid = "";
         public String saved_at = "";
     }
 
@@ -66,6 +67,10 @@ public final class MusicHandoff {
     }
 
     public static Payload save(SidecarData.MusicConfig m, double nextOffsetSec, String fromReplay) {
+        return save(m, nextOffsetSec, fromReplay, WorldCaptionManager.getActiveReplayUuid());
+    }
+
+    public static Payload save(SidecarData.MusicConfig m, double nextOffsetSec, String fromReplay, String fromReplayUuid) {
         if (m == null || m.file == null || m.file.isBlank()) return null;
         Payload p = new Payload();
         p.file = m.file;
@@ -91,6 +96,7 @@ public final class MusicHandoff {
         p.lyric_source = m.lyric_source != null ? m.lyric_source : "";
         p.lyric_offset = m.lyric_offset;
         p.from_replay = fromReplay != null ? fromReplay : "";
+        p.from_replay_uuid = fromReplayUuid != null ? fromReplayUuid : "";
         p.saved_at = Instant.now().toString();
         try {
             Path dst = handoffPath();

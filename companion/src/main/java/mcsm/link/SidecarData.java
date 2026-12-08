@@ -242,6 +242,8 @@ public final class SidecarData {
         public String added_at = "";
         public double last_split_sec = -1.0; // remembered non-destructive split/cut point in song seconds
         public int last_split_tick = -1;     // remembered timeline tick of last split/cut
+        public String continued_from = "";      // replay name this song continuation came from
+        public String continued_from_uuid = ""; // replay UUID this song continuation came from
         public double lyric_offset = 0.0; // fine-tune synced lyrics earlier/later in seconds
         public String lyric_source = "";
         public List<LyricLine> lyrics = new ArrayList<>();
@@ -253,6 +255,8 @@ public final class SidecarData {
             if (ducks == null) ducks = new ArrayList<>();
             if (lyrics == null) lyrics = new ArrayList<>();
             if (lyric_source == null) lyric_source = "";
+            if (continued_from == null) continued_from = "";
+            if (continued_from_uuid == null) continued_from_uuid = "";
             if (fade_curve == null || fade_curve.isEmpty()) fade_curve = "smooth";
             if (muffle == null || muffle.isEmpty()) muffle = "off";
             if (speed < 0.5 || speed > 2.0) speed = 1.0;

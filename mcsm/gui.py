@@ -1398,7 +1398,7 @@ class App(ttk.Frame):
         self.vid_type_cb.pack(side="left", padx=(0, 3))
         self.vid_status_flt_cb = ttk.Combobox(
             vflt, textvariable=self.vid_status_flt_var, state="readonly", width=15,
-            values=["All statuses", "Active (not Done)", "Has Song / Edits", "Exported", "Done",
+            values=["All statuses", "Active (not Done)", "Has Song / Edits", "Continued clips", "Exported", "Done",
                     "Planned", "Editing", "Nearly Done", "Unmarked"],
         )
         self.vid_status_flt_cb.pack(side="left", padx=(0, 3))
@@ -1421,22 +1421,23 @@ class App(ttk.Frame):
         tbl_frame.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
-        cols = ("date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "counts", "note")
+        cols = ("date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "song_part", "counts", "note")
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
-            ("date", "Date", 112, "w"),
-            ("instance", "Instance", 96, "w"),
-            ("type", "Type", 64, "w"),
-            ("progress", "Status", 72, "w"),
-            ("replay", "Replay", 180, "w"),
-            ("keyframes", "Keyframes", 150, "w"),
-            ("export", "Export", 52, "e"),
-            ("song", "Song", 135, "w"),
-            ("counts", "Caps/Evs", 58, "e"),
-            ("note", "Notes", 150, "w"),
+            ("date", "Date", 110, "w"),
+            ("instance", "Instance", 94, "w"),
+            ("type", "Type", 62, "w"),
+            ("progress", "Status", 66, "w"),
+            ("replay", "Replay", 220, "w"),
+            ("keyframes", "Keyframes", 130, "w"),
+            ("export", "Export", 50, "e"),
+            ("song", "Song", 140, "w"),
+            ("song_part", "Song Part / Continued From", 210, "w"),
+            ("counts", "Caps/Evs", 56, "e"),
+            ("note", "Notes", 110, "w"),
         ):
             self.fb_panel_tree.heading(cid, text=heading)
-            self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "keyframes", "song", "note")))
+            self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "song", "song_part", "note")))
         self.fb_panel_tree.tag_configure("year_hdr", background="#e6eef8", foreground="#1b3b6f", font=("Segoe UI", 9, "bold"))
         sb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.fb_panel_tree.yview)
         self.fb_panel_tree.configure(yscrollcommand=sb.set)
@@ -1897,14 +1898,17 @@ class App(ttk.Frame):
                 continue
             elif st_flt == "Has Song / Edits" and not (r.get("has_music") or r.get("captions") or r.get("keyframes_total")):
                 continue
+            elif st_flt == "Continued clips" and not r.get("is_continued"):
+                continue
             elif st_flt == "Unmarked" and rst != "":
                 continue
-            elif st_flt not in ("All statuses", "Active (not Done)", "Has Song / Edits", "Unmarked") and rst != st_flt:
+            elif st_flt not in ("All statuses", "Active (not Done)", "Has Song / Edits", "Continued clips", "Unmarked") and rst != st_flt:
                 continue
             if q:
                 hay = " ".join((
                     r.get("date_label") or "", r.get("year") or "", r.get("instance") or "",
                     r.get("mc") or "", r.get("name") or "", r.get("music_name") or "",
+                    r.get("song_part_label") or "", r.get("continued_from") or "",
                     r.get("note") or "", rst,
                 )).lower()
                 if q not in hay:
@@ -1934,6 +1938,7 @@ class App(ttk.Frame):
                 r.get("keyframes_short") or "—",
                 r.get("export_label") or "—",
                 r["music_name"] or "—",
+                r.get("song_part_label") or "—",
                 f"{r['captions']}/{r['events']}",
                 note_one_line or "—",
             ))
@@ -1951,7 +1956,7 @@ class App(ttk.Frame):
                 copies_n = sum(1 for r in grp_rows if r.get("copy"))
                 hdr_txt = f"━━ {y_grp}  ({len(grp_rows)} replay{'s' if len(grp_rows) != 1 else ''}, {copies_n} safe cop{'ies' if copies_n != 1 else 'y'}) ━━"
                 tree.insert("", "end", iid=f"__year__|{y_grp}",
-                            values=(f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", ""),
+                            values=(f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", "", ""),
                             tags=("year_hdr",))
                 for r in grp_rows:
                     iid = _insert_row(r)
@@ -2061,7 +2066,14 @@ class App(ttk.Frame):
         line2 = f"Keyframes ({kf_tot}): {kf_det}   |   {caps_txt}   |   {pick['events']} server events"
         slist = pick.get("song_list") or []
         if slist:
-            line3 = f"Songs ({len(slist)}): " + "  •  ".join(slist)
+            prefix = "↪ " if pick.get("is_continued") else ""
+            line3 = f"Songs ({len(slist)}): {prefix}" + "  •  ".join(slist)
+            if pick.get("continued_from"):
+                line3 += f"  •  continued from '{pick['continued_from']}'"
+            elif pick.get("is_continued"):
+                line3 += "  •  continued clip"
+            if pick.get("continued_in"):
+                line3 += f"  •  continues in → '{pick['continued_in']}'"
         else:
             line3 = "Songs: none attached yet (attach here or inside Flashback -> MCSM -> Music & Beats)"
         exp_f = pick.get("exported_file") or ""
@@ -2109,6 +2121,22 @@ class App(ttk.Frame):
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="▶ Open in Flashback", command=self._vid_open_flashback)
         menu.add_command(label="Edit note / status", command=lambda: self.vid_note_txt.focus_set())
+        if pick.get("continued_from_key"):
+            cf_lbl = pick.get("continued_from") or "previous clip"
+            if len(cf_lbl) > 36:
+                cf_lbl = cf_lbl[:35] + "…"
+            menu.add_command(
+                label=f"↩ Jump to previous clip ({cf_lbl})",
+                command=lambda k=pick["continued_from_key"]: self._vid_select_by_key(k),
+            )
+        if pick.get("continued_in_key"):
+            ci_lbl = pick.get("continued_in") or "next clip"
+            if len(ci_lbl) > 36:
+                ci_lbl = ci_lbl[:35] + "…"
+            menu.add_command(
+                label=f"↪ Jump to next clip ({ci_lbl})",
+                command=lambda k=pick["continued_in_key"]: self._vid_select_by_key(k),
+            )
         menu.add_separator()
         menu.add_command(
             label="Open replay in folder",
@@ -2151,6 +2179,22 @@ class App(ttk.Frame):
             menu.tk_popup(ev.x_root, ev.y_root)
         finally:
             menu.grab_release()
+
+    def _vid_select_by_key(self, key: str) -> None:
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is None or not key:
+            return
+        if not tree.exists(key):
+            # If hidden by filters, switch Year/Status back to All and re-select
+            if hasattr(self, "vid_year_var"):
+                self.vid_year_var.set("All years")
+            if hasattr(self, "vid_status_flt_var"):
+                self.vid_status_flt_var.set("All statuses")
+            self._vid_apply_filter()
+        if tree.exists(key):
+            tree.selection_set(key)
+            tree.see(key)
+            self._vid_on_select()
 
     def _vid_open_clips_folder(self) -> None:
         from . import montage as mo

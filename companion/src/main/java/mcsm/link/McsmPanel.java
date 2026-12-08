@@ -1197,6 +1197,10 @@ public final class McsmPanel {
         m.normalizeFields();
         String track = m.track_name;
         ImGuiBridge.text("Editing: " + m.name + "  (" + track + ")");
+        if (m.continued_from != null && !m.continued_from.isBlank()) {
+            ImGuiBridge.textColored(0.55f, 0.88f, 1.0f, 1.0f,
+                    "Continued from: " + m.continued_from + "  (@ " + fmtSecDec(m.offset) + ")");
+        }
 
         boolean onTimeline = FlashbackBridge.hasAudioTrack(track);
         int[] clipTicks = FlashbackBridge.getAudioTicksForTrack(track);
@@ -2538,6 +2542,8 @@ public final class McsmPanel {
                     cfg.fade_curve = h.fade_curve != null ? h.fade_curve : "smooth";
                     cfg.fade_in = 0.0; // seamless continuation!
                     cfg.fade_out = 0.0;
+                    cfg.continued_from = h.from_replay != null ? h.from_replay : "";
+                    cfg.continued_from_uuid = h.from_replay_uuid != null ? h.from_replay_uuid : "";
                     if (h.lyrics != null && !h.lyrics.isEmpty()) {
                         cfg.lyrics = new java.util.ArrayList<>(h.lyrics);
                         cfg.lyric_source = h.lyric_source != null ? h.lyric_source : "";

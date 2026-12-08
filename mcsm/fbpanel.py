@@ -289,6 +289,7 @@ def editor_state_summary(flashback_dir: str, uid: str) -> dict:
         "keyframes_by_type": {},
         "keyframes_short": "—",
         "keyframes_detail": "No keyframes yet",
+        "audio_track_ticks": {},
     }
     ep = os.path.join(flashback_dir, "editor_states", f"{uid}.json")
     if not os.path.isfile(ep):
@@ -304,13 +305,23 @@ def editor_state_summary(flashback_dir: str, uid: str) -> dict:
     idx = ed.get("sceneIndex", 0)
     sc = scenes[idx] if isinstance(idx, int) and 0 <= idx < len(scenes) else scenes[0]
     counts_raw: dict[str, int] = {}
+    audio_track_ticks: dict[str, int] = {}
     for tr in sc.get("keyframeTracks") or []:
         if not isinstance(tr, dict):
             continue
         ktype = str(tr.get("keyframeType") or "OTHER").upper()
-        n = len(tr.get("keyframesByTick") or {})
+        kfs = tr.get("keyframesByTick") or {}
+        n = len(kfs)
         if n > 0:
             counts_raw[ktype] = counts_raw.get(ktype, 0) + n
+            if ktype == "AUDIO":
+                try:
+                    min_t = min(int(t) for t in kfs.keys())
+                    tname = str(tr.get("customName") or "mcsm music")
+                    audio_track_ticks[tname] = min_t
+                    audio_track_ticks.setdefault("*", min_t)
+                except (ValueError, TypeError):
+                    pass
     ordered_keys = [k for k in _KF_ORDER if k in counts_raw] + [k for k in sorted(counts_raw) if k not in _KF_ORDER]
     by_type: dict[str, int] = {}
     short_parts: list[str] = []
@@ -355,6 +366,7 @@ def editor_state_summary(flashback_dir: str, uid: str) -> dict:
         "keyframes_by_type": by_type,
         "keyframes_short": short_str,
         "keyframes_detail": detail_str,
+        "audio_track_ticks": audio_track_ticks,
     }
 
 
@@ -418,11 +430,14 @@ def attach_handoff_to_copy(flashback_dir: str, uid: str) -> dict:
                 target[k] = h[k]
         target["fade_in"] = 0.0
         target["fade_out"] = 0.0
+        target["continued_from"] = str(h.get("from_replay") or "")
+        target["continued_from_uuid"] = str(h.get("from_replay_uuid") or "")
         songs = doc.get("songs") or []
         if songs and isinstance(songs[0], dict):
             songs[0].update({k: target[k] for k in ("speed", "pan", "bass", "mid", "treble", "reverb", "muffle",
                                                     "normalize", "fade_curve", "lyrics", "lyric_source",
-                                                    "lyric_offset", "fade_in", "fade_out") if k in target})
+                                                    "lyric_offset", "fade_in", "fade_out",
+                                                    "continued_from", "continued_from_uuid") if k in target})
         save_panel(flashback_dir, uid, doc)
     return {"name": h.get("name") or os.path.basename(h["file"]), "offset": off, "music": mus}
 
@@ -468,6 +483,65 @@ def _extract_replay_date(file_name: str, display_name: str, meta: dict, zinfo_dt
         return str(dt.year), dt.strftime("%Y-%m-%d %H:%M"), dt.timestamp()
     except OSError:
         return "", "—", 0.0
+
+
+def _fmt_song_sec(sec: float | None) -> str:
+    if sec is None or sec < 0:
+        return "?"
+    mins = int(sec // 60)
+    rem = sec - mins * 60
+    if abs(rem - round(rem)) < 0.05:
+        return f"{mins}:{int(round(rem)):02d}"
+    return f"{mins}:{rem:04.1f}"
+
+
+def _short_replay_label(name: str, max_len: int = 24) -> str:
+    s = re.sub(r"^\d{4}[-.]\d{2}[-.]\d{2}(?:[T _-]+\d{2}[.:_-]\d{2})?\s*[—\-–]*\s*", "", (name or "").strip())
+    s = s.strip() or (name or "").strip()
+    return (s[:max_len - 1] + "…") if len(s) > max_len else s
+
+
+def _song_identity(song: dict | None) -> str:
+    if not isinstance(song, dict):
+        return ""
+    nm = str(song.get("name") or "").strip()
+    if nm:
+        return os.path.basename(nm).lower()
+    fp = str(song.get("file") or "").strip()
+    return os.path.basename(fp).lower() if fp else ""
+
+
+def _compute_song_segment(song: dict | None, ed_sum: dict) -> tuple[float | None, float | None, float | None]:
+    """Return ``(start_sec, end_sec, total_dur_sec)`` within the song played by this replay."""
+    if not isinstance(song, dict):
+        return None, None, None
+    off = max(0.0, float(song.get("offset") or 0.0))
+    spd = max(0.5, float(song.get("speed") or 1.0))
+    clip_len = float(song.get("clip_length") or 0.0)
+    raw_dur = song.get("duration")
+    dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur > 0 else None
+
+    end_sec: float | None = None
+    if clip_len > 0.05:
+        end_sec = off + clip_len * spd
+    else:
+        tname = str(song.get("track_name") or "mcsm music")
+        aticks = ed_sum.get("audio_track_ticks") or {}
+        atick = aticks.get(tname) if tname in aticks else aticks.get("*")
+        exp_end = ed_sum.get("export_end")
+        exp_sec = ed_sum.get("export_sec")
+        if isinstance(atick, int) and isinstance(exp_end, int) and exp_end > atick:
+            end_sec = off + ((exp_end - atick) / 20.0) * spd
+        elif isinstance(exp_sec, (int, float)) and exp_sec > 0.05:
+            end_sec = off + float(exp_sec) * spd
+        elif dur is not None:
+            end_sec = dur
+
+    if end_sec is not None:
+        if dur is not None and end_sec > dur:
+            end_sec = dur
+        end_sec = round(max(off, end_sec), 1)
+    return round(off, 1), end_sec, (round(dur, 1) if dur is not None else None)
 
 
 def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.ServerData | None = None) -> list[dict]:
@@ -529,10 +603,26 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
             mname = ((mus.get("name") or "") + (f" (+{extra_songs} more)" if extra_songs else "")) if mus else ""
             ed_sum = editor_state_summary(fb_path, uid)
             total_ticks = int(meta.get("total_ticks") or 0)
-            song_list = [
-                f"{s.get('name') or 'Song'}" + (f" ({s['bpm']:.0f} BPM)" if s.get("bpm") else "")
-                for s in (songs if songs else ([legacy_mus] if legacy_mus else []))
-            ]
+            s_start, s_end, s_dur = _compute_song_segment(mus, ed_sum)
+            s_key = _song_identity(mus)
+            last_split = (float(mus.get("last_split_sec"))
+                          if isinstance(mus, dict) and isinstance(mus.get("last_split_sec"), (int, float))
+                          and float(mus.get("last_split_sec")) > 0.05 else None)
+            cont_from = str(mus.get("continued_from") or "").strip() if isinstance(mus, dict) else ""
+            cont_from_uid = str(mus.get("continued_from_uuid") or "").strip() if isinstance(mus, dict) else ""
+            is_cont = bool(cont_from or cont_from_uid or (s_start is not None and s_start > 0.05))
+            all_songs = songs if songs else ([legacy_mus] if legacy_mus else [])
+            song_list = []
+            for s in all_songs:
+                st0, st1, sd0 = _compute_song_segment(s, ed_sum)
+                seg = ""
+                if st0 is not None:
+                    rng = f"{_fmt_song_sec(st0)} → {_fmt_song_sec(st1)}" if st1 is not None else f"@ {_fmt_song_sec(st0)}"
+                    if sd0 is not None:
+                        rng += f" of {_fmt_song_sec(sd0)}"
+                    seg = f" [{rng}]"
+                bpm_s = f" ({s['bpm']:.0f} BPM)" if s.get("bpm") else ""
+                song_list.append(f"{s.get('name') or 'Song'}{seg}{bpm_s}")
             note_txt = str(doc.get("note") or "").strip()
             status_txt = str(doc.get("status") or "").strip()
             exported_file = str(doc.get("exported_file") or "").strip()
@@ -549,6 +639,18 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "copy": bool(reg.get(uid) or doc.get("copy")),
                 "has_music": bool(mus),
                 "music_name": mname,
+                "song_key": s_key,
+                "song_start_sec": s_start,
+                "song_end_sec": s_end,
+                "song_dur_sec": s_dur,
+                "song_last_split_sec": last_split,
+                "is_continued": is_cont,
+                "continued_from": cont_from,
+                "continued_from_uuid": cont_from_uid,
+                "continued_from_key": "",
+                "continued_in": "",
+                "continued_in_key": "",
+                "song_part_label": "—",
                 "song_list": song_list,
                 "bpm": mus.get("bpm") if mus else None,
                 "beats": len(mus.get("beats") or []) if mus else 0,
@@ -567,6 +669,55 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "updated_at": mtime_iso,
                 **ed_sum,
             })
+
+    # Link continued clips (explicit continued_from_uuid / continued_from first, then auto-match song + timestamp!)
+    by_uid = {r["uuid"]: r for r in rows}
+    for r in rows:
+        if not r["has_music"]:
+            continue
+        src_row = None
+        if r["continued_from_uuid"] and r["continued_from_uuid"] in by_uid:
+            src_row = by_uid[r["continued_from_uuid"]]
+        elif r["continued_from"]:
+            src_row = next((o for o in rows if o["uuid"] != r["uuid"] and o["name"] == r["continued_from"]), None)
+        if src_row is None and r["song_start_sec"] is not None and r["song_start_sec"] > 0.05 and r["song_key"]:
+            # Auto-detect source clip playing the same song whose end/split matches this clip's start offset (±2.0s)
+            best_diff = 2.01
+            for o in rows:
+                if o["uuid"] == r["uuid"] or o["song_key"] != r["song_key"]:
+                    continue
+                for cand_end in (o["song_last_split_sec"], o["song_end_sec"]):
+                    if cand_end is None:
+                        continue
+                    diff = abs(cand_end - r["song_start_sec"])
+                    if diff < best_diff:
+                        best_diff = diff
+                        src_row = o
+        if src_row is not None:
+            r["is_continued"] = True
+            if not r["continued_from"]:
+                r["continued_from"] = src_row["name"]
+            if not r["continued_from_uuid"]:
+                r["continued_from_uuid"] = src_row["uuid"]
+            r["continued_from_key"] = f"{src_row['flashback']}|{src_row['uuid']}"
+            if not src_row["continued_in"]:
+                src_row["continued_in"] = r["name"]
+                src_row["continued_in_key"] = f"{r['flashback']}|{r['uuid']}"
+
+    # Build clean human-readable Song Part labels for every replay
+    for r in rows:
+        if not r["has_music"] or r["song_start_sec"] is None:
+            continue
+        rng = (f"{_fmt_song_sec(r['song_start_sec'])}→{_fmt_song_sec(r['song_end_sec'])}"
+               if r["song_end_sec"] is not None else f"@{_fmt_song_sec(r['song_start_sec'])}")
+        if r["is_continued"]:
+            if r["continued_from"]:
+                r["song_part_label"] = f"↪ {rng} (from {_short_replay_label(r['continued_from'], 20)})"
+            else:
+                r["song_part_label"] = f"↪ {rng} (cont.)"
+        else:
+            r["song_part_label"] = rng
+
     rows.sort(key=lambda r: (0 if (r["has_music"] or r["note"] or r["status"]) else (1 if (r["captions"] or r["keyframes_total"]) else 2),
                              -(datetime.fromisoformat(r["added_at"]).timestamp() if r["added_at"] else 0.0),
                              r["instance"].lower(), r["file"].lower()))
