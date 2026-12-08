@@ -7718,6 +7718,17 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 dst = flashlink.install_mod(mods_dir, mc="1.21.11")
                 self.assertTrue(os.path.isfile(dst))
                 self.assertIn("+mc1.21.11", os.path.basename(dst))
+            # Numeric version sorting: 0.8.10 and 0.10.0 must beat 0.8.9 (never alphabetical!)
+            self.assertGreater(flashlink._jar_mod_version("mcsm-link-0.8.10+mc1.21.10.jar"),
+                               flashlink._jar_mod_version("mcsm-link-0.8.9+mc1.21.10.jar"))
+            self.assertGreater(flashlink._jar_mod_version("mcsm-link-0.10.0+mc26.1.jar"),
+                               flashlink._jar_mod_version("mcsm-link-0.9.9+mc26.1.jar"))
+            fake_mods = os.path.join(tmp, "mods_ver")
+            os.makedirs(fake_mods, exist_ok=True)
+            for fn in ("mcsm-link-0.8.9+mc1.21.10.jar", "mcsm-link-0.8.10+mc1.21.10.jar", "mcsm-link-0.8.11+mc1.21.10.jar"):
+                with open(os.path.join(fake_mods, fn), "wb") as fh:
+                    fh.write(b"PK")
+            self.assertEqual(flashlink.installed_version(fake_mods), "0.8.11+mc1.21.10")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

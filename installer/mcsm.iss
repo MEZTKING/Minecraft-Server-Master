@@ -53,6 +53,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "addtopath"; Description: "Add the 'mcsm' command to PATH (for using it from a terminal)"; GroupDescription: "Advanced:"; Flags: unchecked
 
+[InstallDelete]
+; Clean out older mcsm-link companion jars on upgrade so only the new build's jars remain.
+Type: files; Name: "{app}\_internal\mcsm\assets\mod\mcsm-link-*.jar"
+
 [Files]
 Source: "..\dist\MinecraftServerMaster\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}\docs"; Flags: ignoreversion

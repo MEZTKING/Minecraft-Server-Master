@@ -156,10 +156,21 @@ def find_link(timeout: float = 0.6) -> tuple[Link | None, str]:
     return None, "Minecraft with Flashback isn't running: start it and open the replay"
 
 
+def _jar_mod_version(jar_path: str) -> tuple[int, ...]:
+    """Numeric mod version tuple from ``mcsm-link-0.8.10+mc1.21.10.jar`` -> ``(0, 8, 10)``."""
+    import re
+    base = os.path.basename(jar_path)
+    m = re.match(re.escape(MOD_PREFIX) + r"(\d+(?:\.\d+)*)", base)
+    if not m:
+        return (0,)
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
 def bundled_mods() -> list[str]:
-    """All companion mod jars bundled with this copy of the app."""
+    """All companion mod jars bundled with this copy of the app, sorted by numeric version ascending."""
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "mod")
-    return sorted(glob.glob(os.path.join(here, MOD_PREFIX + "*.jar")))
+    jars = glob.glob(os.path.join(here, MOD_PREFIX + "*.jar"))
+    return sorted(jars, key=lambda p: (_jar_mod_version(p), _mc_tuple(_jar_mc_tag(p)) or (0,), os.path.basename(p)))
 
 
 def _jar_mc_tag(jar_path: str) -> str | None:
@@ -222,7 +233,10 @@ def supports(mc: str | None) -> bool | None:
 
 def installed_version(mods_dir: str) -> str | None:
     """The version of the mod already in *mods_dir* (from its file name), if any."""
-    jars = sorted(glob.glob(os.path.join(mods_dir, MOD_PREFIX + "*.jar")))
+    jars = sorted(
+        glob.glob(os.path.join(mods_dir, MOD_PREFIX + "*.jar")),
+        key=lambda p: (_jar_mod_version(p), os.path.basename(p)),
+    )
     if not jars:
         return None
     return os.path.basename(jars[-1])[len(MOD_PREFIX):-4] or "?"

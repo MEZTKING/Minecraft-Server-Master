@@ -26,6 +26,13 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Mod Installer Numeric Version Sort + Pinned Lyrics Controls (`mcsm-link 0.8.11` + `mcsm/flashlink.py` + `installer/mcsm.iss`)**:
+    - Fixed a critical lexicographic sort bug in `mcsm/flashlink.py` (`"0.8.9" > "0.8.10"`) that caused `Install add-on…`
+      to pick `0.8.9` over `0.8.10` when older jars remained in `_internal\mcsm\assets\mod\`; now sorts by numeric version
+      tuple (`_jar_mod_version`), cleans old `mcsm-link-*.jar` files on Windows installer upgrades (`[InstallDelete]` in
+      `installer/mcsm.iss`), and shows `v0.8.11` in the in-game `MCSM - Server Master` panel title bar.
+    - Pinned `Auto-find synced`, `Load .lrc/.srt...`, `Sync(s)`, and `Put lyrics in 3D world` above the scrollable
+      `Lyrics preview` list so scrolling lyrics never hides the fetch/sync buttons.
   - **Synced Lyrics & Split-Clip Sync Overhaul (`mcsm-link 0.8.10`)**:
     - **Smart LRCLIB consensus ranking & deduplication (`LyricsService`)**: detects and rejects mis-tagged LRCLIB uploads
       whose duration matches while timestamps come from a shorter edit (e.g., `Blow Me Away` `205s` Halo 2 track with

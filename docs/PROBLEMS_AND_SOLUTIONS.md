@@ -127,3 +127,11 @@ A complete log of the real-world issues hit while building and using **Minecraft
   - Added consensus + end-of-song fit ranking, deduplication, and `(duration, 1st mm:ss)` labels in `LyricsService.smartSearch` (verified live: #1 for `Blow Me Away` `205.333s` is now `1st 0:28` / `27.68s`).
   - Fixed `resyncSongLyrics` & `spawnLyricsInWorld` clamping with `lyric_offset` and `speed`, switched cut/split/continue math to `realSecondsBetween(...)`, and auto-resynced 3D lyrics on every audio move/nudge/cut/sync change.
   - Added a 1-click **`Sync`** button beside every lyric line so pausing when a line starts singing snaps all lyrics, 3D captions, and future continuations into exact tick sync instantly.
+
+### 12. Clicking `Install add-on…` After Updating to `0.8.10` Downgraded Flashback Back to `0.8.9`
+- **Problem:** After installing the `0.8.10` MCSM Desktop build and clicking `Install add-on…`, Flashback still loaded `0.8.9` (missing the new lyric ranking & 1-click `Sync` button).
+- **Root Cause:** Inno Setup in-place upgrades kept old `mcsm-link-0.8.*.jar` files in `_internal\mcsm\assets\mod\`, and `mcsm/flashlink.py` sorted jars alphabetically (`sorted(glob(...))[-1]`), where `"0.8.9" > "0.8.10"` because `'9' > '1'`.
+- **Solution (`mcsm-link 0.8.11`, `mcsm/flashlink.py`, `installer/mcsm.iss`):**
+  - Switched `bundled_mods()` and `installed_version()` to numeric tuple sorting via `_jar_mod_version()` (covered by a unit test for `0.8.10 > 0.8.9` and `0.10.0 > 0.9.9`).
+  - Added `[InstallDelete]` to `installer/mcsm.iss` to remove stale `mcsm-link-*.jar` files on upgrade.
+  - Added `v<VERSION>` to the in-game MCSM panel title bar and pinned Lyrics controls above the scrollable lyrics list.

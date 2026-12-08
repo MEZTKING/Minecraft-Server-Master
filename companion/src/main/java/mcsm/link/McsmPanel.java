@@ -202,7 +202,7 @@ public final class McsmPanel {
             if (!panelOpen) return;
 
             ImGuiBridge.setNextWindowSizeFirstUse(430f, 560f);
-            if (ImGuiBridge.begin("MCSM - Server Master###mcsm_panel")) {
+            if (ImGuiBridge.begin("MCSM - Server Master  v" + McsmLink.VERSION + "###mcsm_panel")) {
                 drawHeader(doc, tick, videoSec);
                 ImGuiBridge.separator();
                 if (ImGuiBridge.beginTabBar("mcsm_tabs")) {
@@ -1782,9 +1782,7 @@ public final class McsmPanel {
             }
         }
 
-        ImGuiBridge.beginChild("mcsm_lyrics_box", 0f, showBeatsOptional ? 190f : 0f, true);
-
-        // 1) Fetch / Load synced lyrics
+        // 1) Pinned Fetch / Load / Placement controls (stay visible while scrolling the lyrics list below!)
         ImGuiBridge.setNextItemWidth(175f);
         ImGuiBridge.inputText("##lyr_q", lyricSearchImStr);
         ImGuiBridge.sameLine();
@@ -1833,7 +1831,7 @@ public final class McsmPanel {
             }
         }
 
-        // 2) Placement & Style options (once lyrics are loaded)
+        // 2) Placement & Style options (pinned above scrollable lyrics list)
         if (!m.lyrics.isEmpty()) {
             ImGuiBridge.separator();
             ImGuiBridge.text("Place:");
@@ -1893,8 +1891,8 @@ public final class McsmPanel {
                 }
             }
 
-            // 3) Live synced preview list (click any line to jump, or click 'Sync' to snap that line to playhead!)
-            ImGuiBridge.separator();
+            // 3) Live synced preview list inside its own scroll pane so the controls above never scroll out of view!
+            ImGuiBridge.beginChild("mcsm_lyrics_list", 0f, showBeatsOptional ? 130f : 0f, true);
             double spd = Math.max(0.5, Math.min(2.0, m.speed));
             double curElapsed = FlashbackBridge.realSecondsBetween(songStartTick, curTick);
             double curSongSec = m.offset + curElapsed * spd;
@@ -1942,11 +1940,10 @@ public final class McsmPanel {
                 }
                 ImGuiBridge.popID();
             }
+            ImGuiBridge.endChild();
         } else {
             ImGuiBridge.textWrapped("Click 'Auto-find synced' to fetch synced lyrics automatically, or 'Load .lrc/.srt...' to pick a local lyrics file. Then place them directly in the 3D world along your camera path or at one spot!");
         }
-
-        ImGuiBridge.endChild();
     }
 
     private static void autoFetchLyricsForSong(SidecarData.MusicConfig m, String query, boolean autoLoadBest) {
