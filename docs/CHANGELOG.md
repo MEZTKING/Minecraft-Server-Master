@@ -26,6 +26,12 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Optional "Now Playing" Side-of-Screen Music Overlay (`0.7.9`)**: tick **`Now Playing HUD`** in
+    `MCSM -> Music & Beats` to display the active song's title & artist smoothly on the side of the screen (renders in
+    both live Flashback preview and exported `.mp4` videos across all MC versions `1.21.5`–`26.2` via `GuiHudMixin`).
+    Configurable side (`Left`, `Right`, `Top-L`, `Top-R`, `Bot-L`, `Bot-R`), style (`Glass Card`, `Minimal`, `Neon`),
+    animated equalizer bars, custom accent colour, duration (`Always`, `5s`, `8s`, `12s` with slide-in/fade-out), and
+    optional custom Title/Artist override — automatically switches songs on multi-song timelines.
   - **100% Automatic Smart Synced Lyrics & Cross-Replay Song Continuation (`0.7.8`)**:
     - `LyricsService.smartSearch` strips leading track numbers (`02 `, `43 `, `1-04 `), tries structured
       `artist_name` + `track_name` queries & title-only fallbacks on LRCLIB, ranks synced results by closest duration

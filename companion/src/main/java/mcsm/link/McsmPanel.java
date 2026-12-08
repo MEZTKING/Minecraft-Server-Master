@@ -36,6 +36,10 @@ public final class McsmPanel {
 
     private static boolean showBeatsOptional = false;
     private static boolean showLyricsOptional = false;
+    private static boolean showNowPlayingOpts = false;
+    private static Object npTitleImStr = null;
+    private static Object npArtistImStr = null;
+    private static String npSyncedReplay = "";
     private static boolean onlyBars = false;
     private static Object lyricSearchImStr = null;
     private static String lyricSearchSyncedSongId = "";
@@ -1336,17 +1340,31 @@ public final class McsmPanel {
         }
 
         ImGuiBridge.separator();
+        if (ImGuiBridge.checkbox("Now Playing HUD", doc.now_playing.enabled)) {
+            doc.now_playing.enabled = !doc.now_playing.enabled;
+            if (doc.now_playing.enabled) showNowPlayingOpts = true;
+            WorldCaptionManager.saveNow();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(showNowPlayingOpts ? "Hide HUD opts" : "HUD opts")) {
+            showNowPlayingOpts = !showNowPlayingOpts;
+        }
+        ImGuiBridge.sameLine();
         int inWorldLyrics = WorldCaptionManager.countSongLyrics(doc, m.id);
         String lyrLabel = m.lyrics.isEmpty()
-                ? "In-World Lyrics (optional)"
-                : ("In-World Lyrics (" + m.lyrics.size() + " lines"
-                   + (inWorldLyrics > 0 ? (" | " + inWorldLyrics + " in world") : "") + ")");
+                ? "Lyrics"
+                : ("Lyrics (" + m.lyrics.size()
+                   + (inWorldLyrics > 0 ? (" | " + inWorldLyrics + " 3D") : "") + ")");
         if (ImGuiBridge.checkbox(lyrLabel, showLyricsOptional)) {
             showLyricsOptional = !showLyricsOptional;
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.checkbox("Beats", showBeatsOptional)) {
             showBeatsOptional = !showBeatsOptional;
+        }
+
+        if (showNowPlayingOpts) {
+            drawNowPlayingSection(doc);
         }
 
         if (showLyricsOptional) {
@@ -1382,6 +1400,88 @@ public final class McsmPanel {
             }
         }
         ImGuiBridge.endChild();
+    }
+
+    private static void drawNowPlayingSection(SidecarData.PanelDoc doc) {
+        SidecarData.NowPlayingConfig np = doc.now_playing;
+        np.normalize();
+        if (npTitleImStr == null) npTitleImStr = ImGuiBridge.newImString(128, "");
+        if (npArtistImStr == null) npArtistImStr = ImGuiBridge.newImString(128, "");
+        if (!doc.replay.equals(npSyncedReplay)) {
+            npSyncedReplay = doc.replay;
+            ImGuiBridge.setImString(npTitleImStr, np.custom_title);
+            ImGuiBridge.setImString(npArtistImStr, np.custom_artist);
+        }
+
+        ImGuiBridge.beginChild("mcsm_np_box", 0f, 152f, true);
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "NOW PLAYING SIDE OVERLAY (renders in preview & export!)");
+
+        ImGuiBridge.text("Side:");
+        String[] posKeys = {"left", "right", "top-left", "top-right", "bottom-left", "bottom-right"};
+        String[] posLabels = {"Left", "Right", "Top-L", "Top-R", "Bot-L", "Bot-R"};
+        for (int i = 0; i < posKeys.length; i++) {
+            ImGuiBridge.sameLine();
+            if (modeBtn(posLabels[i], posKeys[i].equals(np.position))) {
+                np.position = posKeys[i];
+                WorldCaptionManager.saveNow();
+            }
+        }
+
+        ImGuiBridge.text("Style:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Glass Card", "card".equals(np.style))) { np.style = "card"; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Minimal", "minimal".equals(np.style))) { np.style = "minimal"; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Neon", "neon".equals(np.style))) { np.style = "neon"; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("EQ Bars", np.show_eq)) { np.show_eq = !np.show_eq; WorldCaptionManager.saveNow(); }
+
+        ImGuiBridge.text("Show:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Always", np.duration_sec <= 0.05)) { np.duration_sec = 0.0; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("5s", Math.abs(np.duration_sec - 5.0) < 0.2)) { np.duration_sec = 5.0; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("8s", Math.abs(np.duration_sec - 8.0) < 0.2)) { np.duration_sec = 8.0; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        if (modeBtn("12s", Math.abs(np.duration_sec - 12.0) < 0.2)) { np.duration_sec = 12.0; WorldCaptionManager.saveNow(); }
+        ImGuiBridge.sameLine();
+        float[] rgb = hexToRgb(np.accent_colour);
+        ImGuiBridge.setNextItemWidth(70f);
+        if (ImGuiBridge.colorEdit3("Accent", rgb)) {
+            np.accent_colour = rgbToHex(rgb);
+            WorldCaptionManager.markDirty();
+        }
+
+        ImGuiBridge.setNextItemWidth(145f);
+        if (ImGuiBridge.inputText("Title (blank=auto)", npTitleImStr)) {
+            np.custom_title = ImGuiBridge.getImString(npTitleImStr).trim();
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.setNextItemWidth(145f);
+        if (ImGuiBridge.inputText("Artist (blank=auto)", npArtistImStr)) {
+            np.custom_artist = ImGuiBridge.getImString(npArtistImStr).trim();
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.endChild();
+    }
+
+    private static float[] hexToRgb(String hex) {
+        int v = 0xFFCC44;
+        if (hex != null) {
+            String s = hex.trim();
+            if (s.startsWith("#")) s = s.substring(1);
+            try { v = Integer.parseInt(s, 16) & 0xFFFFFF; } catch (NumberFormatException ignored) {}
+        }
+        return new float[]{((v >> 16) & 0xFF) / 255f, ((v >> 8) & 0xFF) / 255f, (v & 0xFF) / 255f};
+    }
+
+    private static String rgbToHex(float[] rgb) {
+        int r = Math.max(0, Math.min(255, Math.round(rgb[0] * 255f)));
+        int g = Math.max(0, Math.min(255, Math.round(rgb[1] * 255f)));
+        int b = Math.max(0, Math.min(255, Math.round(rgb[2] * 255f)));
+        return String.format(Locale.ROOT, "#%02X%02X%02X", r, g, b);
     }
 
     private static void drawLyricsSection(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,

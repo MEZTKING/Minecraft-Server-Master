@@ -852,6 +852,7 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
                    "songs": existing.get("songs") or [],
                    "groups": existing.get("groups") or [],
                    "captions": existing.get("captions") or [],
+                   "now_playing": existing.get("now_playing"),
                    "note": existing.get("note") or "",
                    "status": existing.get("status") or ""}
             save_panel(fb, uid, doc)

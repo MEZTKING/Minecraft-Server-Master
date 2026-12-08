@@ -2,11 +2,12 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.7.8` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
+`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.7.9` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
 with live 3D captions, Undo/Redo, rich styles/animations, follow-up linking & `+ Cut here & next`, caption groups,
 non-teleporting Mouse Move, multi-song Flashback timeline editing with perceptual 0–100% live-applied volume,
 timeline right-click Audio Cut/Trim/Split/Fade/Duck tools & cross-replay Song Continuation (`Split -> next clip` /
-`+ Continue @ mm:ss.s`), automatic duration-matched 3D in-world synced lyrics, 1-click auto-open into
+`+ Continue @ mm:ss.s`), optional "Now Playing" side-of-screen HUD overlay (live preview & export), automatic
+duration-matched 3D in-world synced lyrics, 1-click auto-open into
 Flashback via `POST /open-replay` & `auto_open.json`, 1-key hotkeys for all 9 Flashback keyframe types (`K/R/E/H/V/G/L/T/F`)
 across all MC versions, per-replay Notes/Status display & preservation, and in-game `Keys & Guide` tab; native
 zero-browser Find Moments Studio; Montage Project tab & multi-song stitcher + DaVinci Resolve `.fcpxml` export;

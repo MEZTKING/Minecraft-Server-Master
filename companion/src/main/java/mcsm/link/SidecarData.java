@@ -37,10 +37,13 @@ public final class SidecarData {
         public List<MusicConfig> songs = new ArrayList<>();
         public List<String> groups = new ArrayList<>();
         public List<CaptionItem> captions = new ArrayList<>();
+        public NowPlayingConfig now_playing = new NowPlayingConfig();
 
         public void normalize() {
             if (status == null) status = "";
             if (note == null) note = "";
+            if (now_playing == null) now_playing = new NowPlayingConfig();
+            now_playing.normalize();
             if (events == null) events = new ArrayList<>();
             if (moments == null) moments = new ArrayList<>();
             if (captions == null) captions = new ArrayList<>();
@@ -82,6 +85,26 @@ public final class SidecarData {
             if (base.length() > 18) base = base.substring(0, 18).trim();
             if (base.isEmpty()) base = id == null ? "song" : id;
             return "mcsm: " + base;
+        }
+    }
+
+    public static final class NowPlayingConfig {
+        public boolean enabled = false;
+        public String position = "left";      // left, right, top-left, top-right, bottom-left, bottom-right
+        public String style = "card";         // card, minimal, neon
+        public double duration_sec = 7.0;     // 0 = always while song plays; >0 = slide in & fade out after N sec
+        public String accent_colour = "#FFCC44";
+        public boolean show_eq = true;
+        public String custom_title = "";
+        public String custom_artist = "";
+
+        public void normalize() {
+            if (position == null || position.isBlank()) position = "left";
+            if (style == null || style.isBlank()) style = "card";
+            if (accent_colour == null || accent_colour.isBlank()) accent_colour = "#FFCC44";
+            if (custom_title == null) custom_title = "";
+            if (custom_artist == null) custom_artist = "";
+            if (duration_sec < 0.0) duration_sec = 0.0;
         }
     }
 
