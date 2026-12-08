@@ -1185,7 +1185,6 @@ public final class McsmPanel {
         if (ImGuiBridge.smallButton("Fit to export (In->Out)")) {
             if (!audioRendering) fitClipToExport(doc, m, primaryTick);
         }
-        ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("Uncut full")) {
             if (!audioRendering) uncutFullSong(doc, m, onTimeline, primaryTick);
         }

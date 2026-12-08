@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Hover Tooltips on Every In-Game Button & UI Polish (`0.8.1`)**: added [UiTooltips.java] + automatic wrapped
+    ImGui hover tooltips inside `ImGuiBridge` for every button, checkbox, preset, dynamic label (`Undo: <action>`,
+    `Redo: <action>`, `+ Continue`, `Re-attach rest`), and timeline audio right-click option; also switched
+    `ImGuiBridge.text` to `textUnformatted` (fixing `%` signs in `Volume: 28% (-28 dB)`) and wrapped `Uncut full` /
+    `Loop` onto their own row so nothing clips at the right edge.
   - **True End-to-End Undo/Redo & Non-Destructive Audio Split/Add-Back (`0.8.0`)**:
     - **True Undo / Redo (`Alt+Z` / `Alt+Y` or header `Undo`/`Redo` buttons):** snapshots BOTH the full MCSM sidecar
       (captions, groups, songs, lyrics, Now Playing HUD) AND Flashback's actual timeline `AUDIO` tracks & WAV files

@@ -34,8 +34,14 @@ public final class ImGuiBridge {
     private static Method mBeginChild;
     private static Method mEndChild;
     private static Method mText;
+    private static Method mTextUnformatted;
     private static Method mTextColored;
     private static Method mTextWrapped;
+    private static Method mIsItemHovered;
+    private static Method mBeginTooltip;
+    private static Method mEndTooltip;
+    private static Method mPushTextWrapPos;
+    private static Method mPopTextWrapPos;
     private static Method mSeparator;
     private static Method mSameLine;
     private static Method mButton;
@@ -88,8 +94,16 @@ public final class ImGuiBridge {
                 mBeginChild = cImGui.getMethod("beginChild", String.class, float.class, float.class, boolean.class);
                 mEndChild = cImGui.getMethod("endChild");
                 mText = cImGui.getMethod("text", String.class);
+                try { mTextUnformatted = cImGui.getMethod("textUnformatted", String.class); } catch (Throwable ignored) {}
                 mTextColored = cImGui.getMethod("textColored", float.class, float.class, float.class, float.class, String.class);
                 mTextWrapped = cImGui.getMethod("textWrapped", String.class);
+                try {
+                    mIsItemHovered = cImGui.getMethod("isItemHovered");
+                    mBeginTooltip = cImGui.getMethod("beginTooltip");
+                    mEndTooltip = cImGui.getMethod("endTooltip");
+                    mPushTextWrapPos = cImGui.getMethod("pushTextWrapPos", float.class);
+                    mPopTextWrapPos = cImGui.getMethod("popTextWrapPos");
+                } catch (Throwable ignored) {}
                 mSeparator = cImGui.getMethod("separator");
                 mSameLine = cImGui.getMethod("sameLine");
                 mButton = cImGui.getMethod("button", String.class);
@@ -180,14 +194,49 @@ public final class ImGuiBridge {
     public static boolean menuItem(String label) { return callBool(mMenuItem, label); }
     public static boolean beginChild(String id, float w, float h, boolean border) { return callBool(mBeginChild, id, w, h, border); }
     public static void endChild() { callVoid(mEndChild); }
-    public static void text(String s) { callVoid(mText, s); }
-    public static void textColored(float r, float g, float b, float a, String s) { callVoid(mTextColored, r, g, b, a, s); }
-    public static void textWrapped(String s) { callVoid(mTextWrapped, s); }
+    public static void text(String s) {
+        if (mTextUnformatted != null) callVoid(mTextUnformatted, s == null ? "" : s);
+        else callVoid(mText, s == null ? "" : s.replace("%", "%%"));
+    }
+    public static void textColored(float r, float g, float b, float a, String s) {
+        callVoid(mTextColored, r, g, b, a, s == null ? "" : s.replace("%", "%%"));
+    }
+    public static void textWrapped(String s) {
+        callVoid(mTextWrapped, s == null ? "" : s.replace("%", "%%"));
+    }
     public static void separator() { callVoid(mSeparator); }
     public static void sameLine() { callVoid(mSameLine); }
-    public static boolean button(String label) { return callBool(mButton, label); }
-    public static boolean smallButton(String label) { return callBool(mSmallButton, label); }
-    public static boolean checkbox(String label, boolean active) { return callBool(mCheckbox, label, active); }
+    public static boolean button(String label) {
+        boolean clicked = callBool(mButton, label);
+        maybeShowTooltip(label);
+        return clicked;
+    }
+    public static boolean smallButton(String label) {
+        boolean clicked = callBool(mSmallButton, label);
+        maybeShowTooltip(label);
+        return clicked;
+    }
+    public static boolean checkbox(String label, boolean active) {
+        boolean toggled = callBool(mCheckbox, label, active);
+        maybeShowTooltip(label);
+        return toggled;
+    }
+    public static void tooltip(String tip) {
+        if (tip == null || tip.isEmpty() || mIsItemHovered == null || mBeginTooltip == null || mEndTooltip == null) return;
+        try {
+            if (callBool(mIsItemHovered)) {
+                callVoid(mBeginTooltip);
+                if (mPushTextWrapPos != null) callVoid(mPushTextWrapPos, 310f);
+                text(tip);
+                if (mPopTextWrapPos != null) callVoid(mPopTextWrapPos);
+                callVoid(mEndTooltip);
+            }
+        } catch (Throwable ignored) {}
+    }
+    private static void maybeShowTooltip(String label) {
+        String tip = UiTooltips.forLabel(label);
+        if (!tip.isEmpty()) tooltip(tip);
+    }
     public static boolean sliderFloat(String label, float[] v, float min, float max) { return callBool(mSliderFloat, label, v, min, max); }
     public static boolean dragFloat(String label, float[] v, float speed) { return callBool(mDragFloat, label, v, speed); }
     public static boolean colorEdit3(String label, float[] rgb) { return callBool(mColorEdit3, label, rgb); }
