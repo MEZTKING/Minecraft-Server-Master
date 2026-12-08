@@ -26,6 +26,17 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **100% Automatic Smart Synced Lyrics & Cross-Replay Song Continuation (`0.7.8`)**:
+    - `LyricsService.smartSearch` strips leading track numbers (`02 `, `43 `, `1-04 `), tries structured
+      `artist_name` + `track_name` queries & title-only fallbacks on LRCLIB, ranks synced results by closest duration
+      to the actual audio file, and **auto-runs & auto-loads the best synced match** in the background whenever you
+      add a song or open Lyrics (with alternate matches still clickable below).
+    - **Cross-replay Song Continuation (`MusicHandoff`)**: splitting or cutting a song (`Split -> next clip`,
+      `Send rest -> next clip`, `Split at playhead`, `Cut AFTER playhead`, `Fit Export`) saves the exact song
+      continuation timestamp, volume, EQ, speed, and lyrics into `%LOCALAPPDATA%\mcsm\music_handoff.json`. In ANY next
+      Flashback recording (any MC version `1.21.5`–`26.2`), click **`+ Continue '<song>' @ mm:ss.s`** in `Music & Beats`
+      (or right-click a replay in Desktop **Flashback Studio**) to pick up seamlessly at the exact point where Clip 1
+      ended.
   - **Flashback Studio Keyframe Breakdown, Export Span, Status & Notes (`0.7.7`)**: Flashback Studio now inspects
     each replay's `editor_states/<uuid>.json` to display total keyframes & per-type breakdown (e.g.
     `56 (Cam 40, FOV 11, Timelapse 4, Audio 1)`), Export In→Out span & clip duration, scene count, and full song list;

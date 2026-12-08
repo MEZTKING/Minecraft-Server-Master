@@ -42,6 +42,7 @@ public final class McsmPanel {
     private static volatile boolean lyricSearching = false;
     private static volatile String lyricStatusMsg = "";
     private static volatile java.util.List<LyricsService.Candidate> lyricCandidates = java.util.Collections.emptyList();
+    private static final java.util.Set<String> autoLyricAttemptedIds = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private static String lyricPlaceMode = "camera_path"; // "camera_path" or "spot"
     private static String lyricStylePreset = "Clean";     // Clean, Outline, Gold 3D, Sunset, Glitch
     private static float lyricDistBlocks = 10.0f;
@@ -994,6 +995,16 @@ public final class McsmPanel {
         if (ImGuiBridge.button(audioRendering ? "Loading song..." : "+ Add song...")) {
             if (!audioRendering) chooseSongInApp(doc, null);
         }
+        MusicHandoff.Payload handoff = MusicHandoff.loadCached();
+        if (handoff != null) {
+            ImGuiBridge.sameLine();
+            String shortSong = handoff.name.replaceAll("\\.[^.]+$", "");
+            if (shortSong.length() > 18) shortSong = shortSong.substring(0, 17) + "...";
+            String cLabel = String.format(Locale.ROOT, "+ Continue '%s' @ %s", shortSong, fmtSecDec(handoff.next_offset_sec));
+            if (ImGuiBridge.button(cLabel)) {
+                if (!audioRendering) continueSongFromHandoff(doc, handoff);
+            }
+        }
         SidecarData.MusicConfig m = findSelectedSong(songs);
         if (m != null) {
             ImGuiBridge.sameLine();
@@ -1095,6 +1106,13 @@ public final class McsmPanel {
                     FlashbackBridge.removeAudioTrack(track);
                     timelineAudioMsg = "Removed '" + track + "' from timeline (song kept in list)";
                 }
+            }
+            if (ImGuiBridge.smallButton("Split -> next clip")) {
+                if (!audioRendering) splitAndSendToNextClip(doc, m, primaryTick, curTick);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Send rest -> next clip")) {
+                sendRestToNextClip(doc, m, primaryTick, curTick);
             }
             // Nudge clip position on this song's timeline track
             if (onTimeline) {
@@ -1374,6 +1392,9 @@ public final class McsmPanel {
             ImGuiBridge.setImString(lyricSearchImStr, LyricsService.cleanSongQuery(m.name));
             lyricCandidates = java.util.Collections.emptyList();
             lyricStatusMsg = "";
+            if (m.lyrics.isEmpty() && autoLyricAttemptedIds.add(m.id)) {
+                autoFetchLyricsForSong(m, LyricsService.cleanSongQuery(m.name), true);
+            }
         }
 
         ImGuiBridge.beginChild("mcsm_lyrics_box", 0f, showBeatsOptional ? 190f : 0f, true);
@@ -1385,7 +1406,7 @@ public final class McsmPanel {
         if (ImGuiBridge.smallButton(lyricSearching ? "Searching..." : "Auto-find synced")) {
             if (!lyricSearching) {
                 String q = ImGuiBridge.getImString(lyricSearchImStr).trim();
-                if (!q.isEmpty()) searchLyricsAsync(q);
+                if (!q.isEmpty()) autoFetchLyricsForSong(m, q, true);
             }
         }
         ImGuiBridge.sameLine();
@@ -1500,23 +1521,69 @@ public final class McsmPanel {
         ImGuiBridge.endChild();
     }
 
-    private static void searchLyricsAsync(String query) {
+    private static void autoFetchLyricsForSong(SidecarData.MusicConfig m, String query, boolean autoLoadBest) {
+        if (m == null) return;
         lyricSearching = true;
-        lyricStatusMsg = "Searching LRCLIB for '" + query + "'...";
+        final String cleanQ = (query == null || query.isBlank()) ? LyricsService.cleanSongQuery(m.name) : query.trim();
+        final double durSec = m.duration != null ? m.duration : 0.0;
+        lyricStatusMsg = "Auto-finding synced lyrics for '" + cleanQ + "'...";
         lyricCandidates = java.util.Collections.emptyList();
         AUDIO_WORKER.submit(() -> {
             try {
-                List<LyricsService.Candidate> found = LyricsService.searchLrclib(query);
+                // 1) Check for adjacent <song>.lrc / .srt right beside the audio file
+                java.nio.file.Path adj = LyricsService.findAdjacentLyricsFile(m.file);
+                if (adj != null) {
+                    List<SidecarData.LyricLine> parsed = LyricsService.loadLocalFile(adj, durSec > 0 ? durSec : 180.0);
+                    if (!parsed.isEmpty()) {
+                        net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                            m.lyrics = parsed;
+                            m.lyric_source = adj.getFileName().toString() + " (local)";
+                            lyricStatusMsg = "Auto-loaded " + parsed.size() + " lines from " + adj.getFileName() + "!";
+                            WorldCaptionManager.saveNow();
+                        });
+                        return;
+                    }
+                }
+                // 2) Smart multi-strategy LRCLIB search (strips track numbers, tries artist+track, ranks by duration!)
+                List<LyricsService.Candidate> found = LyricsService.smartSearch(cleanQ, durSec);
                 lyricCandidates = found;
-                lyricStatusMsg = found.isEmpty()
-                        ? ("No lyrics found for '" + query + "'. Try typing just the song title or load a .lrc/.srt file.")
-                        : ("Found " + found.size() + " match(es) — click one below:");
+                if (found.isEmpty()) {
+                    lyricStatusMsg = "No lyrics found for '" + cleanQ + "'. Try typing just the song title or load a .lrc/.srt file.";
+                    return;
+                }
+                if (autoLoadBest) {
+                    LyricsService.Candidate best = found.get(0);
+                    List<SidecarData.LyricLine> parsed = best.hasSynced()
+                            ? LyricsService.parseLrc(best.syncedLyrics)
+                            : LyricsService.parsePlainTextEvenly(best.plainLyrics, durSec > 0 ? durSec : best.duration);
+                    if (!parsed.isEmpty()) {
+                        final String srcLabel = best.trackName
+                                + (best.artistName.isEmpty() ? "" : (" - " + best.artistName))
+                                + (best.hasSynced() ? " (synced)" : " (estimated)");
+                        net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                            m.lyrics = parsed;
+                            m.lyric_source = srcLabel;
+                            lyricStatusMsg = "Auto-loaded " + parsed.size() + " "
+                                    + (best.hasSynced() ? "synced" : "estimated")
+                                    + " lines (" + best.trackName + ")! Other matches below:";
+                            WorldCaptionManager.saveNow();
+                        });
+                        return;
+                    }
+                }
+                lyricStatusMsg = "Found " + found.size() + " match(es) — click one below:";
             } catch (Throwable t) {
                 lyricStatusMsg = "Lyrics search failed: " + t.getMessage();
             } finally {
                 lyricSearching = false;
             }
         });
+    }
+
+    private static void searchLyricsAsync(String query) {
+        SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+        doc.normalize();
+        autoFetchLyricsForSong(findSelectedSong(doc.songs), query, true);
     }
 
     private static void loadLyricsFileInApp(SidecarData.MusicConfig m) {
@@ -1553,6 +1620,13 @@ public final class McsmPanel {
     private static String fmtSec(double sec) {
         int s = Math.max(0, (int) Math.floor(sec));
         return String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
+    }
+
+    private static String fmtSecDec(double sec) {
+        double clamped = Math.max(0.0, sec);
+        int mins = (int) (clamped / 60.0);
+        double rem = clamped - mins * 60.0;
+        return String.format(Locale.ROOT, "%d:%04.1f", mins, rem);
     }
 
     private static SidecarData.MusicConfig findSelectedSong(List<SidecarData.MusicConfig> songs) {
@@ -1617,6 +1691,9 @@ public final class McsmPanel {
                                 ? FlashbackBridge.currentTick()
                                 : FlashbackBridge.tickForVideoSeconds(0.0);
                         renderAndPlaceOnTimeline(doc, cfg, tick, true, false);
+                        // Automatically find & load synced lyrics in the background!
+                        autoLyricAttemptedIds.add(cfg.id);
+                        autoFetchLyricsForSong(cfg, LyricsService.cleanSongQuery(cfg.name), true);
                     });
                 } catch (Throwable t) {
                     timelineAudioMsg = "Could not load song: " + t.getMessage();
@@ -1752,8 +1829,15 @@ public final class McsmPanel {
                 if (!audioRendering) splitAtPlayhead(doc, m, clipStartTick, curTick);
             }
             ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Split -> next clip")) {
+                if (!audioRendering) splitAndSendToNextClip(doc, m, clipStartTick, curTick);
+            }
             if (ImGuiBridge.smallButton("Fit Export (In->Out)")) {
                 if (!audioRendering) fitClipToExport(doc, m, clipStartTick);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Send rest -> next clip")) {
+                sendRestToNextClip(doc, m, clipStartTick, curTick);
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Uncut full")) {
@@ -1868,8 +1952,117 @@ public final class McsmPanel {
         m.clip_length = Math.round(keepSec * 10.0) / 10.0;
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
+        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        MusicHandoff.save(m, nextOff, doc.name);
         renderAndPlaceOnTimeline(doc, m, clipStartTick, true, true);
-        timelineAudioMsg = String.format(Locale.ROOT, "Cut audio cleanly at %s (length %.1fs)!", fmtTick(playheadTick), m.clip_length);
+        timelineAudioMsg = String.format(Locale.ROOT, "Cut at %s (len %.1fs) — next clip ready @ %s!",
+                fmtTick(playheadTick), m.clip_length, fmtSecDec(nextOff));
+    }
+
+    private static void splitAndSendToNextClip(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                               int clipStartTick, int playheadTick) {
+        double keepSec = (playheadTick - clipStartTick) / 20.0;
+        if (keepSec <= 0.2) {
+            timelineAudioMsg = "Move playhead AFTER clip start to split & send 2nd half";
+            return;
+        }
+        m.clip_length = Math.round(keepSec * 10.0) / 10.0;
+        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        MusicHandoff.save(m, nextOff, doc.name);
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, clipStartTick, true, true);
+        timelineAudioMsg = String.format(Locale.ROOT,
+                "Clip 1 ends at %s! Open next Flashback replay & click '+ Continue @ %s'!",
+                fmtTick(playheadTick), fmtSecDec(nextOff));
+    }
+
+    private static void sendRestToNextClip(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                           int clipStartTick, int playheadTick) {
+        int[] exp = FlashbackBridge.exportRange();
+        double spd = Math.max(0.5, m.speed);
+        double playedSec;
+        if (m.clip_length > 0.01) {
+            playedSec = m.clip_length;
+        } else if (exp[1] > clipStartTick) {
+            playedSec = (exp[1] - clipStartTick) / 20.0;
+        } else if (playheadTick > clipStartTick) {
+            playedSec = (playheadTick - clipStartTick) / 20.0;
+        } else {
+            timelineAudioMsg = "Set Export Out (O) or move playhead past clip start first";
+            return;
+        }
+        double nextOff = m.offset + playedSec * spd;
+        MusicHandoff.save(m, nextOff, doc.name);
+        timelineAudioMsg = String.format(Locale.ROOT,
+                "Saved '%s' continuation @ %s — click '+ Continue' in your next recording!",
+                m.name, fmtSecDec(nextOff));
+    }
+
+    private static void continueSongFromHandoff(SidecarData.PanelDoc doc, MusicHandoff.Payload h) {
+        if (h == null || h.file == null || h.file.isBlank()) return;
+        java.nio.file.Path src = java.nio.file.Path.of(h.file);
+        if (!java.nio.file.Files.isRegularFile(src)) {
+            timelineAudioMsg = "Original song file not found: " + h.file;
+            return;
+        }
+        audioRendering = true;
+        timelineAudioMsg = String.format(Locale.ROOT, "Continuing '%s' from %s...", h.name, fmtSecDec(h.next_offset_sec));
+        AUDIO_WORKER.submit(() -> {
+            try {
+                java.nio.file.Path wavDir = FlashbackBridge.mcsmDir().resolve("audio");
+                SidecarData.MusicConfig cfg = AudioProcessor.importSongFile(src, wavDir);
+                net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                    WorldCaptionManager.pushUndo("continue_song");
+                    doc.normalize();
+                    cfg.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+                    cfg.name = h.name != null && !h.name.isEmpty() ? h.name : cfg.name;
+                    if (h.bpm > 0) cfg.bpm = h.bpm;
+                    cfg.first_beat = h.first_beat;
+                    if (h.beats_per_bar > 0) cfg.beats_per_bar = h.beats_per_bar;
+                    if ((cfg.duration == null || cfg.duration <= 0) && h.duration != null) cfg.duration = h.duration;
+                    cfg.offset = Math.max(0.0, h.next_offset_sec);
+                    cfg.clip_length = 0.0;
+                    cfg.volume = h.volume;
+                    cfg.speed = h.speed > 0 ? h.speed : 1.0;
+                    cfg.pan = h.pan;
+                    cfg.bass = h.bass;
+                    cfg.mid = h.mid;
+                    cfg.treble = h.treble;
+                    cfg.reverb = h.reverb;
+                    cfg.muffle = h.muffle != null ? h.muffle : "off";
+                    cfg.normalize = h.normalize;
+                    cfg.fade_curve = h.fade_curve != null ? h.fade_curve : "smooth";
+                    cfg.fade_in = 0.0; // seamless continuation!
+                    cfg.fade_out = 0.0;
+                    if (h.lyrics != null && !h.lyrics.isEmpty()) {
+                        cfg.lyrics = new java.util.ArrayList<>(h.lyrics);
+                        cfg.lyric_source = h.lyric_source != null ? h.lyric_source : "";
+                        cfg.lyric_offset = h.lyric_offset;
+                    }
+                    String baseTrack = doc.songs.isEmpty()
+                            ? "mcsm music"
+                            : SidecarData.PanelDoc.makeTrackName(cfg.name, cfg.id);
+                    String uniqueTrack = baseTrack;
+                    int n = 2;
+                    while (trackNameInUse(doc.songs, uniqueTrack)) uniqueTrack = baseTrack + " #" + (n++);
+                    cfg.track_name = uniqueTrack;
+                    doc.songs.add(cfg);
+                    doc.music = doc.songs.get(0);
+                    selectedSongId = cfg.id;
+                    WorldCaptionManager.saveNow();
+
+                    int startTick = FlashbackBridge.tickForVideoSeconds(0.0);
+                    renderAndPlaceOnTimeline(doc, cfg, startTick, true, false);
+                    if (cfg.lyrics.isEmpty() && autoLyricAttemptedIds.add(cfg.id)) {
+                        autoFetchLyricsForSong(cfg, LyricsService.cleanSongQuery(cfg.name), true);
+                    }
+                });
+            } catch (Throwable t) {
+                timelineAudioMsg = "Continue failed: " + t.getMessage();
+                audioRendering = false;
+            }
+        });
     }
 
     private static void fitClipToExport(SidecarData.PanelDoc doc, SidecarData.MusicConfig m, int clipStartTick) {
@@ -1879,9 +2072,11 @@ public final class McsmPanel {
         m.clip_length = Math.round(len * 10.0) / 10.0;
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
+        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        MusicHandoff.save(m, nextOff, doc.name);
         renderAndPlaceOnTimeline(doc, m, startTick, true, false);
-        timelineAudioMsg = String.format(Locale.ROOT, "Fit '%s' to Export (%s -> %s, %.1fs)!",
-                m.name, fmtTick(startTick), fmtTick(exp[1]), m.clip_length);
+        timelineAudioMsg = String.format(Locale.ROOT, "Fit '%s' to Export (%s -> %s, %.1fs; next clip @ %s)!",
+                m.name, fmtTick(startTick), fmtTick(exp[1]), m.clip_length, fmtSecDec(nextOff));
     }
 
     private static void uncutFullSong(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
@@ -1942,9 +2137,12 @@ public final class McsmPanel {
                 clips.put(clipStartTick, parts[0].toAbsolutePath().toString());
                 clips.put(playheadTick, parts[1].toAbsolutePath().toString());
                 net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                    double nextOff = m.offset + splitSec * Math.max(0.5, m.speed);
+                    MusicHandoff.save(m, nextOff, doc.name);
                     String err = FlashbackBridge.replaceTrackClips(track, clips);
                     timelineAudioMsg = err.isEmpty()
-                            ? String.format(Locale.ROOT, "Split '%s' into 2 draggable clips at tick %d!", m.name, playheadTick)
+                            ? String.format(Locale.ROOT, "Split '%s' at %s (2nd half also queued for next clip @ %s)!",
+                                    m.name, fmtTick(playheadTick), fmtSecDec(nextOff))
                             : err;
                     audioRendering = false;
                 });

@@ -64,7 +64,7 @@ public final class LyricsService {
         }
     }
 
-    /** Turns a filename like {@code "Voices of the Chord [Cxz-W6x...].mp3"} into {@code "Voices of the Chord"}. */
+    /** Turns a filename like {@code "02 Breaking Benjamin - Blow Me Away.flac"} into {@code "Breaking Benjamin - Blow Me Away"}. */
     public static String cleanSongQuery(String filename) {
         if (filename == null) return "";
         String s = filename.trim();
@@ -72,21 +72,92 @@ public final class LyricsService {
         if (slash >= 0) s = s.substring(slash + 1);
         int dot = s.lastIndexOf('.');
         if (dot > 0) s = s.substring(0, dot);
-        // Strip YouTube IDs in brackets [xxxx], (Official Video/Audio/Lyrics/HD/4K), leading track numbers
+        // Strip leading track/disc numbers ("02 ", "02 - ", "43. ", "1-04 ")
+        s = s.replaceAll("^\\s*(?:\\d{1,2}[-.]\\d{1,3}|\\d{1,3})(?:\\s*[-._)]\\s*|\\s+)", "");
+        // Strip YouTube IDs in brackets [xxxx] and common noise tags in parentheses
         s = s.replaceAll("\\[[^\\]]*]", " ");
         s = s.replaceAll("(?i)\\((?:official|lyric|lyrics|audio|video|music video|hd|4k|hq|visualizer|full|ost|mv|remaster[^)]*|feat\\.[^)]*)\\)", " ");
-        s = s.replaceAll("^\\s*\\d{1,2}\\s*[-._)]\\s+", "");
         s = s.replace('_', ' ');
         s = s.replaceAll("\\s{2,}", " ").trim();
         return s;
     }
 
+    /**
+     * Multi-strategy LRCLIB search: automatically tries artist+track split, full cleaned query,
+     * title-only after dash, and title without parentheses, then ranks synced matches by closest
+     * duration to {@code audioDurationSec}.
+     */
+    public static List<Candidate> smartSearch(String rawQuery, double audioDurationSec) throws IOException, InterruptedException {
+        String clean = cleanSongQuery(rawQuery);
+        if (clean.isEmpty()) clean = rawQuery == null ? "" : rawQuery.trim();
+        if (clean.isEmpty()) return new ArrayList<>();
+
+        List<Candidate> out = new ArrayList<>();
+        // 1) If "Artist - Track", try structured artist_name + track_name first!
+        String[] split = clean.split("\\s+[-–—]\\s+", 2);
+        if (split.length == 2) {
+            String artist = split[0].trim();
+            String track = split[1].trim();
+            if (!artist.isEmpty() && !track.isEmpty()) {
+                out = queryLrclibParams("artist_name=" + enc(artist) + "&track_name=" + enc(track));
+                if (out.isEmpty()) {
+                    String trackNoParens = track.replaceAll("\\([^)]*\\)", " ").replaceAll("\\s{2,}", " ").trim();
+                    if (!trackNoParens.isEmpty() && !trackNoParens.equals(track)) {
+                        out = queryLrclibParams("artist_name=" + enc(artist) + "&track_name=" + enc(trackNoParens));
+                    }
+                }
+            }
+        }
+        // 2) Full cleaned query
+        if (out.isEmpty()) {
+            out = queryLrclibParams("q=" + enc(clean));
+        }
+        // 3) Just the track title after " - " (great for "Baldur's Gate 3 OST - The Power (Credits Song)")
+        if (out.isEmpty() && split.length == 2) {
+            String track = split[1].trim();
+            if (!track.isEmpty()) {
+                out = queryLrclibParams("q=" + enc(track));
+                if (out.isEmpty()) {
+                    String trackNoParens = track.replaceAll("\\([^)]*\\)", " ").replaceAll("\\s{2,}", " ").trim();
+                    if (!trackNoParens.isEmpty() && !trackNoParens.equals(track)) {
+                        out = queryLrclibParams("q=" + enc(trackNoParens));
+                    }
+                }
+            }
+        }
+        // 4) Strip any remaining parentheses from full query
+        if (out.isEmpty()) {
+            String noParens = clean.replaceAll("\\([^)]*\\)", " ").replaceAll("\\s{2,}", " ").trim();
+            if (!noParens.isEmpty() && !noParens.equals(clean)) {
+                out = queryLrclibParams("q=" + enc(noParens));
+            }
+        }
+
+        // Rank: synced lyrics first, then closest match to actual song duration!
+        final double durTarget = audioDurationSec;
+        out.sort((a, b) -> {
+            int syncCmp = Boolean.compare(b.hasSynced(), a.hasSynced());
+            if (syncCmp != 0) return syncCmp;
+            if (durTarget > 5.0 && a.duration > 5.0 && b.duration > 5.0) {
+                return Double.compare(Math.abs(a.duration - durTarget), Math.abs(b.duration - durTarget));
+            }
+            return 0;
+        });
+        return out;
+    }
+
     /** Queries LRCLIB public search API and returns candidates sorted with synced lyrics first. */
     public static List<Candidate> searchLrclib(String query) throws IOException, InterruptedException {
+        return smartSearch(query, 0.0);
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s.trim(), StandardCharsets.UTF_8);
+    }
+
+    private static List<Candidate> queryLrclibParams(String queryParams) throws IOException, InterruptedException {
         List<Candidate> out = new ArrayList<>();
-        if (query == null || query.isBlank()) return out;
-        String encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8);
-        URI uri = URI.create("https://lrclib.net/api/search?q=" + encoded);
+        URI uri = URI.create("https://lrclib.net/api/search?" + queryParams);
         HttpRequest req = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(10))
                 .header("User-Agent", "mcsm-link/" + McsmLink.VERSION + " (Minecraft Server Master)")
@@ -115,7 +186,6 @@ public final class LyricsService {
                 out.add(c);
             }
         }
-        out.sort((a, b) -> Boolean.compare(b.hasSynced(), a.hasSynced()));
         return out;
     }
 

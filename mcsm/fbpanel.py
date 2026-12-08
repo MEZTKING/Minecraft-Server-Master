@@ -374,6 +374,57 @@ def set_note(flashback_dir: str, uid: str, *, note: str | None = None, status: s
     return {"uuid": uid, "note": doc.get("note", ""), "status": doc.get("status", "")}
 
 
+def handoff_path() -> str:
+    """Shared path for cross-recording song continuation (``%LOCALAPPDATA%\\mcsm\\music_handoff.json``)."""
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        return os.path.join(local, "mcsm", "music_handoff.json")
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(xdg, "mcsm", "music_handoff.json")
+
+
+def read_music_handoff() -> dict | None:
+    """Read the latest saved song continuation handoff if its audio file still exists."""
+    p = handoff_path()
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict) and d.get("file") and os.path.isfile(d["file"]):
+            return d
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def attach_handoff_to_copy(flashback_dir: str, uid: str) -> dict:
+    """Attach the saved song continuation (exact offset, volume, EQ, speed & lyrics) onto Safe Copy *uid*."""
+    h = read_music_handoff()
+    if not h:
+        raise ValueError("No saved song continuation found yet. Split or cut a song in Flashback first!")
+    off = float(h.get("next_offset_sec") or 0.0)
+    vol = float(h.get("volume", 0.22))
+    mus = set_music(flashback_dir, uid, h["file"], start=0.0, offset=off, volume=vol)
+    # Preserve EQ / speed / lyrics from the handoff on the sidecar!
+    doc = read_panel(flashback_dir, uid)
+    target = doc.get("music")
+    if isinstance(target, dict):
+        for k in ("speed", "pan", "bass", "mid", "treble", "reverb", "muffle", "normalize", "fade_curve",
+                  "lyrics", "lyric_source", "lyric_offset"):
+            if k in h and h[k] is not None:
+                target[k] = h[k]
+        target["fade_in"] = 0.0
+        target["fade_out"] = 0.0
+        songs = doc.get("songs") or []
+        if songs and isinstance(songs[0], dict):
+            songs[0].update({k: target[k] for k in ("speed", "pan", "bass", "mid", "treble", "reverb", "muffle",
+                                                    "normalize", "fade_curve", "lyrics", "lyric_source",
+                                                    "lyric_offset", "fade_in", "fade_out") if k in target})
+        save_panel(flashback_dir, uid, doc)
+    return {"name": h.get("name") or os.path.basename(h["file"]), "offset": off, "music": mus}
+
+
 def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[dict]:
     """Overview of every Flashback replay on this PC with its attached song, timing, captions and events.
 

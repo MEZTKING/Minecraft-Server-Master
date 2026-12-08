@@ -1973,6 +1973,15 @@ class App(ttk.Frame):
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
+        from . import fbpanel as _fbp_h
+        handoff = _fbp_h.read_music_handoff()
+        if handoff:
+            h_name = (handoff.get("name") or "song")
+            if len(h_name) > 26:
+                h_name = h_name[:25] + "…"
+            h_sec = float(handoff.get("next_offset_sec") or 0.0)
+            h_lbl = f"Continue '{h_name}' (@ {int(h_sec // 60)}:{h_sec % 60:04.1f})"
+            menu.add_command(label=h_lbl, command=self._vid_continue_handoff)
         menu.add_command(
             label="Remove song",
             command=self._vid_panel_clear_music,
@@ -2006,6 +2015,44 @@ class App(ttk.Frame):
             self.vid_status_var.set(res["message"])
 
         self._run(f"Opening '{pick['name']}' in {pick['instance']}…", job, done)
+
+    def _vid_continue_handoff(self) -> None:
+        """Attach the saved song continuation from the previous clip onto the selected replay (Safe Copy)."""
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a replay in the table first.")
+            return
+        from . import fbpanel
+        handoff = fbpanel.read_music_handoff()
+        if not handoff:
+            messagebox.showinfo(APP_NAME, "No saved song continuation found yet.\n\nSplit or cut a song inside Flashback first!")
+            return
+        fb_dir, uid, label = pick["flashback"], pick["uuid"], pick["name"]
+        if not pick["copy"]:
+            ans = messagebox.askyesno(
+                APP_NAME,
+                f"'{label}' is an ORIGINAL replay.\n\n"
+                "Make a Safe Copy first and continue the song on that copy?",
+            )
+            if not ans:
+                return
+
+        def job(data):
+            nonlocal uid, label
+            if not pick["copy"]:
+                cp = fbpanel.make_safe_copy(fb_dir, uid, label="edit", data=data)
+                uid = cp["uuid"]
+                label = cp["name"]
+            return fbpanel.attach_handoff_to_copy(fb_dir, uid)
+
+        def done(res):
+            sec = float(res["offset"])
+            self.vid_status_var.set(
+                f"Continued '{res['name']}' @ {int(sec // 60)}:{sec % 60:04.1f} onto '{label}'! Click '▶ Open in Flashback'."
+            )
+            self._vid_refresh_panels()
+
+        self._run(f"Continuing song onto {label}…", job, done)
 
     def _vid_sync_panel(self) -> None:
         """Write server events & moments sidecars for every replay in all Flashback folders."""
