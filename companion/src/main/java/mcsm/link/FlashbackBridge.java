@@ -993,6 +993,109 @@ public final class FlashbackBridge {
         return nudgeAudioTrack(trackName, targetTick - ticks[0]);
     }
 
+    /** Snapshots every MCSM audio track on the active Flashback scene ({@code trackName -> {tick -> wavPath}}). */
+    @SuppressWarnings("unchecked")
+    public static java.util.Map<String, java.util.Map<Integer, String>> snapshotMcsmAudioTracks() {
+        java.util.Map<String, java.util.Map<Integer, String>> snap = new java.util.LinkedHashMap<>();
+        ensureResolved();
+        if (!isTimelineAudioSupported()) return snap;
+        Object es = editorState();
+        if (es == null) return snap;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return snap;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            for (Object tr : tracks) {
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!"audio".equalsIgnoreCase(id)) continue;
+                Object cn = fTrackCustomName.get(tr);
+                String name = cn == null ? "" : cn.toString();
+                if (!name.startsWith("mcsm")) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                java.util.TreeMap<Integer, String> clips = new java.util.TreeMap<>();
+                if (kfs != null) {
+                    for (var e : kfs.entrySet()) {
+                        try {
+                            Object p = e.getValue().getClass().getField("path").get(e.getValue());
+                            if (p != null) clips.put(e.getKey(), p.toString());
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                snap.put(name, clips);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return snap;
+    }
+
+    /** Restores MCSM audio tracks on Flashback's timeline from a snapshot (used by True Undo/Redo). */
+    @SuppressWarnings("unchecked")
+    public static void restoreMcsmAudioTracks(java.util.Map<String, java.util.Map<Integer, String>> snap) {
+        if (snap == null) return;
+        ensureResolved();
+        if (!isTimelineAudioSupported()) return;
+        MusicPlayer.setEnabled(false);
+        MusicPlayer.stopAndUnload();
+        stopFlashbackAudio();
+        invalidateFlashbackAudioBuffers();
+        Object es = editorState();
+        if (es == null) return;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            // Remove all existing mcsm audio tracks first so deleted/reordered tracks match the snapshot exactly
+            tracks.removeIf(tr -> {
+                try {
+                    Object kt = fTrackType.get(tr);
+                    String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                    Object cn = fTrackCustomName.get(tr);
+                    return "audio".equalsIgnoreCase(id) && cn != null && cn.toString().startsWith("mcsm");
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            });
+            for (var entry : snap.entrySet()) {
+                String trackName = entry.getKey();
+                java.util.Map<Integer, String> clips = entry.getValue();
+                if (clips == null || clips.isEmpty()) continue;
+                Object firstKf = null;
+                java.util.TreeMap<Integer, Object> built = new java.util.TreeMap<>();
+                for (var ce : clips.entrySet()) {
+                    Path wp = Path.of(ce.getValue());
+                    if (!Files.exists(wp)) continue;
+                    Object kf = ctorAudioKeyframe.newInstance(wp);
+                    if (firstKf == null) firstKf = kf;
+                    built.put(ce.getKey(), kf);
+                }
+                if (firstKf == null) continue;
+                Object tr = ctorKeyframeTrack.newInstance(mAudioKfType.invoke(firstKf));
+                fTrackCustomName.set(tr, trackName);
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                kfs.clear();
+                kfs.putAll(built);
+                fTrackEnabled.setBoolean(tr, true);
+                tracks.add(tr);
+            }
+            mMarkDirty.invoke(es);
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+            invalidateFlashbackAudioBuffers();
+        }
+    }
+
     /** Replaces {@code trackName} with multiple (tick -> audioPath) clips (used for Split at playhead). */
     public static String replaceMcsmTrackClips(java.util.Map<Integer, String> clips) {
         return replaceTrackClips("mcsm music", clips);

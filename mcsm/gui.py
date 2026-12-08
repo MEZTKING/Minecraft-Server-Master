@@ -523,7 +523,8 @@ class App(ttk.Frame):
             ("key", "  Ctrl + Scrub"), ("", "       Hold Ctrl while scrubbing to preview camera/keyframes live\n"),
             ("key", "  Shift + Drag"), ("", "       Hold Shift while scrubbing/dragging to snap to keyframes\n"),
             ("key", "  Ctrl + C / Ctrl + V"), ("", " Copy / Paste selected keyframes\n"),
-            ("key", "  Ctrl + Z / Ctrl + Y"), ("", " Undo / Redo in Flashback\n"),
+            ("key", "  Ctrl + Z / Ctrl + Y"), ("", " Undo / Redo Flashback keyframes\n"),
+            ("key", "  Alt + Z / Alt + Y"), ("", "   True MCSM Undo / Redo (audio cuts, splits, volume, 3D text, HUD)\n"),
             ("key", "  Del / Backspace"), ("", "    Delete selected keyframe(s)\n"),
             ("key", "  F1"), ("", "                 Hide / Show Flashback UI overlays\n\n"),
 

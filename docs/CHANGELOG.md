@@ -26,6 +26,15 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **True End-to-End Undo/Redo & Non-Destructive Audio Split/Add-Back (`0.8.0`)**:
+    - **True Undo / Redo (`Alt+Z` / `Alt+Y` or header `Undo`/`Redo` buttons):** snapshots BOTH the full MCSM sidecar
+      (captions, groups, songs, lyrics, Now Playing HUD) AND Flashback's actual timeline `AUDIO` tracks & WAV files
+      (AudioProcessor retains the newest 16 mixes per clip so undoing/redoing cuts, splits, nudges, volume, fades,
+      ducks, EQ, presets, or track hides restores the exact previous waveform instantly with action feedback).
+    - **Non-destructive Split Memory & Add-Back:** remembers exact split/cut points (`last_split_sec`, `last_split_tick`)
+      on every song while keeping the untouched original full audio; added 1-click **`+5s start`**, **`+ Add back start`**,
+      **`+5s end`**, **`+ Add back end`**, and **`Re-attach rest @ mm:ss.s`** in both `Music & Beats` and Flashback's
+      timeline audio right-click popup.
   - **Optional "Now Playing" Side-of-Screen Music Overlay (`0.7.9`)**: tick **`Now Playing HUD`** in
     `MCSM -> Music & Beats` to display the active song's title & artist smoothly on the side of the screen (renders in
     both live Flashback preview and exported `.mp4` videos across all MC versions `1.21.5`–`26.2` via `GuiHudMixin`).

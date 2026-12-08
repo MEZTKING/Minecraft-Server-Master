@@ -155,6 +155,17 @@ public final class McsmPanel {
             boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
             MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), FlashbackBridge.isExporting(), videoSec);
 
+            // Global True MCSM Undo / Redo hotkeys: Alt+Z (Undo), Alt+Y or Alt+Shift+Z (Redo)
+            if (activeKfPopup == null && !ImGuiBridge.wantTextInput()
+                    && ImGuiBridge.isAltDown() && !ImGuiBridge.isCtrlDown()) {
+                if (ImGuiBridge.isKeyPressed(90 /* GLFW_KEY_Z */)) {
+                    if (ImGuiBridge.isShiftDown()) triggerMcsmRedo();
+                    else triggerMcsmUndo();
+                } else if (ImGuiBridge.isKeyPressed(89 /* GLFW_KEY_Y */)) {
+                    triggerMcsmRedo();
+                }
+            }
+
             // Global 1-key keyframe hotkeys (works on ALL MC versions 1.21.5–26.2; ignores typing & modifiers)
             if (activeKfPopup == null
                     && !ImGuiBridge.wantTextInput()
@@ -224,13 +235,11 @@ public final class McsmPanel {
                 (int) Math.round(tick), FlashbackBridge.totalTicks(), videoSec));
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton(WorldCaptionManager.canUndo() ? ("Undo (" + WorldCaptionManager.undoCount() + ")") : "Undo")) {
-            WorldCaptionManager.undo();
-            captionTextSyncedId = "";
+            triggerMcsmUndo();
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton(WorldCaptionManager.canRedo() ? ("Redo (" + WorldCaptionManager.redoCount() + ")") : "Redo")) {
-            WorldCaptionManager.redo();
-            captionTextSyncedId = "";
+            triggerMcsmRedo();
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("+ Cam Key (K)")) {
@@ -1106,9 +1115,10 @@ public final class McsmPanel {
             if (onTimeline) {
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Hide track")) {
+                    WorldCaptionManager.pushUndo("Hide audio track");
                     FlashbackBridge.stopFlashbackAudio();
                     FlashbackBridge.removeAudioTrack(track);
-                    timelineAudioMsg = "Removed '" + track + "' from timeline (song kept in list)";
+                    timelineAudioMsg = "Removed '" + track + "' from timeline (song kept in list; Alt+Z to undo)";
                 }
             }
             if (ImGuiBridge.smallButton("Split -> next clip")) {
@@ -1123,13 +1133,13 @@ public final class McsmPanel {
                 int beatTicks = Math.max(1, (int) Math.round((60.0 / Math.max(20.0, m.bpm)) * 20.0));
                 ImGuiBridge.text("Nudge:");
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("-1s")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s");
+                if (ImGuiBridge.smallButton("-1s")) { WorldCaptionManager.pushUndo("Nudge audio -1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s"); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("-beat")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -beatTicks), "-1 beat");
+                if (ImGuiBridge.smallButton("-beat")) { WorldCaptionManager.pushUndo("Nudge audio -1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -beatTicks), "-1 beat"); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("+beat")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, beatTicks), "+1 beat");
+                if (ImGuiBridge.smallButton("+beat")) { WorldCaptionManager.pushUndo("Nudge audio +1 beat"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, beatTicks), "+1 beat"); }
                 ImGuiBridge.sameLine();
-                if (ImGuiBridge.smallButton("+1s")) nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s");
+                if (ImGuiBridge.smallButton("+1s")) { WorldCaptionManager.pushUndo("Nudge audio +1s"); nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s"); }
             }
             if (!timelineAudioMsg.isEmpty()) {
                 ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
@@ -1153,16 +1163,16 @@ public final class McsmPanel {
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("Slow+Reverb")) { applyPreset(doc, m, onTimeline, primaryTick, 0.35, 1.0, 1.5, 2.0, 0, -1.0, 0.85, "off", 0.55, false); }
 
-        // Trim & Length
+        // Trim & Length (non-destructive: full original song is always kept!)
         ImGuiBridge.separator();
-        ImGuiBridge.text("Trim & Length:");
+        ImGuiBridge.text("Trim, Split & Add Back (full song always preserved):");
         float[] off = {(float) m.offset};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.dragFloat("Skip Intro (s)", off, 0.1f)) { m.offset = Math.max(0.0, Math.round(off[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.dragFloat("Skip Intro (s)", off, 0.1f)) { WorldCaptionManager.pushUndo("Change Skip Intro"); m.offset = Math.max(0.0, Math.round(off[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
         float[] clen = {(float) m.clip_length};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.dragFloat("Length (0=full)", clen, 0.2f)) { m.clip_length = Math.max(0.0, Math.round(clen[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.dragFloat("Length (0=full)", clen, 0.2f)) { WorldCaptionManager.pushUndo("Change clip length"); m.clip_length = Math.max(0.0, Math.round(clen[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
 
         if (ImGuiBridge.smallButton("Cut BEFORE playhead")) {
             if (!audioRendering) cutBeforePlayhead(doc, m, primaryTick, curTick);
@@ -1180,15 +1190,41 @@ public final class McsmPanel {
             if (!audioRendering) uncutFullSong(doc, m, onTimeline, primaryTick);
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.checkbox("Loop", m.loop)) { m.loop = !m.loop; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.checkbox("Loop", m.loop)) { WorldCaptionManager.pushUndo("Toggle Loop"); m.loop = !m.loop; WorldCaptionManager.markDirty(); }
 
-        // Continuous montage helper: shows exact song end timestamp to enter as Skip Intro on the next recording
+        // Non-destructive Add-Back & Re-Attach row (works from untouched full song!)
+        boolean hasCutStart = m.offset > 0.05;
+        boolean hasCutEnd = m.clip_length > 0.05;
+        boolean hasSplit = m.last_split_sec > 0.05 || hasCutEnd;
+        if (hasCutStart || hasCutEnd || hasSplit) {
+            if (hasCutStart) {
+                if (ImGuiBridge.smallButton("+5s start")) { if (!audioRendering) addBackStart(doc, m, primaryTick, 5.0); }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+ Add back start")) { if (!audioRendering) addBackStart(doc, m, primaryTick, -1.0); }
+                if (hasCutEnd || hasSplit) ImGuiBridge.sameLine();
+            }
+            if (hasCutEnd) {
+                if (ImGuiBridge.smallButton("+5s end")) { if (!audioRendering) addBackEnd(doc, m, primaryTick, 5.0); }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+ Add back end")) { if (!audioRendering) addBackEnd(doc, m, primaryTick, -1.0); }
+                if (hasSplit) ImGuiBridge.sameLine();
+            }
+            if (hasSplit) {
+                double reSec = rememberedSplitSec(m);
+                if (ImGuiBridge.smallButton("Re-attach rest @ " + fmtSecDec(reSec))) {
+                    if (!audioRendering) reattachRestHere(doc, m, curTick, reSec);
+                }
+            }
+        }
+
+        // Continuous montage & cut status line
         double effectiveLen = m.clip_length > 0.01 ? m.clip_length
                 : (m.duration != null && m.duration > 0 ? Math.max(0.0, (m.duration - m.offset) / Math.max(0.5, m.speed)) : 0.0);
         if (effectiveLen > 0.01) {
             double songEnd = m.offset + effectiveLen * Math.max(0.5, m.speed);
+            String splitTag = m.last_split_sec > 0.05 ? ("  |  Last split: " + fmtSecDec(m.last_split_sec)) : "";
             ImGuiBridge.textColored(0.65f, 0.85f, 1.0f, 1.0f,
-                    String.format(Locale.ROOT, "Song span: %.1fs -> %.1fs  (next clip Skip Intro = %.1fs)", m.offset, songEnd, songEnd));
+                    String.format(Locale.ROOT, "Using: %s -> %s%s", fmtSecDec(m.offset), fmtSecDec(songEnd), splitTag));
         }
 
         // Volume, Pan & Fades — perceptual audio taper (0-100% across the whole bar, auto-applies live!)
@@ -1198,6 +1234,7 @@ public final class McsmPanel {
         ImGuiBridge.text(String.format(Locale.ROOT, "Volume: %.0f%% (%s)  [auto-updates timeline]", curPct, dbTxt));
         float[] volPct = {curPct};
         if (ImGuiBridge.sliderFloat("##vol_pct", volPct, 0.0f, 100.0f)) {
+            WorldCaptionManager.pushUndo("Change volume");
             m.volume = sliderPctToGain(volPct[0]);
             WorldCaptionManager.markDirty();
             scheduleAutoApply(m.id);
@@ -1216,6 +1253,7 @@ public final class McsmPanel {
 
         float[] pan = {(float) m.pan};
         if (ImGuiBridge.sliderFloat("Pan (L -1 .. +1 R)", pan, -1.0f, 1.0f)) {
+            WorldCaptionManager.pushUndo("Change pan");
             m.pan = Math.round(pan[0] * 20.0) / 20.0;
             WorldCaptionManager.markDirty();
             scheduleAutoApply(m.id);
@@ -1223,27 +1261,28 @@ public final class McsmPanel {
 
         float[] fin = {(float) m.fade_in};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.sliderFloat("Fade In", fin, 0.0f, 15.0f)) { m.fade_in = Math.round(fin[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
+        if (ImGuiBridge.sliderFloat("Fade In", fin, 0.0f, 15.0f)) { WorldCaptionManager.pushUndo("Change Fade In"); m.fade_in = Math.round(fin[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
         ImGuiBridge.sameLine();
         float[] fout = {(float) m.fade_out};
         ImGuiBridge.setNextItemWidth(115f);
-        if (ImGuiBridge.sliderFloat("Fade Out", fout, 0.0f, 15.0f)) { m.fade_out = Math.round(fout[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
+        if (ImGuiBridge.sliderFloat("Fade Out", fout, 0.0f, 15.0f)) { WorldCaptionManager.pushUndo("Change Fade Out"); m.fade_out = Math.round(fout[0] * 10.0) / 10.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
 
         ImGuiBridge.text("Fade curve:");
         ImGuiBridge.sameLine();
-        if (modeBtn("Smooth", "smooth".equals(m.fade_curve))) { m.fade_curve = "smooth"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Smooth", "smooth".equals(m.fade_curve))) { WorldCaptionManager.pushUndo("Fade curve Smooth"); m.fade_curve = "smooth"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Linear", "linear".equals(m.fade_curve))) { m.fade_curve = "linear"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Linear", "linear".equals(m.fade_curve))) { WorldCaptionManager.pushUndo("Fade curve Linear"); m.fade_curve = "linear"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Exp", "exp".equals(m.fade_curve))) { m.fade_curve = "exp"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Exp", "exp".equals(m.fade_curve))) { WorldCaptionManager.pushUndo("Fade curve Exp"); m.fade_curve = "exp"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.checkbox("Normalize", m.normalize)) { m.normalize = !m.normalize; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.checkbox("Normalize", m.normalize)) { WorldCaptionManager.pushUndo("Toggle Normalize"); m.normalize = !m.normalize; WorldCaptionManager.markDirty(); }
 
         // Volume Ducking (dip music during talking / dramatic moments)
         ImGuiBridge.separator();
         ImGuiBridge.text("Volume Ducking (dip volume in segments):");
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("+ Duck 4s here")) {
+            WorldCaptionManager.pushUndo("Add volume duck");
             SidecarData.DuckRegion dr = new SidecarData.DuckRegion();
             dr.start_sec = Math.round(clipRelSec * 10.0) / 10.0;
             dr.end_sec = Math.round((clipRelSec + 4.0) * 10.0) / 10.0;
@@ -1258,53 +1297,53 @@ public final class McsmPanel {
             ImGuiBridge.pushID(40000 + i);
             float[] ds = {(float) dr.start_sec}, de = {(float) dr.end_sec}, dv = {(float) dr.volume};
             ImGuiBridge.setNextItemWidth(64f);
-            if (ImGuiBridge.dragFloat("##ds", ds, 0.1f)) { dr.start_sec = Math.max(0, Math.round(ds[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.dragFloat("##ds", ds, 0.1f)) { WorldCaptionManager.pushUndo("Edit duck"); dr.start_sec = Math.max(0, Math.round(ds[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
             ImGuiBridge.sameLine();
             ImGuiBridge.setNextItemWidth(64f);
-            if (ImGuiBridge.dragFloat("##de", de, 0.1f)) { dr.end_sec = Math.max(dr.start_sec + 0.2, Math.round(de[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.dragFloat("##de", de, 0.1f)) { WorldCaptionManager.pushUndo("Edit duck"); dr.end_sec = Math.max(dr.start_sec + 0.2, Math.round(de[0] * 10.0) / 10.0); WorldCaptionManager.markDirty(); }
             ImGuiBridge.sameLine();
             ImGuiBridge.setNextItemWidth(76f);
-            if (ImGuiBridge.sliderFloat("##dv", dv, 0.0f, 1.0f)) { dr.volume = Math.round(dv[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.sliderFloat("##dv", dv, 0.0f, 1.0f)) { WorldCaptionManager.pushUndo("Edit duck"); dr.volume = Math.round(dv[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
             ImGuiBridge.sameLine();
-            if (ImGuiBridge.smallButton("End=Now") && clipRelSec > dr.start_sec + 0.2) { dr.end_sec = Math.round(clipRelSec * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.smallButton("End=Now") && clipRelSec > dr.start_sec + 0.2) { WorldCaptionManager.pushUndo("Edit duck"); dr.end_sec = Math.round(clipRelSec * 10.0) / 10.0; WorldCaptionManager.markDirty(); }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("X")) delDuck = i;
             ImGuiBridge.popID();
         }
-        if (delDuck >= 0) { m.ducks.remove(delDuck); WorldCaptionManager.markDirty(); }
+        if (delDuck >= 0) { WorldCaptionManager.pushUndo("Remove duck"); m.ducks.remove(delDuck); WorldCaptionManager.markDirty(); }
 
         // EQ, Speed & FX
         ImGuiBridge.separator();
         ImGuiBridge.text("EQ, Speed & Effects:");
         float[] bass = {(float) m.bass};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Bass", bass, -12.0f, 12.0f)) { m.bass = Math.round(bass[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Bass", bass, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.bass = Math.round(bass[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
         float[] mid = {(float) m.mid};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Mid", mid, -12.0f, 12.0f)) { m.mid = Math.round(mid[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Mid", mid, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.mid = Math.round(mid[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
         float[] treble = {(float) m.treble};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Treble", treble, -12.0f, 12.0f)) { m.treble = Math.round(treble[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Treble", treble, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.treble = Math.round(treble[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
 
         float[] spd = {(float) m.speed};
         ImGuiBridge.setNextItemWidth(120f);
-        if (ImGuiBridge.sliderFloat("Speed", spd, 0.5f, 2.0f)) { m.speed = Math.round(spd[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Speed", spd, 0.5f, 2.0f)) { WorldCaptionManager.pushUndo("Change audio speed"); m.speed = Math.round(spd[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
         float[] rev = {(float) m.reverb};
         ImGuiBridge.setNextItemWidth(120f);
-        if (ImGuiBridge.sliderFloat("Reverb", rev, 0.0f, 1.0f)) { m.reverb = Math.round(rev[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Reverb", rev, 0.0f, 1.0f)) { WorldCaptionManager.pushUndo("Change reverb"); m.reverb = Math.round(rev[0] * 20.0) / 20.0; WorldCaptionManager.markDirty(); }
 
         ImGuiBridge.text("Muffle:");
         ImGuiBridge.sameLine();
-        if (modeBtn("Off", "off".equals(m.muffle))) { m.muffle = "off"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Off", "off".equals(m.muffle))) { WorldCaptionManager.pushUndo("Muffle Off"); m.muffle = "off"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Light", "light".equals(m.muffle))) { m.muffle = "light"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Light", "light".equals(m.muffle))) { WorldCaptionManager.pushUndo("Muffle Light"); m.muffle = "light"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Heavy", "heavy".equals(m.muffle))) { m.muffle = "heavy"; WorldCaptionManager.markDirty(); }
+        if (modeBtn("Heavy", "heavy".equals(m.muffle))) { WorldCaptionManager.pushUndo("Muffle Heavy"); m.muffle = "heavy"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.checkbox("Reverse", m.reverse)) { m.reverse = !m.reverse; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.checkbox("Reverse", m.reverse)) { WorldCaptionManager.pushUndo("Toggle Reverse"); m.reverse = !m.reverse; WorldCaptionManager.markDirty(); }
 
         ImGuiBridge.endChild();
 
@@ -1341,6 +1380,7 @@ public final class McsmPanel {
 
         ImGuiBridge.separator();
         if (ImGuiBridge.checkbox("Now Playing HUD", doc.now_playing.enabled)) {
+            WorldCaptionManager.pushUndo("Toggle Now Playing HUD");
             doc.now_playing.enabled = !doc.now_playing.enabled;
             if (doc.now_playing.enabled) showNowPlayingOpts = true;
             WorldCaptionManager.saveNow();
@@ -1833,6 +1873,7 @@ public final class McsmPanel {
 
     private static void setVolumeNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                      boolean onTimeline, int primaryTick, float pct) {
+        WorldCaptionManager.pushUndo("Set volume " + Math.round(pct) + "%");
         m.volume = sliderPctToGain(pct);
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
@@ -1847,6 +1888,7 @@ public final class McsmPanel {
                                     double vol, double fin, double fout,
                                     double bass, double mid, double treble, double speed,
                                     String muffle, double reverb, boolean norm) {
+        WorldCaptionManager.pushUndo("Apply audio preset");
         m.volume = vol; m.fade_in = fin; m.fade_out = fout;
         m.bass = bass; m.mid = mid; m.treble = treble;
         m.speed = speed; m.muffle = muffle; m.reverb = reverb; m.normalize = norm;
@@ -1943,23 +1985,49 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("Uncut full")) {
                 if (!audioRendering) uncutFullSong(doc, m, true, clipStartTick);
             }
+            if (m.offset > 0.05 || m.clip_length > 0.05 || m.last_split_sec > 0.05) {
+                ImGuiBridge.textColored(0.65f, 0.85f, 1.0f, 1.0f, "Add Back / Re-attach (from full audio):");
+                boolean prevBtn = false;
+                if (m.offset > 0.05) {
+                    if (ImGuiBridge.smallButton("+5s start")) { if (!audioRendering) addBackStart(doc, m, clipStartTick, 5.0); }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("+ Add back start")) { if (!audioRendering) addBackStart(doc, m, clipStartTick, -1.0); }
+                    prevBtn = true;
+                }
+                if (m.clip_length > 0.05) {
+                    if (prevBtn) ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("+5s end")) { if (!audioRendering) addBackEnd(doc, m, clipStartTick, 5.0); }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("+ Add back end")) { if (!audioRendering) addBackEnd(doc, m, clipStartTick, -1.0); }
+                }
+                double reSec = rememberedSplitSec(m);
+                if (reSec > 0.05) {
+                    if (ImGuiBridge.smallButton("Re-attach rest @ " + fmtSecDec(reSec) + " here")) {
+                        if (!audioRendering) reattachRestHere(doc, m, curTick, reSec);
+                    }
+                }
+            }
 
             // 2) Move clip position
             ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, "Move Start:");
             if (ImGuiBridge.smallButton("-> Playhead")) {
+                WorldCaptionManager.pushUndo("Move audio to playhead");
                 nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, curTick), "moved to playhead");
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("-> Export In")) {
+                WorldCaptionManager.pushUndo("Move audio to Export In");
                 int[] exp = FlashbackBridge.exportRange();
                 nudgeMsg(FlashbackBridge.moveAudioTrackToTick(track, exp[0]), "moved to Export In");
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("-1s")) {
+                WorldCaptionManager.pushUndo("Nudge audio -1s");
                 nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, -20), "-1s");
             }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("+1s")) {
+                WorldCaptionManager.pushUndo("Nudge audio +1s");
                 nudgeMsg(FlashbackBridge.nudgeAudioTrack(track, 20), "+1s");
             }
 
@@ -2024,6 +2092,12 @@ public final class McsmPanel {
         return songs.size() == 1 ? songs.get(0) : null;
     }
 
+    private static double rememberedSplitSec(SidecarData.MusicConfig m) {
+        if (m.last_split_sec > 0.05) return m.last_split_sec;
+        if (m.clip_length > 0.05) return m.offset + m.clip_length * Math.max(0.5, m.speed);
+        return -1.0;
+    }
+
     private static void cutBeforePlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                           int clipStartTick, int playheadTick) {
         double cutSec = (playheadTick - clipStartTick) / 20.0;
@@ -2031,15 +2105,18 @@ public final class McsmPanel {
             timelineAudioMsg = "Move playhead AFTER clip start to cut before it";
             return;
         }
+        WorldCaptionManager.pushUndo("Cut audio before playhead");
         double spd = Math.max(0.5, m.speed);
         m.offset = Math.round((m.offset + cutSec * spd) * 10.0) / 10.0;
         if (m.clip_length > 0.01) {
             m.clip_length = Math.max(0.5, Math.round((m.clip_length - cutSec) * 10.0) / 10.0);
         }
+        m.last_split_sec = m.offset;
+        m.last_split_tick = playheadTick;
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
         renderAndPlaceOnTimeline(doc, m, playheadTick, true, false);
-        timelineAudioMsg = String.format(Locale.ROOT, "Cut %.1fs off start -> now starts at %s!", cutSec, fmtTick(playheadTick));
+        timelineAudioMsg = String.format(Locale.ROOT, "Cut %.1fs off start -> now starts at %s! (Alt+Z or '+ Add back start' to restore)", cutSec, fmtTick(playheadTick));
     }
 
     private static void cutAfterPlayhead(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
@@ -2049,10 +2126,13 @@ public final class McsmPanel {
             timelineAudioMsg = "Move playhead AFTER clip start to cut after it";
             return;
         }
+        WorldCaptionManager.pushUndo("Cut audio after playhead");
         m.clip_length = Math.round(keepSec * 10.0) / 10.0;
+        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        m.last_split_sec = Math.round(nextOff * 100.0) / 100.0;
+        m.last_split_tick = playheadTick;
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
-        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
         MusicHandoff.save(m, nextOff, doc.name);
         renderAndPlaceOnTimeline(doc, m, clipStartTick, true, true);
         timelineAudioMsg = String.format(Locale.ROOT, "Cut at %s (len %.1fs) — next clip ready @ %s!",
@@ -2066,8 +2146,11 @@ public final class McsmPanel {
             timelineAudioMsg = "Move playhead AFTER clip start to split & send 2nd half";
             return;
         }
+        WorldCaptionManager.pushUndo("Split & send 2nd half to next clip");
         m.clip_length = Math.round(keepSec * 10.0) / 10.0;
         double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        m.last_split_sec = Math.round(nextOff * 100.0) / 100.0;
+        m.last_split_tick = playheadTick;
         MusicHandoff.save(m, nextOff, doc.name);
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
@@ -2075,6 +2158,85 @@ public final class McsmPanel {
         timelineAudioMsg = String.format(Locale.ROOT,
                 "Clip 1 ends at %s! Open next Flashback replay & click '+ Continue @ %s'!",
                 fmtTick(playheadTick), fmtSecDec(nextOff));
+    }
+
+    private static void addBackStart(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                     int clipStartTick, double restoreSec) {
+        if (m.offset <= 0.05) return;
+        WorldCaptionManager.pushUndo(restoreSec < 0 ? "Add back cut start" : "Add back 5s start");
+        double spd = Math.max(0.5, m.speed);
+        double songDelta = restoreSec < 0 ? m.offset : Math.min(m.offset, restoreSec * spd);
+        double clipDelta = songDelta / spd;
+        m.offset = Math.max(0.0, Math.round((m.offset - songDelta) * 10.0) / 10.0);
+        if (m.clip_length > 0.01) {
+            m.clip_length = Math.round((m.clip_length + clipDelta) * 10.0) / 10.0;
+        }
+        int newTick = Math.max(0, clipStartTick - (int) Math.round(clipDelta * 20.0));
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, newTick, true, false);
+        timelineAudioMsg = String.format(Locale.ROOT, "Added back %.1fs at start (Skip Intro now %s)!", clipDelta, fmtSecDec(m.offset));
+    }
+
+    private static void addBackEnd(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                   int clipStartTick, double restoreSec) {
+        if (m.clip_length <= 0.05) return;
+        WorldCaptionManager.pushUndo(restoreSec < 0 ? "Add back cut end" : "Add back 5s end");
+        if (restoreSec < 0) {
+            m.clip_length = 0.0;
+        } else {
+            m.clip_length = Math.round((m.clip_length + restoreSec) * 10.0) / 10.0;
+        }
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        renderAndPlaceOnTimeline(doc, m, clipStartTick, true, true);
+        timelineAudioMsg = restoreSec < 0
+                ? "Added back full remainder of '" + m.name + "'!"
+                : String.format(Locale.ROOT, "Extended end by +%.0fs (length %.1fs)!", restoreSec, m.clip_length);
+    }
+
+    private static void reattachRestHere(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                         int targetTick, double startOffsetSec) {
+        if (startOffsetSec <= 0.05) return;
+        WorldCaptionManager.pushUndo("Re-attach split rest");
+        doc.normalize();
+        SidecarData.MusicConfig rest = new SidecarData.MusicConfig();
+        rest.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+        rest.file = m.file;
+        rest.wav = m.wav;
+        rest.name = m.name;
+        rest.bpm = m.bpm;
+        rest.first_beat = m.first_beat;
+        rest.beats_per_bar = m.beats_per_bar;
+        rest.duration = m.duration;
+        rest.offset = Math.round(startOffsetSec * 100.0) / 100.0;
+        rest.clip_length = 0.0;
+        rest.volume = m.volume;
+        rest.speed = m.speed;
+        rest.pan = m.pan;
+        rest.bass = m.bass;
+        rest.mid = m.mid;
+        rest.treble = m.treble;
+        rest.reverb = m.reverb;
+        rest.muffle = m.muffle;
+        rest.normalize = m.normalize;
+        rest.fade_curve = m.fade_curve;
+        rest.fade_in = 0.0;
+        rest.fade_out = 0.0;
+        rest.lyrics = new java.util.ArrayList<>(m.lyrics);
+        rest.lyric_source = m.lyric_source;
+        rest.lyric_offset = m.lyric_offset;
+        String baseTrack = SidecarData.PanelDoc.makeTrackName(m.name, rest.id);
+        String uniqueTrack = baseTrack;
+        int n = 2;
+        while (trackNameInUse(doc.songs, uniqueTrack)) uniqueTrack = baseTrack + " #" + (n++);
+        rest.track_name = uniqueTrack;
+        doc.songs.add(rest);
+        selectedSongId = rest.id;
+        WorldCaptionManager.saveNow();
+        renderAndPlaceOnTimeline(doc, rest, targetTick, true, false);
+        timelineAudioMsg = String.format(Locale.ROOT, "Re-attached rest of '%s' @ %s on track '%s' at %s!",
+                m.name, fmtSecDec(rest.offset), uniqueTrack, fmtTick(targetTick));
     }
 
     private static void sendRestToNextClip(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
@@ -2166,13 +2328,16 @@ public final class McsmPanel {
     }
 
     private static void fitClipToExport(SidecarData.PanelDoc doc, SidecarData.MusicConfig m, int clipStartTick) {
+        WorldCaptionManager.pushUndo("Fit audio to Export range");
         int[] exp = FlashbackBridge.exportRange();
         int startTick = (clipStartTick >= exp[0] && clipStartTick < exp[1]) ? clipStartTick : exp[0];
         double len = Math.max(0.5, (exp[1] - startTick) / 20.0);
         m.clip_length = Math.round(len * 10.0) / 10.0;
+        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
+        m.last_split_sec = Math.round(nextOff * 100.0) / 100.0;
+        m.last_split_tick = exp[1];
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
-        double nextOff = m.offset + m.clip_length * Math.max(0.5, m.speed);
         MusicHandoff.save(m, nextOff, doc.name);
         renderAndPlaceOnTimeline(doc, m, startTick, true, false);
         timelineAudioMsg = String.format(Locale.ROOT, "Fit '%s' to Export (%s -> %s, %.1fs; next clip @ %s)!",
@@ -2181,6 +2346,7 @@ public final class McsmPanel {
 
     private static void uncutFullSong(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                       boolean onTimeline, int clipStartTick) {
+        WorldCaptionManager.pushUndo("Restore full uncut song");
         m.offset = 0.0;
         m.clip_length = 0.0;
         WorldCaptionManager.markDirty();
@@ -2191,6 +2357,7 @@ public final class McsmPanel {
 
     private static void setFadesNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                     boolean onTimeline, int primaryTick, double fadeIn, double fadeOut) {
+        WorldCaptionManager.pushUndo("Change audio fades");
         m.fade_in = Math.max(0.0, fadeIn);
         m.fade_out = Math.max(0.0, fadeOut);
         WorldCaptionManager.markDirty();
@@ -2202,6 +2369,7 @@ public final class McsmPanel {
 
     private static void addDuckHereNow(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                        boolean onTimeline, int primaryTick, double clipRelSec) {
+        WorldCaptionManager.pushUndo("Duck volume 4s");
         SidecarData.DuckRegion dr = new SidecarData.DuckRegion();
         dr.start_sec = Math.round(clipRelSec * 10.0) / 10.0;
         dr.end_sec = Math.round((clipRelSec + 4.0) * 10.0) / 10.0;
@@ -2223,6 +2391,11 @@ public final class McsmPanel {
             timelineAudioMsg = "Move playhead inside the clip to split it";
             return;
         }
+        WorldCaptionManager.pushUndo("Split audio at " + fmtTick(playheadTick));
+        double nextOff = m.offset + splitSec * Math.max(0.5, m.speed);
+        m.last_split_sec = Math.round(nextOff * 100.0) / 100.0;
+        m.last_split_tick = playheadTick;
+        WorldCaptionManager.markDirty();
         audioRendering = true;
         timelineAudioMsg = String.format(Locale.ROOT, "Splitting clip at +%.1fs...", splitSec);
         MusicPlayer.setEnabled(false);
@@ -2237,11 +2410,10 @@ public final class McsmPanel {
                 clips.put(clipStartTick, parts[0].toAbsolutePath().toString());
                 clips.put(playheadTick, parts[1].toAbsolutePath().toString());
                 net.minecraft.client.Minecraft.getInstance().execute(() -> {
-                    double nextOff = m.offset + splitSec * Math.max(0.5, m.speed);
                     MusicHandoff.save(m, nextOff, doc.name);
                     String err = FlashbackBridge.replaceTrackClips(track, clips);
                     timelineAudioMsg = err.isEmpty()
-                            ? String.format(Locale.ROOT, "Split '%s' at %s (2nd half also queued for next clip @ %s)!",
+                            ? String.format(Locale.ROOT, "Split '%s' at %s (exact split @ %s saved — Alt+Z to undo)!",
                                     m.name, fmtTick(playheadTick), fmtSecDec(nextOff))
                             : err;
                     audioRendering = false;
@@ -2333,7 +2505,8 @@ public final class McsmPanel {
         drawKeyRow("Ctrl + Scrub", "Preview keyframes while scrubbing");
         drawKeyRow("Shift + Drag", "Snap playhead or keyframe");
         drawKeyRow("Ctrl+C / Ctrl+V", "Copy / Paste selected keyframes");
-        drawKeyRow("Ctrl+Z / Ctrl+Y", "Undo / Redo keyframes");
+        drawKeyRow("Ctrl+Z / Ctrl+Y", "Undo / Redo Flashback keyframes");
+        drawKeyRow("Alt+Z / Alt+Y", "True MCSM Undo / Redo (audio, cuts, text, HUD!)");
         drawKeyRow("Del / Backspace", "Delete selected keyframe(s)");
         drawKeyRow("F1", "Hide / Show Flashback UI overlays");
 
@@ -2369,6 +2542,32 @@ public final class McsmPanel {
         ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-18s", key));
         ImGuiBridge.sameLine();
         ImGuiBridge.textWrapped(desc);
+    }
+
+    private static void triggerMcsmUndo() {
+        if (WorldCaptionManager.undo()) {
+            captionTextSyncedId = "";
+            npSyncedReplay = "";
+            camKeyToast = WorldCaptionManager.lastHistoryMessage();
+            timelineAudioMsg = camKeyToast;
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+        } else {
+            camKeyToast = "Nothing to undo";
+            camKeyToastUntilMs = System.currentTimeMillis() + 1800L;
+        }
+    }
+
+    private static void triggerMcsmRedo() {
+        if (WorldCaptionManager.redo()) {
+            captionTextSyncedId = "";
+            npSyncedReplay = "";
+            camKeyToast = WorldCaptionManager.lastHistoryMessage();
+            timelineAudioMsg = camKeyToast;
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+        } else {
+            camKeyToast = "Nothing to redo";
+            camKeyToastUntilMs = System.currentTimeMillis() + 1800L;
+        }
     }
 
     private static void triggerAddCameraKeyframe() {

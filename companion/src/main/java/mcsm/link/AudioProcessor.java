@@ -444,9 +444,21 @@ public final class AudioProcessor {
         }
 
         if (cleanupOld) {
-            try (var list = Files.list(audioDir)) {
-                list.filter(p -> p.getFileName().toString().startsWith(prefix) && !p.equals(outPath))
-                        .forEach(p -> { try { Files.deleteIfExists(p); } catch (IOException ignored) {} });
+            // Keep the newest 16 mixes per clip so instant True Undo/Redo always finds previous WAVs on disk
+            try (var stream = Files.list(audioDir)) {
+                List<Path> matches = stream
+                        .filter(p -> p.getFileName().toString().startsWith(prefix))
+                        .sorted((a, b) -> {
+                            try {
+                                return Long.compare(Files.getLastModifiedTime(b).toMillis(), Files.getLastModifiedTime(a).toMillis());
+                            } catch (IOException e) {
+                                return 0;
+                            }
+                        })
+                        .toList();
+                for (int i = 16; i < matches.size(); i++) {
+                    try { Files.deleteIfExists(matches.get(i)); } catch (IOException ignored) {}
+                }
             } catch (IOException ignored) {}
         }
 

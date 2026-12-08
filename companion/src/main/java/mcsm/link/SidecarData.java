@@ -175,6 +175,8 @@ public final class SidecarData {
         public double reverb = 0.0;       // 0.0 .. 1.0
         public boolean normalize = false;
         public String added_at = "";
+        public double last_split_sec = -1.0; // remembered non-destructive split/cut point in song seconds
+        public int last_split_tick = -1;     // remembered timeline tick of last split/cut
         public double lyric_offset = 0.0; // fine-tune synced lyrics earlier/later in seconds
         public String lyric_source = "";
         public List<LyricLine> lyrics = new ArrayList<>();

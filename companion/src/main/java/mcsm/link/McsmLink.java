@@ -66,7 +66,7 @@ import java.util.regex.Pattern;
  * the request fails with a message instead of the game crashing.
  */
 public class McsmLink implements ClientModInitializer {
-    static final String VERSION = "0.7.9";
+    static final String VERSION = "0.8.0";
     static String token;
     static int port = -1;
     static final SecureRandom RANDOM = new SecureRandom();

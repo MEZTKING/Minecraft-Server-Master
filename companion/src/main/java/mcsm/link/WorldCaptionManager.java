@@ -50,11 +50,24 @@ public final class WorldCaptionManager {
     private static long dirtySinceMs = 0L;
     private static String lastSaveError = "";
 
-    // Undo / Redo snapshot stacks (JSON snapshots of activeDoc)
-    private static final Deque<String> undoStack = new ArrayDeque<>();
-    private static final Deque<String> redoStack = new ArrayDeque<>();
+    // True Undo / Redo snapshot stacks (full PanelDoc JSON + exact Flashback timeline audio tracks!)
+    private static final class UndoEntry {
+        final String label;
+        final String docJson;
+        final java.util.Map<String, java.util.Map<Integer, String>> audioTracks;
+
+        UndoEntry(String label, String docJson, java.util.Map<String, java.util.Map<Integer, String>> audioTracks) {
+            this.label = label == null ? "" : label;
+            this.docJson = docJson;
+            this.audioTracks = audioTracks;
+        }
+    }
+
+    private static final Deque<UndoEntry> undoStack = new ArrayDeque<>();
+    private static final Deque<UndoEntry> redoStack = new ArrayDeque<>();
     private static long lastUndoPushMs = 0L;
     private static String lastUndoTag = "";
+    private static String lastHistoryMsg = "";
 
     // Live editing state: selected caption stays visible in real time while paused!
     private static volatile String selectedCaptionId = "";
@@ -336,7 +349,7 @@ public final class WorldCaptionManager {
         animPreviewStartNanos = System.nanoTime();
     }
 
-    // --- Undo / Redo ---------------------------------------------------------------------------------
+    // --- True Undo / Redo (captions, groups, lyrics, Now Playing HUD, AND Flashback audio tracks!) ---
     /** Records an undo checkpoint before a mutation. Coalesces rapid slider drags with the same {@code tag}. */
     public static void pushUndo(String tag) {
         if (activeDoc == null) return;
@@ -345,8 +358,12 @@ public final class WorldCaptionManager {
             return;
         }
         String snap = SidecarData.toJson(activeDoc);
-        if (!undoStack.isEmpty() && undoStack.peek().equals(snap)) return;
-        undoStack.push(snap);
+        java.util.Map<String, java.util.Map<Integer, String>> tracks = FlashbackBridge.snapshotMcsmAudioTracks();
+        if (!undoStack.isEmpty()) {
+            UndoEntry top = undoStack.peek();
+            if (top.docJson.equals(snap) && top.audioTracks.equals(tracks)) return;
+        }
+        undoStack.push(new UndoEntry(humanizeTag(tag), snap, tracks));
         while (undoStack.size() > MAX_UNDO) undoStack.removeLast();
         redoStack.clear();
         lastUndoTag = tag == null ? "" : tag;
@@ -357,16 +374,22 @@ public final class WorldCaptionManager {
     public static boolean canRedo() { return !redoStack.isEmpty(); }
     public static int undoCount() { return undoStack.size(); }
     public static int redoCount() { return redoStack.size(); }
+    public static String peekUndoLabel() { return undoStack.isEmpty() ? "" : undoStack.peek().label; }
+    public static String peekRedoLabel() { return redoStack.isEmpty() ? "" : redoStack.peek().label; }
+    public static String lastHistoryMessage() { return lastHistoryMsg; }
 
     public static boolean undo() {
         if (undoStack.isEmpty()) return false;
-        redoStack.push(SidecarData.toJson(activeDoc));
-        SidecarData.PanelDoc prev = SidecarData.fromJson(undoStack.pop());
-        if (prev != null) {
-            activeDoc = prev;
+        UndoEntry prev = undoStack.pop();
+        redoStack.push(new UndoEntry(prev.label, SidecarData.toJson(activeDoc), FlashbackBridge.snapshotMcsmAudioTracks()));
+        SidecarData.PanelDoc restored = SidecarData.fromJson(prev.docJson);
+        if (restored != null) {
+            activeDoc = restored;
             clearAllEntities(lastLevel);
+            FlashbackBridge.restoreMcsmAudioTracks(prev.audioTracks);
             saveNow();
             lastUndoTag = "";
+            lastHistoryMsg = "Undid: " + (prev.label.isEmpty() ? "last edit" : prev.label);
             return true;
         }
         return false;
@@ -374,16 +397,24 @@ public final class WorldCaptionManager {
 
     public static boolean redo() {
         if (redoStack.isEmpty()) return false;
-        undoStack.push(SidecarData.toJson(activeDoc));
-        SidecarData.PanelDoc next = SidecarData.fromJson(redoStack.pop());
-        if (next != null) {
-            activeDoc = next;
+        UndoEntry next = redoStack.pop();
+        undoStack.push(new UndoEntry(next.label, SidecarData.toJson(activeDoc), FlashbackBridge.snapshotMcsmAudioTracks()));
+        SidecarData.PanelDoc restored = SidecarData.fromJson(next.docJson);
+        if (restored != null) {
+            activeDoc = restored;
             clearAllEntities(lastLevel);
+            FlashbackBridge.restoreMcsmAudioTracks(next.audioTracks);
             saveNow();
             lastUndoTag = "";
+            lastHistoryMsg = "Redid: " + (next.label.isEmpty() ? "last edit" : next.label);
             return true;
         }
         return false;
+    }
+
+    private static String humanizeTag(String tag) {
+        if (tag == null || tag.isBlank()) return "edit";
+        return tag.replace('_', ' ');
     }
 
     public static void markDirty() {
