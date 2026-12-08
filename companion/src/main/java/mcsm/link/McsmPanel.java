@@ -92,7 +92,7 @@ public final class McsmPanel {
     private static final String[] ANIMS_ROW2 = {"slide-left", "slide-right", "slam", "bounce", "flip"};
     private static final String[] ANIMS_ROW3 = {"spin-in", "zoom", "typewriter", "words", "letters-fade", "glitch-in"};
     private static final String[] IDLES = {"none", "float", "pulse", "sway", "shake", "rainbow"};
-    private static final String[] EXITS_ROW1 = {"fade", "shrink", "drop", "rise"};
+    private static final String[] EXITS_ROW1 = {"none", "fade", "shrink", "drop", "rise"};
     private static final String[] EXITS_ROW2 = {"slide-left", "slide-right", "flip-out", "glitch-out"};
 
     private McsmPanel() {}
@@ -300,6 +300,11 @@ public final class McsmPanel {
         ImGuiBridge.sameLine();
         if (ImGuiBridge.button("+ In front of camera")) {
             SidecarData.CaptionItem c = WorldCaptionManager.placeCaptionAtLookTarget("New caption", false, defaultGrp);
+            selectedCaptionId = c.id;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.button("+ On-screen (2D)")) {
+            SidecarData.CaptionItem c = WorldCaptionManager.placeOnScreenCaption("New text", defaultGrp);
             selectedCaptionId = c.id;
         }
         boolean show = WorldCaptionManager.isShowCaptions();
@@ -655,51 +660,109 @@ public final class McsmPanel {
         ImGuiBridge.sameLine();
         if (modeBtn("Follow cam", "center".equals(c.facing))) { WorldCaptionManager.pushUndo("face"); c.facing = "center"; WorldCaptionManager.markDirty(); }
 
-        if (ImGuiBridge.smallButton("Move to look target")) {
-            WorldCaptionManager.moveCaptionToLookTarget(c);
+        // Display Mode: 3D World (with optional In Front of Blocks!) vs On Screen (2D)
+        ImGuiBridge.text("Display:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("3D World", !c.screen_mode)) {
+            WorldCaptionManager.pushUndo("Switch caption to 3D World");
+            c.screen_mode = false;
+            WorldCaptionManager.markDirty();
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Sit on block below")) {
-            WorldCaptionManager.sitOnBlockBelow(c);
+        if (modeBtn("On Screen (2D)", c.screen_mode)) {
+            WorldCaptionManager.pushUndo("Switch caption to On Screen 2D");
+            WorldCaptionManager.stopMouseMove(false);
+            c.screen_mode = true;
+            if (c.size > 4.0f) c.size = 2.0f;
+            WorldCaptionManager.markDirty();
         }
-        ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Face me once")) {
-            c.facing = "fixed";
-            WorldCaptionManager.faceCameraOnce(c);
-        }
-
-        if (ImGuiBridge.smallButton("Closer -2")) WorldCaptionManager.nudgeCaptionDistance(c, -2.0);
-        ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("-0.5")) WorldCaptionManager.nudgeCaptionDistance(c, -0.5);
-        ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("+0.5")) WorldCaptionManager.nudgeCaptionDistance(c, 0.5);
-        ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("Further +2")) WorldCaptionManager.nudgeCaptionDistance(c, 2.0);
-
-        float[] fx = {(float) c.x};
-        ImGuiBridge.setNextItemWidth(92f);
-        if (ImGuiBridge.dragFloat("X", fx, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.x = Math.round(fx[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
-        ImGuiBridge.sameLine();
-        float[] fy = {(float) c.y};
-        ImGuiBridge.setNextItemWidth(92f);
-        if (ImGuiBridge.dragFloat("Y", fy, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.y = Math.round(fy[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
-        ImGuiBridge.sameLine();
-        float[] fz = {(float) c.z};
-        ImGuiBridge.setNextItemWidth(92f);
-        if (ImGuiBridge.dragFloat("Z", fz, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.z = Math.round(fz[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
-
-        if ("fixed".equals(c.facing)) {
-            float[] fyaw = {c.yaw};
-            ImGuiBridge.setNextItemWidth(92f);
-            if (ImGuiBridge.dragFloat("Yaw", fyaw, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.yaw = fyaw[0]; WorldCaptionManager.markDirty(); }
+        if (!c.screen_mode) {
             ImGuiBridge.sameLine();
-            float[] fpitch = {c.pitch};
-            ImGuiBridge.setNextItemWidth(92f);
-            if (ImGuiBridge.dragFloat("Pitch", fpitch, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.pitch = Math.max(-90f, Math.min(90f, fpitch[0])); WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.checkbox("In front of blocks", c.see_through)) {
+                WorldCaptionManager.pushUndo("Toggle In front of blocks");
+                c.see_through = !c.see_through;
+                WorldCaptionManager.markDirty();
+            }
+        }
+
+        if (c.screen_mode) {
+            // Crisp 2D Screen Position controls
+            ImGuiBridge.text("Screen Pos:");
+            String[] sLbl = {"Top-L", "Top", "Top-R", "Mid-L", "Center", "Mid-R", "Bot-L", "Bot", "Bot-R"};
+            float[] sXs = {0.15f, 0.50f, 0.85f, 0.15f, 0.50f, 0.85f, 0.15f, 0.50f, 0.85f};
+            float[] sYs = {0.12f, 0.12f, 0.12f, 0.50f, 0.50f, 0.50f, 0.86f, 0.86f, 0.86f};
+            for (int i = 0; i < sLbl.length; i++) {
+                if (i % 3 != 0) ImGuiBridge.sameLine();
+                boolean near = Math.abs(c.screen_x - sXs[i]) < 0.04f && Math.abs(c.screen_y - sYs[i]) < 0.04f;
+                if (modeBtn(sLbl[i], near)) {
+                    WorldCaptionManager.pushUndo("Move 2D text");
+                    c.screen_x = sXs[i];
+                    c.screen_y = sYs[i];
+                    WorldCaptionManager.markDirty();
+                }
+            }
+            float[] sxPct = {c.screen_x * 100.0f};
+            ImGuiBridge.setNextItemWidth(120f);
+            if (ImGuiBridge.sliderFloat("Screen X %", sxPct, 2.0f, 98.0f)) {
+                WorldCaptionManager.pushUndo("Move 2D text");
+                c.screen_x = Math.round(sxPct[0]) / 100.0f;
+                WorldCaptionManager.markDirty();
+            }
             ImGuiBridge.sameLine();
-            float[] froll = {c.roll};
+            float[] syPct = {c.screen_y * 100.0f};
+            ImGuiBridge.setNextItemWidth(120f);
+            if (ImGuiBridge.sliderFloat("Screen Y %", syPct, 2.0f, 98.0f)) {
+                WorldCaptionManager.pushUndo("Move 2D text");
+                c.screen_y = Math.round(syPct[0]) / 100.0f;
+                WorldCaptionManager.markDirty();
+            }
+        } else {
+            if (ImGuiBridge.smallButton("Move to look target")) {
+                WorldCaptionManager.moveCaptionToLookTarget(c);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Sit on block below")) {
+                WorldCaptionManager.sitOnBlockBelow(c);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Face me once")) {
+                c.facing = "fixed";
+                WorldCaptionManager.faceCameraOnce(c);
+            }
+
+            if (ImGuiBridge.smallButton("Closer -2")) WorldCaptionManager.nudgeCaptionDistance(c, -2.0);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("-0.5")) WorldCaptionManager.nudgeCaptionDistance(c, -0.5);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+0.5")) WorldCaptionManager.nudgeCaptionDistance(c, 0.5);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Further +2")) WorldCaptionManager.nudgeCaptionDistance(c, 2.0);
+
+            float[] fx = {(float) c.x};
             ImGuiBridge.setNextItemWidth(92f);
-            if (ImGuiBridge.dragFloat("Roll", froll, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.roll = froll[0]; WorldCaptionManager.markDirty(); }
+            if (ImGuiBridge.dragFloat("X", fx, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.x = Math.round(fx[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] fy = {(float) c.y};
+            ImGuiBridge.setNextItemWidth(92f);
+            if (ImGuiBridge.dragFloat("Y", fy, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.y = Math.round(fy[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] fz = {(float) c.z};
+            ImGuiBridge.setNextItemWidth(92f);
+            if (ImGuiBridge.dragFloat("Z", fz, 0.1f)) { WorldCaptionManager.pushUndo("pos"); c.z = Math.round(fz[0] * 100.0) / 100.0; WorldCaptionManager.markDirty(); }
+
+            if ("fixed".equals(c.facing)) {
+                float[] fyaw = {c.yaw};
+                ImGuiBridge.setNextItemWidth(92f);
+                if (ImGuiBridge.dragFloat("Yaw", fyaw, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.yaw = fyaw[0]; WorldCaptionManager.markDirty(); }
+                ImGuiBridge.sameLine();
+                float[] fpitch = {c.pitch};
+                ImGuiBridge.setNextItemWidth(92f);
+                if (ImGuiBridge.dragFloat("Pitch", fpitch, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.pitch = Math.max(-90f, Math.min(90f, fpitch[0])); WorldCaptionManager.markDirty(); }
+                ImGuiBridge.sameLine();
+                float[] froll = {c.roll};
+                ImGuiBridge.setNextItemWidth(92f);
+                if (ImGuiBridge.dragFloat("Roll", froll, 0.5f)) { WorldCaptionManager.pushUndo("rot"); c.roll = froll[0]; WorldCaptionManager.markDirty(); }
+            }
         }
 
         // Look: Size, 3D Depth, Colours, Gradient, Outline, Glow Halo
@@ -910,6 +973,25 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("+5s")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 5.0f; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Until End")) { WorldCaptionManager.pushUndo("time"); c.duration_sec = 0.0f; c.end_tick = -1; SidecarData.resolveCaptionLinks(doc.captions); WorldCaptionManager.markDirty(); }
+        }
+
+        if (ImGuiBridge.smallButton("No fade (snap)")) {
+            WorldCaptionManager.pushUndo("Remove caption fade");
+            c.anim = "none";
+            c.exit = "none";
+            c.anim_sec = 0.0f;
+            c.fade_out_sec = 0.0f;
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Add fade (0.35s)")) {
+            WorldCaptionManager.pushUndo("Add caption fade");
+            c.anim = "fade";
+            c.exit = "fade";
+            c.anim_sec = 0.35f;
+            c.fade_out_sec = 0.35f;
+            WorldCaptionManager.markDirty();
+            WorldCaptionManager.triggerAnimPreview(c.id);
         }
 
         ImGuiBridge.text("Enter:");

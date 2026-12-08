@@ -28,11 +28,17 @@ public final class NowPlayingOverlay {
         try {
             if (!FlashbackBridge.isReplayOpen()) return;
             SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
-            if (doc == null || doc.now_playing == null || !doc.now_playing.enabled) return;
+            if (doc == null) return;
+            doc.normalize();
+
+            // 1) Render any On-Screen (2D) captions (always visible in preview & export, never clipped by blocks!)
+            renderScreenCaptions(guiGraphics, doc);
+
+            // 2) Render optional Now Playing music overlay
+            if (doc.now_playing == null || !doc.now_playing.enabled) return;
 
             SidecarData.NowPlayingConfig cfg = doc.now_playing;
             cfg.normalize();
-            doc.normalize();
 
             ActiveSong active = findActiveSong(doc);
             if (active == null) return;
@@ -210,6 +216,149 @@ public final class NowPlayingOverlay {
                 if (poseObj != null) popPose(poseObj);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** Renders every active {@code screen_mode == true} caption cleanly on the 2D screen (never clipped by blocks). */
+    private static void renderScreenCaptions(Object guiGraphics, SidecarData.PanelDoc doc) {
+        if (!WorldCaptionManager.isShowCaptions() || doc.captions == null || doc.captions.isEmpty()) return;
+        boolean hasScreenCap = false;
+        for (SidecarData.CaptionItem c : doc.captions) {
+            if (c.screen_mode) { hasScreenCap = true; break; }
+        }
+        if (!hasScreenCap) return;
+
+        resolveMethods(guiGraphics.getClass());
+        if (mFill == null || mDrawString == null) return;
+
+        Minecraft mc = Minecraft.getInstance();
+        Font font = mc.font;
+        if (font == null) return;
+        int screenW = mc.getWindow().getGuiScaledWidth();
+        int screenH = mc.getWindow().getGuiScaledHeight();
+        if (screenW <= 0 || screenH <= 0) return;
+
+        boolean exporting = FlashbackBridge.isExporting();
+        boolean paused = !exporting && FlashbackBridge.isPaused();
+        double tick = FlashbackBridge.activeTickDouble();
+        double videoSec = FlashbackBridge.videoSecondsAt(tick);
+
+        SidecarData.resolveCaptionLinks(doc.captions);
+        String selId = WorldCaptionManager.getSelectedCaptionId();
+        String animPrevId = WorldCaptionManager.getAnimPreviewCaptionId();
+        String chainRoot = WorldCaptionManager.getChainPreviewRootId();
+        long animStartNanos = WorldCaptionManager.getAnimPreviewStartNanos();
+        boolean chainPreviewActive = paused && chainRoot != null && !chainRoot.isEmpty() && animStartNanos > 0L;
+
+        for (SidecarData.CaptionItem c : doc.captions) {
+            if (!c.screen_mode) continue;
+            c.normalize();
+            SidecarData.EvalResult ev;
+            if (chainPreviewActive && SidecarData.inChain(doc.captions, c.id, chainRoot)) {
+                int rootMin = Integer.MAX_VALUE;
+                for (SidecarData.CaptionItem c0 : doc.captions) {
+                    if (SidecarData.inChain(doc.captions, c0.id, chainRoot) && c0.start_tick < rootMin) {
+                        rootMin = c0.start_tick;
+                    }
+                }
+                double elapsed = (System.nanoTime() - animStartNanos) / 1_000_000_000.0;
+                double cStartSec = (c.start_tick - rootMin) / 20.0;
+                double cEndSec = c.end_tick >= 0 ? ((c.end_tick - rootMin) / 20.0) : Double.POSITIVE_INFINITY;
+                ev = SidecarData.evaluateCaption(c, rootMin + elapsed * 20.0, elapsed, cStartSec, cEndSec, false, -1.0);
+            } else {
+                double startSec = FlashbackBridge.videoSecondsAt(c.start_tick);
+                double endSec = c.end_tick >= 0 ? FlashbackBridge.videoSecondsAt(c.end_tick) : Double.POSITIVE_INFINITY;
+                double prevElapsed = -1.0;
+                if (paused && c.id.equals(animPrevId) && animStartNanos > 0L) {
+                    prevElapsed = (System.nanoTime() - animStartNanos) / 1_000_000_000.0;
+                }
+                boolean forceLive = paused && c.id.equals(selId) && prevElapsed < 0;
+                ev = SidecarData.evaluateCaption(c, tick, videoSec, startSec, endSec, forceLive, prevElapsed);
+            }
+            if (!ev.visible || ev.opacity <= 0.02f) continue;
+
+            String visibleText = applyKineticReveal(c.text, c.anim, ev.revealProgress, ev.glitchActive);
+            if (visibleText.isEmpty()) continue;
+
+            String fmtPrefix = (c.bold ? "\u00A7l" : "")
+                    + (c.italic ? "\u00A7o" : "")
+                    + (c.underline ? "\u00A7n" : "")
+                    + (c.strikethrough ? "\u00A7m" : "");
+            String[] lines = visibleText.split("\\r?\\n", -1);
+            int maxW = 0;
+            for (String ln : lines) {
+                int w = font.width(fmtPrefix + ln);
+                if (w > maxW) maxW = w;
+            }
+            int lineH = 11;
+            int totalH = Math.max(lineH, lines.length * lineH);
+            float scale = Math.max(0.3f, Math.min(8.0f, c.size * ev.scaleMul));
+
+            int anchorX = (int) Math.round(screenW * c.screen_x + ev.offsetX * 28.0);
+            int anchorY = (int) Math.round(screenH * c.screen_y - ev.offsetY * 28.0);
+            int drawX = anchorX - Math.round(maxW * scale * 0.5f);
+            int drawY = anchorY - Math.round(totalH * scale * 0.5f);
+
+            int alpha = clampByte(Math.round(ev.opacity * 255.0f));
+            int rgb = "rainbow".equals(c.idle) ? rainbowRgb(ev.idleTime) : c.rgbInt();
+            int textCol = (alpha << 24) | (rgb & 0xFFFFFF);
+
+            Object poseObj = pushPoseScaled(guiGraphics, drawX, drawY, scale);
+            int ox = (poseObj != null) ? 0 : drawX;
+            int oy = (poseObj != null) ? 0 : drawY;
+            try {
+                if (c.background != 0) {
+                    int bgA = clampByte(Math.round(((c.background >>> 24) & 0xFF) * ev.opacity));
+                    int bgCol = (bgA << 24) | (c.background & 0xFFFFFF);
+                    fill(guiGraphics, ox - 5, oy - 3, ox + maxW + 5, oy + totalH + 2, bgCol);
+                }
+                int outCol = (alpha << 24) | (c.outlineRgbInt() & 0xFFFFFF);
+                for (int li = 0; li < lines.length; li++) {
+                    String styled = fmtPrefix + lines[li];
+                    int lw = font.width(styled);
+                    int lx = ox;
+                    if ("center".equals(c.align)) lx = ox + (maxW - lw) / 2;
+                    else if ("right".equals(c.align)) lx = ox + (maxW - lw);
+                    int ly = oy + li * lineH;
+                    if (c.outline) {
+                        drawText(guiGraphics, font, styled, lx - 1, ly, outCol, false);
+                        drawText(guiGraphics, font, styled, lx + 1, ly, outCol, false);
+                        drawText(guiGraphics, font, styled, lx, ly - 1, outCol, false);
+                        drawText(guiGraphics, font, styled, lx, ly + 1, outCol, false);
+                    }
+                    drawText(guiGraphics, font, styled, lx, ly, textCol, c.shadow);
+                }
+            } finally {
+                if (poseObj != null) popPose(poseObj);
+            }
+        }
+    }
+
+    private static String applyKineticReveal(String text, String anim, float progress, boolean glitch) {
+        if (text == null || text.isEmpty() || progress >= 0.999f) return text == null ? "" : text;
+        if ("words".equals(anim)) {
+            String[] words = text.split(" ");
+            int keep = Math.max(1, (int) Math.ceil(words.length * progress));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < Math.min(words.length, keep); i++) {
+                if (i > 0) sb.append(' ');
+                sb.append(words[i]);
+            }
+            return sb.toString();
+        }
+        int keep = Math.max(0, Math.min(text.length(), (int) Math.ceil(text.length() * progress)));
+        if (!glitch) return text.substring(0, keep);
+        StringBuilder sb = new StringBuilder(text.substring(0, keep));
+        String pool = "#%&@$*+=-";
+        for (int i = keep; i < Math.min(text.length(), keep + 3); i++) {
+            sb.append(pool.charAt((i * 7 + (int) (progress * 31)) % pool.length()));
+        }
+        return sb.toString();
+    }
+
+    private static int rainbowRgb(float t) {
+        float h = (t * 0.35f) % 1.0f;
+        if (h < 0) h += 1.0f;
+        return java.awt.Color.HSBtoRGB(h, 0.85f, 1.0f) & 0xFFFFFF;
     }
 
     private static Object pushPoseScaled(Object guiGraphics, int x, int y, float scale) {

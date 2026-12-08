@@ -132,6 +132,16 @@ public final class UiTooltips {
         // In-World 3D Captions
         EXACT.put("+ Place where I'm looking", "Spawn a world-anchored 3D text right where your crosshair is aiming.");
         EXACT.put("+ In front of camera", "Spawn a world-anchored 3D text floating 6 blocks straight ahead of the camera.");
+        EXACT.put("+ On-screen (2D)", "Spawn a crisp 2D screen-locked text overlay directly on screen (never clipped by blocks; renders in preview & export!).");
+        EXACT.put("3D World", "Place this text as a real 3D entity inside the Minecraft world.");
+        EXACT.put("On Screen (2D)", "Render this text directly on the 2D screen overlay so blocks can never clip or cover it.");
+        EXACT.put("In front of blocks", "Render this 3D text in front of ALL blocks (Minecraft see-through flag) so cave walls or pillars never cut it off.");
+        EXACT.put("Top", "Snap 2D text to the top-center of the screen.");
+        EXACT.put("Mid-L", "Snap 2D text to the middle-left of the screen.");
+        EXACT.put("Mid-R", "Snap 2D text to the middle-right of the screen.");
+        EXACT.put("Bot", "Snap 2D text to the bottom-center of the screen.");
+        EXACT.put("No fade (snap)", "Remove entrance & exit fade so this text appears and disappears with an instant crisp cut.");
+        EXACT.put("+ Add fade (0.35s)", "Add a smooth 0.35s fade-in and fade-out to this text.");
         EXACT.put("Show MCSM live captions", "Toggle visibility of all MCSM 3D in-world captions in preview & export.");
         EXACT.put("Hide baked replay text", "Temporarily hide older pre-baked text display entities inside this replay.");
         EXACT.put("Delete ALL", "Remove every 3D caption in this replay (Alt+Z to undo).");

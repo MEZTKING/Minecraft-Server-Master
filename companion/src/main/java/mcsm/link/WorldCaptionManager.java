@@ -485,7 +485,11 @@ public final class WorldCaptionManager {
         if ("end".equals(linkMode)) {
             copy.after_id = src.id;
             copy.after_mode = "end";
-            copy.after_gap = 0.25f;
+            copy.after_gap = 0.0f;
+            copy.anim = "none";
+            copy.exit = "none";
+            copy.anim_sec = 0.0f;
+            copy.fade_out_sec = 0.0f;
             copy.duration_sec = src.duration_sec > 0.01f ? src.duration_sec
                     : (src.end_tick > src.start_tick ? (src.end_tick - src.start_tick) / 20.0f : 4.0f);
             copy.text = "Next line...";
@@ -493,14 +497,26 @@ public final class WorldCaptionManager {
             copy.after_id = src.id;
             copy.after_mode = "start";
             copy.after_gap = 0.4f;
-            // Place cleanly below parent in 3D space (1.25 * line height * scale)
-            copy.y = Math.round((src.y - Math.max(0.35, src.size * 0.34)) * 100.0) / 100.0;
+            copy.anim = "none";
+            copy.exit = "none";
+            copy.anim_sec = 0.0f;
+            copy.fade_out_sec = 0.0f;
+            if (src.screen_mode) {
+                copy.screen_y = Math.min(0.95f, Math.round((src.screen_y + 0.09f) * 100.0f) / 100.0f);
+            } else {
+                // Place cleanly below parent in 3D space (1.25 * line height * scale)
+                copy.y = Math.round((src.y - Math.max(0.35, src.size * 0.34)) * 100.0) / 100.0;
+            }
             copy.duration_sec = src.duration_sec > 0.01f ? src.duration_sec
                     : (src.end_tick > src.start_tick ? (src.end_tick - src.start_tick) / 20.0f : 5.0f);
             copy.text = "Subtitle line...";
         } else {
             copy.after_id = "";
-            copy.y = Math.round((src.y + 1.0) * 100.0) / 100.0;
+            if (src.screen_mode) {
+                copy.screen_y = Math.max(0.05f, Math.round((src.screen_y - 0.08f) * 100.0f) / 100.0f);
+            } else {
+                copy.y = Math.round((src.y + 1.0) * 100.0) / 100.0;
+            }
         }
         activeDoc.captions.add(copy);
         SidecarData.resolveCaptionLinks(activeDoc.captions);
@@ -521,10 +537,17 @@ public final class WorldCaptionManager {
             src.end_tick = now;
             src.duration_sec = Math.round(((now - src.start_tick) / 20.0f) * 10.0f) / 10.0f;
         }
+        // Snappy cut by default (no fade unless user opts in!)
+        src.exit = "none";
+        src.fade_out_sec = 0.0f;
         SidecarData.CaptionItem copy = src.deepCopy(UUID.randomUUID().toString().substring(0, 8));
         copy.after_id = src.id;
         copy.after_mode = "end";
         copy.after_gap = 0.0f;
+        copy.anim = "none";
+        copy.exit = "none";
+        copy.anim_sec = 0.0f;
+        copy.fade_out_sec = 0.0f;
         copy.duration_sec = 3.0f;
         copy.text = "Next line...";
         activeDoc.captions.add(copy);
@@ -533,6 +556,44 @@ public final class WorldCaptionManager {
         saveNow();
         return copy;
     }
+
+    /** Creates a new crisp 2D screen-locked caption (renders directly on screen, never clipped by blocks). */
+    public static SidecarData.CaptionItem placeOnScreenCaption(String text, String group) {
+        ensureReplayLoaded();
+        pushUndo("place_screen_text");
+        SidecarData.CaptionItem c = new SidecarData.CaptionItem();
+        c.id = UUID.randomUUID().toString().substring(0, 8);
+        c.group = group == null ? "" : group.trim();
+        c.text = (text == null || text.isEmpty()) ? "New text" : text;
+        c.screen_mode = true;
+        c.screen_x = 0.5f;
+        c.screen_y = 0.5f;
+        c.size = 2.0f;
+        c.shadow = true;
+        c.glow = true;
+        c.start_tick = FlashbackBridge.currentTick();
+        c.end_tick = -1;
+        c.anim = "none";
+        c.exit = "none";
+        c.anim_sec = 0.0f;
+        c.fade_out_sec = 0.0f;
+        if (!c.group.isEmpty()) {
+            boolean exists = false;
+            for (String g : activeDoc.groups) {
+                if (g.equalsIgnoreCase(c.group)) { exists = true; break; }
+            }
+            if (!exists) activeDoc.groups.add(c.group);
+        }
+        activeDoc.captions.add(c);
+        selectedCaptionId = c.id;
+        saveNow();
+        return c;
+    }
+
+    public static String getSelectedCaptionId() { return selectedCaptionId; }
+    public static String getAnimPreviewCaptionId() { return animPreviewCaptionId; }
+    public static String getChainPreviewRootId() { return chainPreviewRootId; }
+    public static long getAnimPreviewStartNanos() { return animPreviewStartNanos; }
 
     /** Computes the exact parent anchor tick of a linked caption so "Appear Here (Now)" sets its gap accurately. */
     public static int parentAnchorTick(SidecarData.PanelDoc doc, SidecarData.CaptionItem c) {
@@ -1035,6 +1096,7 @@ public final class WorldCaptionManager {
 
             for (int i = 0; i < count; i++) {
                 SidecarData.CaptionItem c = caps.get(i);
+                if (c.screen_mode) continue; // rendered directly on 2D screen by NowPlayingOverlay
                 double startSec = FlashbackBridge.videoSecondsAt(c.start_tick);
                 double endSec = c.end_tick >= 0 ? FlashbackBridge.videoSecondsAt(c.end_tick) : Double.POSITIVE_INFINITY;
 
@@ -1310,6 +1372,7 @@ public final class WorldCaptionManager {
         data.set(TextDisplayAccessor.mcsm$opacityId(), (byte) (alphaByte >= 255 ? -1 : alphaByte));
 
         byte flags = (byte) (shadow ? 1 : 0);
+        if (c.see_through) flags |= 2; // FLAG_SEE_THROUGH: render cleanly in front of ALL blocks!
         if ("left".equals(c.align)) flags |= 8;
         else if ("right".equals(c.align)) flags |= 16;
         data.set(TextDisplayAccessor.mcsm$styleFlagsId(), flags);

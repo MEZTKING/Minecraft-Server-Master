@@ -26,6 +26,15 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **In-Front-of-Blocks 3D Text, On-Screen (2D) Text Mode & Zero-Fade Chaining (`0.8.3`)**:
+    - Added **`In front of blocks`** toggle (`see_through` / `FLAG_SEE_THROUGH`) on every 3D caption so cave walls or
+      terrain never clip through text.
+    - Added **`On Screen (2D)`** mode (plus **`+ On-screen (2D)`** button) so any caption can render cleanly on the 2D
+      screen overlay (with 9 snap presets + `Screen X/Y %` sliders, full animations/chaining/styles, live preview &
+      Flashback video export across MC `1.21.5`–`26.2`).
+    - **`+ Chain next` / `+ Cut here & next` / `+ Stack below`** now default to **zero fade** (`anim="none"`,
+      `exit="none"`, `0s` gap/fade) for crisp snappy transitions, with 1-click **`No fade (snap)`** and
+      **`+ Add fade (0.35s)`** buttons whenever you want fade.
   - **Now Playing HUD "More adjustments" Drawer (`0.8.2`)**: added collapsible **`More adjustments`** panel inside
     `HUD opts` with live Scale (`0.5x`–`2.0x`, works across MC `1.21.5`–`26.2`), Offset X/Y, Box Opacity, Padding,
     Accent Stripe width, separate Box/Title/Artist/Accent colour pickers, Progress Bar, Show Artist, Bold Title,

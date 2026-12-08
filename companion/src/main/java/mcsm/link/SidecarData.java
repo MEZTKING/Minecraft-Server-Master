@@ -283,6 +283,12 @@ public final class SidecarData {
         public float roll = 0.0f;
         /** "fixed" (default: stays put in 3D world like a sign), "vertical", or "center". */
         public String facing = "fixed";
+        /** If true, 3D caption renders cleanly in front of ALL blocks (Minecraft TextDisplay FLAG_SEE_THROUGH). */
+        public boolean see_through = false;
+        /** If true, renders as a crisp 2D screen-locked overlay (never clipped by blocks; positioned by screen_x/screen_y). */
+        public boolean screen_mode = false;
+        public float screen_x = 0.5f;       // 0.0 (left) .. 0.5 (center) .. 1.0 (right)
+        public float screen_y = 0.5f;       // 0.0 (top)  .. 0.5 (center) .. 1.0 (bottom)
         public float size = 3.0f;
         public String colour = "#FFFFFF";
         public String colour2 = "";         // optional 2nd colour for left-to-right gradient
@@ -333,6 +339,10 @@ public final class SidecarData {
             if (anim == null || anim.isEmpty()) anim = "fade";
             if (idle == null || idle.isEmpty()) idle = "none";
             if (exit == null || exit.isEmpty()) exit = "fade";
+            if (screen_x < 0.02f) screen_x = 0.02f;
+            if (screen_x > 0.98f) screen_x = 0.98f;
+            if (screen_y < 0.02f) screen_y = 0.02f;
+            if (screen_y > 0.98f) screen_y = 0.98f;
             if (size < 0.05f) size = 0.05f;
             if (size > 30.0f) size = 30.0f;
             if (depth < 0.0f) depth = 0.0f;
@@ -575,6 +585,7 @@ public final class SidecarData {
             float leave = 1.0f - p;
             float easeIn = leave * leave;
             switch (c.exit) {
+                case "none" -> {}
                 case "shrink" -> { scale *= Math.max(0.02f, p); alpha *= p; }
                 case "drop" -> { oy -= easeIn * c.size * 0.8f; alpha *= p; }
                 case "rise" -> { oy += easeIn * c.size * 0.8f; alpha *= p; }
