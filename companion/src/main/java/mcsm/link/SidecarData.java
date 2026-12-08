@@ -98,13 +98,76 @@ public final class SidecarData {
         public String custom_title = "";
         public String custom_artist = "";
 
+        // Optional advanced adjustments ("More adjustments" drawer)
+        public double scale = 1.0;            // 0.5 .. 2.0
+        public int offset_x = 0;              // -250 .. +250 px
+        public int offset_y = 0;              // -250 .. +250 px
+        public double bg_opacity = 0.76;      // 0.0 (transparent) .. 1.0 (solid)
+        public String bg_colour = "#10131A";
+        public String title_colour = "#FFFFFF";
+        public String artist_colour = "#B8C2D4";
+        public String header_text = "NOW PLAYING"; // blank hides header line
+        public boolean show_artist = true;
+        public boolean show_progress = false;
+        public int stripe_width = 3;          // 0 .. 8 px
+        public int padding = 9;               // 4 .. 20 px
+        public boolean bold_title = false;
+        public boolean text_shadow = true;
+        public double start_delay_sec = 0.0;  // delay before appearing after song starts
+        public String anim_style = "slide";   // slide, fade, none
+        public double anim_in_sec = 0.55;
+        public double anim_out_sec = 0.65;
+
         public void normalize() {
             if (position == null || position.isBlank()) position = "left";
             if (style == null || style.isBlank()) style = "card";
             if (accent_colour == null || accent_colour.isBlank()) accent_colour = "#FFCC44";
+            if (bg_colour == null || bg_colour.isBlank()) bg_colour = "#10131A";
+            if (title_colour == null || title_colour.isBlank()) title_colour = "#FFFFFF";
+            if (artist_colour == null || artist_colour.isBlank()) artist_colour = "#B8C2D4";
+            if (header_text == null) header_text = "NOW PLAYING";
             if (custom_title == null) custom_title = "";
             if (custom_artist == null) custom_artist = "";
+            if (anim_style == null || anim_style.isBlank()) anim_style = "slide";
             if (duration_sec < 0.0) duration_sec = 0.0;
+            if (scale < 0.5 || scale > 2.5) scale = 1.0;
+            if (bg_opacity < 0.0 || bg_opacity > 1.0) bg_opacity = 0.76;
+            if (stripe_width < 0) stripe_width = 0;
+            if (stripe_width > 12) stripe_width = 12;
+            if (padding < 3 || padding > 24) padding = 9;
+            if (start_delay_sec < 0.0) start_delay_sec = 0.0;
+            if (anim_in_sec < 0.05 || anim_in_sec > 5.0) anim_in_sec = 0.55;
+            if (anim_out_sec < 0.05 || anim_out_sec > 5.0) anim_out_sec = 0.65;
+        }
+
+        public void resetDefaults() {
+            boolean wasEnabled = this.enabled;
+            this.position = "left";
+            this.style = "card";
+            this.duration_sec = 7.0;
+            this.accent_colour = "#FFCC44";
+            this.show_eq = true;
+            this.custom_title = "";
+            this.custom_artist = "";
+            this.scale = 1.0;
+            this.offset_x = 0;
+            this.offset_y = 0;
+            this.bg_opacity = 0.76;
+            this.bg_colour = "#10131A";
+            this.title_colour = "#FFFFFF";
+            this.artist_colour = "#B8C2D4";
+            this.header_text = "NOW PLAYING";
+            this.show_artist = true;
+            this.show_progress = false;
+            this.stripe_width = 3;
+            this.padding = 9;
+            this.bold_title = false;
+            this.text_shadow = true;
+            this.start_delay_sec = 0.0;
+            this.anim_style = "slide";
+            this.anim_in_sec = 0.55;
+            this.anim_out_sec = 0.65;
+            this.enabled = wasEnabled;
         }
     }
 

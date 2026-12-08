@@ -37,8 +37,10 @@ public final class McsmPanel {
     private static boolean showBeatsOptional = false;
     private static boolean showLyricsOptional = false;
     private static boolean showNowPlayingOpts = false;
+    private static boolean showNowPlayingAdvanced = false;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
+    private static Object npHeaderImStr = null;
     private static String npSyncedReplay = "";
     private static boolean onlyBars = false;
     private static Object lyricSearchImStr = null;
@@ -1446,13 +1448,15 @@ public final class McsmPanel {
         np.normalize();
         if (npTitleImStr == null) npTitleImStr = ImGuiBridge.newImString(128, "");
         if (npArtistImStr == null) npArtistImStr = ImGuiBridge.newImString(128, "");
+        if (npHeaderImStr == null) npHeaderImStr = ImGuiBridge.newImString(64, "NOW PLAYING");
         if (!doc.replay.equals(npSyncedReplay)) {
             npSyncedReplay = doc.replay;
             ImGuiBridge.setImString(npTitleImStr, np.custom_title);
             ImGuiBridge.setImString(npArtistImStr, np.custom_artist);
+            ImGuiBridge.setImString(npHeaderImStr, np.header_text);
         }
 
-        ImGuiBridge.beginChild("mcsm_np_box", 0f, 152f, true);
+        ImGuiBridge.beginChild("mcsm_np_box", 0f, showNowPlayingAdvanced ? 265f : 152f, true);
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "NOW PLAYING SIDE OVERLAY (renders in preview & export!)");
 
         ImGuiBridge.text("Side:");
@@ -1461,6 +1465,7 @@ public final class McsmPanel {
         for (int i = 0; i < posKeys.length; i++) {
             ImGuiBridge.sameLine();
             if (modeBtn(posLabels[i], posKeys[i].equals(np.position))) {
+                WorldCaptionManager.pushUndo("Move Now Playing side");
                 np.position = posKeys[i];
                 WorldCaptionManager.saveNow();
             }
@@ -1468,40 +1473,175 @@ public final class McsmPanel {
 
         ImGuiBridge.text("Style:");
         ImGuiBridge.sameLine();
-        if (modeBtn("Glass Card", "card".equals(np.style))) { np.style = "card"; WorldCaptionManager.saveNow(); }
+        if (modeBtn("Glass Card", "card".equals(np.style))) { WorldCaptionManager.pushUndo("HUD style"); np.style = "card"; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Minimal", "minimal".equals(np.style))) { np.style = "minimal"; WorldCaptionManager.saveNow(); }
+        if (modeBtn("Minimal", "minimal".equals(np.style))) { WorldCaptionManager.pushUndo("HUD style"); np.style = "minimal"; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("Neon", "neon".equals(np.style))) { np.style = "neon"; WorldCaptionManager.saveNow(); }
+        if (modeBtn("Neon", "neon".equals(np.style))) { WorldCaptionManager.pushUndo("HUD style"); np.style = "neon"; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.checkbox("EQ Bars", np.show_eq)) { np.show_eq = !np.show_eq; WorldCaptionManager.saveNow(); }
+        if (ImGuiBridge.checkbox("EQ Bars", np.show_eq)) { WorldCaptionManager.pushUndo("Toggle EQ Bars"); np.show_eq = !np.show_eq; WorldCaptionManager.saveNow(); }
 
         ImGuiBridge.text("Show:");
         ImGuiBridge.sameLine();
-        if (modeBtn("Always", np.duration_sec <= 0.05)) { np.duration_sec = 0.0; WorldCaptionManager.saveNow(); }
+        if (modeBtn("Always", np.duration_sec <= 0.05)) { WorldCaptionManager.pushUndo("HUD duration"); np.duration_sec = 0.0; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("5s", Math.abs(np.duration_sec - 5.0) < 0.2)) { np.duration_sec = 5.0; WorldCaptionManager.saveNow(); }
+        if (modeBtn("5s", Math.abs(np.duration_sec - 5.0) < 0.2)) { WorldCaptionManager.pushUndo("HUD duration"); np.duration_sec = 5.0; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("8s", Math.abs(np.duration_sec - 8.0) < 0.2)) { np.duration_sec = 8.0; WorldCaptionManager.saveNow(); }
+        if (modeBtn("8s", Math.abs(np.duration_sec - 8.0) < 0.2)) { WorldCaptionManager.pushUndo("HUD duration"); np.duration_sec = 8.0; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
-        if (modeBtn("12s", Math.abs(np.duration_sec - 12.0) < 0.2)) { np.duration_sec = 12.0; WorldCaptionManager.saveNow(); }
+        if (modeBtn("12s", Math.abs(np.duration_sec - 12.0) < 0.2)) { WorldCaptionManager.pushUndo("HUD duration"); np.duration_sec = 12.0; WorldCaptionManager.saveNow(); }
         ImGuiBridge.sameLine();
         float[] rgb = hexToRgb(np.accent_colour);
         ImGuiBridge.setNextItemWidth(70f);
         if (ImGuiBridge.colorEdit3("Accent", rgb)) {
+            WorldCaptionManager.pushUndo("HUD accent colour");
             np.accent_colour = rgbToHex(rgb);
             WorldCaptionManager.markDirty();
         }
 
-        ImGuiBridge.setNextItemWidth(145f);
-        if (ImGuiBridge.inputText("Title (blank=auto)", npTitleImStr)) {
-            np.custom_title = ImGuiBridge.getImString(npTitleImStr).trim();
-            WorldCaptionManager.markDirty();
+        if (ImGuiBridge.checkbox("More adjustments", showNowPlayingAdvanced)) {
+            showNowPlayingAdvanced = !showNowPlayingAdvanced;
         }
-        ImGuiBridge.setNextItemWidth(145f);
-        if (ImGuiBridge.inputText("Artist (blank=auto)", npArtistImStr)) {
-            np.custom_artist = ImGuiBridge.getImString(npArtistImStr).trim();
-            WorldCaptionManager.markDirty();
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Reset HUD")) {
+            WorldCaptionManager.pushUndo("Reset Now Playing HUD");
+            np.resetDefaults();
+            ImGuiBridge.setImString(npTitleImStr, "");
+            ImGuiBridge.setImString(npArtistImStr, "");
+            ImGuiBridge.setImString(npHeaderImStr, np.header_text);
+            WorldCaptionManager.saveNow();
+        }
+
+        if (showNowPlayingAdvanced) {
+            ImGuiBridge.separator();
+            // Size & Fine Position
+            float[] sc = {(float) np.scale};
+            ImGuiBridge.setNextItemWidth(110f);
+            if (ImGuiBridge.sliderFloat("Scale", sc, 0.5f, 2.0f)) {
+                WorldCaptionManager.pushUndo("HUD scale");
+                np.scale = Math.round(sc[0] * 20.0) / 20.0;
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] op = {(float) (np.bg_opacity * 100.0)};
+            ImGuiBridge.setNextItemWidth(110f);
+            if (ImGuiBridge.sliderFloat("Box Opacity %", op, 0.0f, 100.0f)) {
+                WorldCaptionManager.pushUndo("HUD opacity");
+                np.bg_opacity = Math.round(op[0]) / 100.0;
+                WorldCaptionManager.markDirty();
+            }
+
+            float[] ox = {(float) np.offset_x};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.dragFloat("Offset X", ox, 1.0f)) {
+                WorldCaptionManager.pushUndo("HUD offset");
+                np.offset_x = Math.max(-300, Math.min(300, Math.round(ox[0])));
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] oy = {(float) np.offset_y};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.dragFloat("Offset Y", oy, 1.0f)) {
+                WorldCaptionManager.pushUndo("HUD offset");
+                np.offset_y = Math.max(-300, Math.min(300, Math.round(oy[0])));
+                WorldCaptionManager.markDirty();
+            }
+
+            float[] pad = {(float) np.padding};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.sliderFloat("Padding", pad, 4.0f, 20.0f)) {
+                WorldCaptionManager.pushUndo("HUD padding");
+                np.padding = Math.round(pad[0]);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] sw = {(float) np.stripe_width};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.sliderFloat("Stripe px", sw, 0.0f, 8.0f)) {
+                WorldCaptionManager.pushUndo("HUD stripe");
+                np.stripe_width = Math.round(sw[0]);
+                WorldCaptionManager.markDirty();
+            }
+
+            // Colours
+            float[] bgRgb = hexToRgb(np.bg_colour);
+            ImGuiBridge.setNextItemWidth(65f);
+            if (ImGuiBridge.colorEdit3("Box##npbg", bgRgb)) { WorldCaptionManager.pushUndo("HUD colours"); np.bg_colour = rgbToHex(bgRgb); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] tiRgb = hexToRgb(np.title_colour);
+            ImGuiBridge.setNextItemWidth(65f);
+            if (ImGuiBridge.colorEdit3("Title##npti", tiRgb)) { WorldCaptionManager.pushUndo("HUD colours"); np.title_colour = rgbToHex(tiRgb); WorldCaptionManager.markDirty(); }
+            ImGuiBridge.sameLine();
+            float[] arRgb = hexToRgb(np.artist_colour);
+            ImGuiBridge.setNextItemWidth(65f);
+            if (ImGuiBridge.colorEdit3("Artist##npar", arRgb)) { WorldCaptionManager.pushUndo("HUD colours"); np.artist_colour = rgbToHex(arRgb); WorldCaptionManager.markDirty(); }
+
+            // Layout toggles
+            if (ImGuiBridge.checkbox("Show Artist", np.show_artist)) { WorldCaptionManager.pushUndo("HUD artist"); np.show_artist = !np.show_artist; WorldCaptionManager.saveNow(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("Progress Bar", np.show_progress)) { WorldCaptionManager.pushUndo("HUD progress"); np.show_progress = !np.show_progress; WorldCaptionManager.saveNow(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("Bold Title", np.bold_title)) { WorldCaptionManager.pushUndo("HUD bold"); np.bold_title = !np.bold_title; WorldCaptionManager.saveNow(); }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("HUD Shadow", np.text_shadow)) { WorldCaptionManager.pushUndo("HUD shadow"); np.text_shadow = !np.text_shadow; WorldCaptionManager.saveNow(); }
+
+            // Timing & Animation
+            ImGuiBridge.text("Anim:");
+            ImGuiBridge.sameLine();
+            if (modeBtn("Slide", "slide".equals(np.anim_style))) { WorldCaptionManager.pushUndo("HUD anim"); np.anim_style = "slide"; WorldCaptionManager.saveNow(); }
+            ImGuiBridge.sameLine();
+            if (modeBtn("Fade", "fade".equals(np.anim_style))) { WorldCaptionManager.pushUndo("HUD anim"); np.anim_style = "fade"; WorldCaptionManager.saveNow(); }
+            ImGuiBridge.sameLine();
+            if (modeBtn("Instant", "none".equals(np.anim_style))) { WorldCaptionManager.pushUndo("HUD anim"); np.anim_style = "none"; WorldCaptionManager.saveNow(); }
+
+            float[] dur = {(float) np.duration_sec};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.dragFloat("Stay (0=all)", dur, 0.2f)) {
+                WorldCaptionManager.pushUndo("HUD duration");
+                np.duration_sec = Math.max(0.0, Math.min(120.0, Math.round(dur[0] * 10.0) / 10.0));
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] del = {(float) np.start_delay_sec};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.dragFloat("Delay (s)", del, 0.2f)) {
+                WorldCaptionManager.pushUndo("HUD delay");
+                np.start_delay_sec = Math.max(0.0, Math.min(60.0, Math.round(del[0] * 10.0) / 10.0));
+                WorldCaptionManager.markDirty();
+            }
+
+            float[] ain = {(float) np.anim_in_sec};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.sliderFloat("In (s)", ain, 0.1f, 2.5f)) {
+                WorldCaptionManager.pushUndo("HUD anim speed");
+                np.anim_in_sec = Math.round(ain[0] * 20.0) / 20.0;
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.sameLine();
+            float[] aout = {(float) np.anim_out_sec};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.sliderFloat("Out (s)", aout, 0.1f, 2.5f)) {
+                WorldCaptionManager.pushUndo("HUD anim speed");
+                np.anim_out_sec = Math.round(aout[0] * 20.0) / 20.0;
+                WorldCaptionManager.markDirty();
+            }
+
+            // Custom Text Overrides
+            ImGuiBridge.setNextItemWidth(145f);
+            if (ImGuiBridge.inputText("Header (blank=hide)", npHeaderImStr)) {
+                np.header_text = ImGuiBridge.getImString(npHeaderImStr);
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.setNextItemWidth(145f);
+            if (ImGuiBridge.inputText("Title (blank=auto)", npTitleImStr)) {
+                np.custom_title = ImGuiBridge.getImString(npTitleImStr).trim();
+                WorldCaptionManager.markDirty();
+            }
+            ImGuiBridge.setNextItemWidth(145f);
+            if (ImGuiBridge.inputText("Artist (blank=auto)", npArtistImStr)) {
+                np.custom_artist = ImGuiBridge.getImString(npArtistImStr).trim();
+                WorldCaptionManager.markDirty();
+            }
         }
         ImGuiBridge.endChild();
     }

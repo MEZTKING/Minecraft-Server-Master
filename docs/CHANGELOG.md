@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Now Playing HUD "More adjustments" Drawer (`0.8.2`)**: added collapsible **`More adjustments`** panel inside
+    `HUD opts` with live Scale (`0.5x`–`2.0x`, works across MC `1.21.5`–`26.2`), Offset X/Y, Box Opacity, Padding,
+    Accent Stripe width, separate Box/Title/Artist/Accent colour pickers, Progress Bar, Show Artist, Bold Title,
+    HUD Shadow, Animation style (`Slide`/`Fade`/`Instant`), custom Stay Duration, Start Delay, In/Out animation speed,
+    custom Header text (blank to hide), and `Reset HUD`.
   - **Hover Tooltips on Every In-Game Button & UI Polish (`0.8.1`)**: added [UiTooltips.java] + automatic wrapped
     ImGui hover tooltips inside `ImGuiBridge` for every button, checkbox, preset, dynamic label (`Undo: <action>`,
     `Redo: <action>`, `+ Continue`, `Re-attach rest`), and timeline audio right-click option; also switched

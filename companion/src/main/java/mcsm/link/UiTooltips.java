@@ -101,6 +101,15 @@ public final class UiTooltips {
         EXACT.put("5s", "Slide the Now Playing card in when a song starts and fade it out after 5 seconds.");
         EXACT.put("8s", "Slide the Now Playing card in when a song starts and fade it out after 8 seconds.");
         EXACT.put("12s", "Slide the Now Playing card in when a song starts and fade it out after 12 seconds.");
+        EXACT.put("More adjustments", "Expand extra Now Playing HUD controls: Scale, Offset X/Y, Box Opacity, Padding, Stripe Width, custom colours, Progress Bar, Bold Title, Animation Style, Delay, and custom Header/Title/Artist.");
+        EXACT.put("Reset HUD", "Reset all Now Playing HUD settings (size, position, colours, timing) back to clean defaults.");
+        EXACT.put("Show Artist", "Show or hide the artist name line underneath the song title.");
+        EXACT.put("Progress Bar", "Show a sleek thin progress bar along the bottom of the Now Playing card.");
+        EXACT.put("Bold Title", "Render the song title in bold text.");
+        EXACT.put("HUD Shadow", "Toggle drop shadow behind the Now Playing text.");
+        EXACT.put("Slide", "Slide the Now Playing card smoothly in from the screen edge and slide back out.");
+        EXACT.put("Fade", "Fade the Now Playing card smoothly in and out in place (no sliding).");
+        EXACT.put("Instant", "Show and hide the Now Playing card immediately with no fade or slide.");
 
         // Lyrics & Beats
         EXACT.put("Lyrics", "Open the optional 3D In-World Synced Lyrics panel (auto-finds synced lyrics for your song!).");
