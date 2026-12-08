@@ -7739,6 +7739,13 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Montage", "Tools"])
                 tool_tabs = [app.tools_nb.tab(t, "text") for t in app.tools_nb.tabs()]
                 self.assertEqual(len(tool_tabs), 5)
+                # Verify Dark Mode & Light Mode toggle cleanly without errors
+                app._apply_theme(True, save=False)
+                self.assertTrue(app.dark_mode)
+                self.assertEqual(app.theme_btn.cget("text"), "☀ Light mode")
+                app._apply_theme(False, save=False)
+                self.assertFalse(app.dark_mode)
+                self.assertEqual(app.theme_btn.cget("text"), "🌙 Dark mode")
             finally:
                 root.destroy()
         finally:

@@ -26,6 +26,10 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Desktop Dark Mode (`mcsm/gui.py`)**: added a persistent **`🌙 Dark mode` / `☀ Light mode`** toggle next to
+    **Guide & Hotkeys** (saved via `updater.save_settings()`), styling all `ttk` widgets (`clam` dark palette),
+    `tk.Text`, `tk.Listbox`, `tk.Menu`, Combobox dropdowns, tooltips, year-header rows, popup dialogs (`Toplevel`), and
+    native Windows 10/11 dark titlebars (`DwmSetWindowAttribute`).
   - **Advanced Flashback Export Directly From Flashback Studio (`mcsm-link 0.8.9` + Desktop)**:
     - Added **`Export…`** button on the **Flashback Studio** toolbar and right-click **`Export clip(s)… (Advanced)`**
       supporting single or multi-selected recordings (`mcsm/gui.py`, `mcsm/fbpanel.py`, `mcsm/flashlink.py`).

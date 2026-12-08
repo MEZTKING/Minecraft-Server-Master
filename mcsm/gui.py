@@ -159,7 +159,63 @@ BUTTON_TIPS = {
     "Sync clips folder": "Import all numbered .mp4 clips from this montage's organized clips folder (01_, 02_, ...) in 1 click without duplicates.",
     "Open clips folder": "Open this montage's organized clips folder straight in Explorer (creates it if needed).",
     "Guide & Hotkeys": "Open the built-in 4-step Montage Workflow guide, Flashback camera setup steps, and all hotkeys.",
+    "🌙 Dark mode": "Switch Minecraft Server Master to Dark Mode (saved automatically for next launch).",
+    "☀ Light mode": "Switch Minecraft Server Master back to Light Mode (saved automatically for next launch).",
 }
+
+_DARK_ACTIVE = False
+
+_DARK = {
+    "bg": "#161b22",
+    "surface": "#1f2631",
+    "field": "#0d1117",
+    "hover": "#2b3545",
+    "pressed": "#344155",
+    "border": "#30363d",
+    "fg": "#e6edf3",
+    "muted": "#8b949e",
+    "accent": "#1f6feb",
+    "accent_fg": "#ffffff",
+    "year_bg": "#1d2d44",
+    "year_fg": "#79c0ff",
+    "h1": "#58a6ff",
+    "key": "#e3b341",
+    "ok": "#3fb950",
+    "err": "#f85149",
+    "tip_bg": "#21262d",
+    "tip_fg": "#e6edf3",
+}
+
+_LIGHT = {
+    "bg": "#f0f0f0",
+    "surface": "#f6f7f9",
+    "field": "#ffffff",
+    "fg": "#1f2328",
+    "muted": "gray",
+    "year_bg": "#e6eef8",
+    "year_fg": "#1b3b6f",
+    "h1": "#0969da",
+    "key": "#9a6700",
+    "ok": "#1b6b3a",
+    "err": "#b91c1c",
+    "tip_bg": "#ffffe0",
+    "tip_fg": "#222222",
+}
+
+
+def _set_windows_titlebar_dark(win, dark: bool) -> None:
+    """Enable/disable Windows 10/11 native dark title bar on *win* (best-effort, no-op elsewhere)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        val = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 20H1+)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
 
 
 class _Tip:
@@ -188,7 +244,9 @@ class _Tip:
         self.win = tk.Toplevel(self.widget)
         self.win.wm_overrideredirect(True)
         self.win.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.win, text=self.text, justify="left", wraplength=360, background="#ffffe0", foreground="#222",
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        tk.Label(self.win, text=self.text, justify="left", wraplength=360,
+                 background=pal["tip_bg"], foreground=pal["tip_fg"],
                  relief="solid", borderwidth=1, padx=6, pady=4).pack()
 
     def _hide(self, _e=None):
@@ -301,6 +359,12 @@ class App(ttk.Frame):
         self._build_tabs()
         self._build_log()
         self.missing_tips = add_button_tips(self)          # hover a button to see what it does
+        from . import updater as _upd_theme
+        self._light_theme = ttk.Style(root).theme_use()
+        self.dark_mode = False
+        root.bind_class("Toplevel", "<Map>", self._on_toplevel_map, add="+")
+        if bool(_upd_theme.load_settings().get("dark_mode", False)):
+            self._apply_theme(True, save=False)
         self.after(100, self._poll)
         self.log(f"{APP_NAME} {version_string()}\n"
                  "1. Choose your downloaded server (.zip or folder) and press Load.\n"
@@ -445,9 +509,172 @@ class App(ttk.Frame):
         ttk.Button(self.upd_buttons, text="Update", command=self._upd_install).pack(side="left", padx=4)
         ttk.Button(self.upd_buttons, text="Later", command=self._upd_later).pack(side="left")
         ttk.Button(row, text="Guide & Hotkeys", command=self._show_guide).pack(side="right")
+        self.theme_btn = ttk.Button(row, text="🌙 Dark mode", command=self._toggle_dark_mode)
+        self.theme_btn.pack(side="right", padx=(0, 6))
         self.upd_available = None
         if updater.current()["installed"] and updater.check_due(settings):
             self.after(3000, lambda: self._upd_check(manual=False))
+
+    def _on_toplevel_map(self, ev) -> None:
+        w = getattr(ev, "widget", None)
+        if w is not None and isinstance(w, tk.Toplevel) and not w.overrideredirect():
+            if getattr(self, "dark_mode", False) and not getattr(w, "_mcsm_styled_dark", False):
+                w._mcsm_styled_dark = True
+                self._style_toplevel(w)
+
+    def _toggle_dark_mode(self) -> None:
+        self._apply_theme(not getattr(self, "dark_mode", False), save=True)
+
+    def _apply_theme(self, dark: bool, *, save: bool = True) -> None:
+        """Apply sleek Dark Mode or restore native Light Mode across all ttk & tk widgets."""
+        global _DARK_ACTIVE
+        self.dark_mode = bool(dark)
+        _DARK_ACTIVE = self.dark_mode
+        style = ttk.Style(self.root)
+        pal = _DARK if self.dark_mode else _LIGHT
+
+        if self.dark_mode:
+            try:
+                style.theme_use("clam")
+            except tk.TclError:
+                pass
+            bg, surf, fld = _DARK["bg"], _DARK["surface"], _DARK["field"]
+            hov, prs, brd = _DARK["hover"], _DARK["pressed"], _DARK["border"]
+            fg, mut, acc, acc_fg = _DARK["fg"], _DARK["muted"], _DARK["accent"], _DARK["accent_fg"]
+
+            style.configure(".", background=bg, foreground=fg, fieldbackground=fld,
+                            bordercolor=brd, darkcolor=brd, lightcolor=surf, troughcolor=fld,
+                            selectbackground=acc, selectforeground=acc_fg, insertcolor=fg)
+            style.configure("TFrame", background=bg)
+            style.configure("TLabelframe", background=bg, bordercolor=brd, relief="solid")
+            style.configure("TLabelframe.Label", background=bg, foreground="#79c0ff")
+            style.configure("TLabel", background=bg, foreground=fg)
+            style.configure("TButton", background=surf, foreground=fg, bordercolor=brd, padding=(7, 3))
+            style.map("TButton",
+                      background=[("pressed", prs), ("active", hov), ("disabled", bg)],
+                      foreground=[("disabled", mut)])
+            style.configure("TCheckbutton", background=bg, foreground=fg, indicatorcolor=fld,
+                            indicatorbackground=fld, indicatorforeground=acc_fg)
+            style.map("TCheckbutton",
+                      background=[("active", bg)],
+                      indicatorcolor=[("selected", acc), ("active", hov)])
+            style.configure("TRadiobutton", background=bg, foreground=fg, indicatorcolor=fld)
+            style.map("TRadiobutton",
+                      background=[("active", bg)],
+                      indicatorcolor=[("selected", acc), ("active", hov)])
+            style.configure("TEntry", fieldbackground=fld, foreground=fg, insertcolor=fg, bordercolor=brd)
+            style.map("TEntry", fieldbackground=[("disabled", surf)], foreground=[("disabled", mut)])
+            style.configure("TSpinbox", fieldbackground=fld, foreground=fg, background=surf,
+                            arrowcolor=fg, bordercolor=brd)
+            style.configure("TCombobox", fieldbackground=fld, foreground=fg, background=surf,
+                            arrowcolor=fg, bordercolor=brd)
+            style.map("TCombobox",
+                      fieldbackground=[("readonly", fld), ("disabled", surf)],
+                      foreground=[("readonly", fg), ("disabled", mut)],
+                      background=[("active", hov)])
+            style.configure("TNotebook", background=bg, bordercolor=brd)
+            style.configure("TNotebook.Tab", background=surf, foreground=mut, bordercolor=brd, padding=(10, 4))
+            style.map("TNotebook.Tab",
+                      background=[("selected", bg), ("active", hov)],
+                      foreground=[("selected", fg), ("active", fg)])
+            style.configure("Treeview", background=fld, fieldbackground=fld, foreground=fg,
+                            bordercolor=brd, rowheight=22)
+            style.map("Treeview", background=[("selected", acc)], foreground=[("selected", acc_fg)])
+            style.configure("Treeview.Heading", background=surf, foreground=fg, bordercolor=brd, relief="flat")
+            style.map("Treeview.Heading", background=[("active", hov)])
+            style.configure("TScrollbar", background=surf, troughcolor=fld, bordercolor=brd, arrowcolor=fg)
+            style.map("TScrollbar", background=[("active", hov)])
+            style.configure("TSeparator", background=brd)
+            style.configure("TProgressbar", background=acc, troughcolor=fld, bordercolor=brd)
+
+            self.root.option_add("*TCombobox*Listbox.background", fld)
+            self.root.option_add("*TCombobox*Listbox.foreground", fg)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", acc)
+            self.root.option_add("*TCombobox*Listbox.selectForeground", acc_fg)
+            self.root.option_add("*Menu.background", surf)
+            self.root.option_add("*Menu.foreground", fg)
+            self.root.option_add("*Menu.activeBackground", acc)
+            self.root.option_add("*Menu.activeForeground", acc_fg)
+        else:
+            try:
+                style.theme_use(getattr(self, "_light_theme", "vista"))
+            except tk.TclError:
+                pass
+            self.root.option_add("*TCombobox*Listbox.background", "#ffffff")
+            self.root.option_add("*TCombobox*Listbox.foreground", "#000000")
+            self.root.option_add("*TCombobox*Listbox.selectBackground", "#0078d7")
+            self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+            self.root.option_add("*Menu.background", "#f0f0f0")
+            self.root.option_add("*Menu.foreground", "#000000")
+            self.root.option_add("*Menu.activeBackground", "#0078d7")
+            self.root.option_add("*Menu.activeForeground", "#ffffff")
+
+        self._style_toplevel(self.root)
+        for child in self.root.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                self._style_toplevel(child)
+
+        if hasattr(self, "fb_panel_tree"):
+            self.fb_panel_tree.tag_configure(
+                "year_hdr", background=pal["year_bg"], foreground=pal["year_fg"], font=("Segoe UI", 9, "bold")
+            )
+        if hasattr(self, "theme_btn"):
+            self.theme_btn.configure(text="☀ Light mode" if self.dark_mode else "🌙 Dark mode")
+
+        if save:
+            from . import updater
+            s = updater.load_settings()
+            s["dark_mode"] = self.dark_mode
+            updater.save_settings(s)
+
+    def _style_toplevel(self, win) -> None:
+        """Apply current Dark/Light styling recursively to a root or Toplevel window & its raw tk widgets."""
+        dark = getattr(self, "dark_mode", False)
+        pal = _DARK if dark else _LIGHT
+        try:
+            win.configure(background=pal["bg"])
+        except tk.TclError:
+            pass
+        _set_windows_titlebar_dark(win, dark)
+
+        def walk(w):
+            for c in w.winfo_children():
+                if isinstance(c, tk.Text):
+                    bg_c = _DARK["field"] if dark else ("#f6f7f9" if str(c.cget("state")) == "disabled" and c is not getattr(self, "log_text", None) else "#ffffff")
+                    fg_c = _DARK["fg"] if dark else "#1f2328"
+                    try:
+                        c.configure(
+                            background=bg_c, foreground=fg_c, insertbackground=fg_c,
+                            selectbackground=_DARK["accent"] if dark else "#0078d7",
+                            selectforeground="#ffffff",
+                            highlightbackground=_DARK["border"] if dark else "#d0d7de",
+                        )
+                    except tk.TclError:
+                        pass
+                elif isinstance(c, tk.Listbox):
+                    try:
+                        c.configure(
+                            background=_DARK["field"] if dark else "#ffffff",
+                            foreground=_DARK["fg"] if dark else "#1f2328",
+                            selectbackground=_DARK["accent"] if dark else "#0078d7",
+                            selectforeground="#ffffff",
+                        )
+                    except tk.TclError:
+                        pass
+                elif isinstance(c, tk.Canvas) and c is not getattr(self, "fm_canvas", None):
+                    try:
+                        c.configure(background=pal["bg"])
+                    except tk.TclError:
+                        pass
+                elif isinstance(c, ttk.Label):
+                    fg_now = str(c.cget("foreground") or "")
+                    if dark and fg_now in ("gray", "#4a5568", "#57606a"):
+                        c.configure(foreground=_DARK["muted"])
+                    elif not dark and fg_now == _DARK["muted"]:
+                        c.configure(foreground="gray")
+                walk(c)
+
+        walk(win)
 
     def _show_guide(self) -> None:
         """Open a clean, scrollable Workflow & Hotkeys cheat-sheet window."""
@@ -455,6 +682,7 @@ class App(ttk.Frame):
         win.title("MCSM — Montage Workflow, Flashback Camera & Hotkeys Guide")
         win.geometry("840x700")
         win.transient(self.root)
+        pal = _DARK if getattr(self, "dark_mode", False) else _LIGHT
 
         wrap = ttk.Frame(win, padding=10)
         wrap.pack(fill="both", expand=True)
@@ -462,16 +690,17 @@ class App(ttk.Frame):
         wrap.rowconfigure(0, weight=1)
 
         txt = tk.Text(wrap, wrap="word", font=("Segoe UI", 10), padx=12, pady=10,
-                      background="#ffffff", foreground="#1f2328", relief="solid", borderwidth=1)
+                      background=pal["field"], foreground=pal["fg"], relief="solid", borderwidth=1)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=sb.set)
         txt.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
 
-        txt.tag_configure("h1", font=("Segoe UI", 13, "bold"), foreground="#0969da", spacing1=8, spacing3=4)
-        txt.tag_configure("h2", font=("Segoe UI", 11, "bold"), foreground="#1f2328", spacing1=10, spacing3=3)
-        txt.tag_configure("key", font=("Consolas", 10, "bold"), foreground="#9a6700")
-        txt.tag_configure("tip", font=("Segoe UI", 9, "italic"), foreground="#57606a", spacing1=2, spacing3=6)
+        txt.tag_configure("h1", font=("Segoe UI", 13, "bold"), foreground=pal["h1"], spacing1=8, spacing3=4)
+        txt.tag_configure("h2", font=("Segoe UI", 11, "bold"), foreground=pal["fg"], spacing1=10, spacing3=3)
+        txt.tag_configure("key", font=("Consolas", 10, "bold"), foreground=pal["key"])
+        txt.tag_configure("tip", font=("Segoe UI", 9, "italic"), foreground=pal["muted"], spacing1=2, spacing3=6)
+        self._style_toplevel(win)
 
         sections = [
             ("h1", "1. COMMON GOTCHAS (DON'T GET CAUGHT BY THESE!)\n"),
@@ -2258,6 +2487,7 @@ class App(ttk.Frame):
         win.transient(self.root)
         win.grab_set()
         win.minsize(640, 560)
+        self._style_toplevel(win)
 
         body = ttk.Frame(win, padding=12)
         body.pack(fill="both", expand=True)
@@ -2510,11 +2740,12 @@ class App(ttk.Frame):
                 if len(jobs) > 4:
                     names += f", … (+{len(jobs) - 4} more)"
                 p_txt = f"Will save {len(jobs)} files into {folder_var.get()}: {names}"
+            pal_e = _DARK if getattr(self, "dark_mode", False) else _LIGHT
             if existing:
                 p_txt += f"\n⚠ ALREADY EXISTS: {', '.join(existing)} (click 'Next free #' or tick 'Allow overwrite')"
-                preview_lbl.configure(foreground="#b91c1c")
+                preview_lbl.configure(foreground=pal_e["err"])
             else:
-                preview_lbl.configure(foreground="#1b6b3a")
+                preview_lbl.configure(foreground=pal_e["ok"])
             preview_var.set(p_txt)
 
             # Live preflight double-check lines
