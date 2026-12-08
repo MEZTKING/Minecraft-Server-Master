@@ -31,6 +31,7 @@ public final class SidecarData {
         public String made = "";
         public String status = "";
         public String note = "";
+        public String exported_file = "";
         public List<EventItem> events = new ArrayList<>();
         public List<MomentItem> moments = new ArrayList<>();
         public MusicConfig music = null;
@@ -42,6 +43,7 @@ public final class SidecarData {
         public void normalize() {
             if (status == null) status = "";
             if (note == null) note = "";
+            if (exported_file == null) exported_file = "";
             if (now_playing == null) now_playing = new NowPlayingConfig();
             now_playing.normalize();
             if (events == null) events = new ArrayList<>();

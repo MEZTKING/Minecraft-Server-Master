@@ -223,6 +223,44 @@ public final class UiTooltips {
         EXACT.put("T", "Open Flashback's Time of Day keyframe popup (shortcut: T).");
         EXACT.put("F", "Open Flashback's Freeze keyframe popup (shortcut: F).");
 
+        // Export Helper tab
+        EXACT.put("Browse folder...", "Pick any folder on your PC where all exported clips for this montage will be saved together.");
+        EXACT.put("Open clips folder", "Open your active montage clips folder straight in Windows Explorer (creates it if needed).");
+        EXACT.put("Refresh clips", "Rescan the active clips folder and recalculate the next free clip number.");
+        EXACT.put("Auto-number (01_, 02_, ...)", "Automatically prefix clips with 01_, 02_, 03_ so Windows & MCSM Montage keep them in exact order.");
+        EXACT.put("-", "Decrease the clip number by 1.");
+        EXACT.put("+", "Increase the clip number by 1.");
+        EXACT.put("Next free #", "Jump straight to the next unused sequential clip number in this folder.");
+        EXACT.put("Auto name", "Fill in a clean filename automatically from this replay's note or title.");
+        EXACT.put("Allow overwrite existing clip", "Tick this ONLY if you intentionally want to replace an existing .mp4 with the same name.");
+        EXACT.put("Set In here", "Set Flashback's Export Start (In) marker right at the current playhead.");
+        EXACT.put("Set Out here", "Set Flashback's Export End (Out) marker right at the current playhead.");
+        EXACT.put("Fit keyframes", "Set Export In/Out automatically to match your first and last keyframes.");
+        EXACT.put("Full replay", "Set Export In/Out to cover the entire recording from start to finish.");
+        EXACT.put("Turn Audio ON", "Enable Record Audio + Stereo AAC so your music and game sound are included in the exported .mp4.");
+        EXACT.put("Put song on timeline", "Render and place your attached MCSM song directly onto Flashback's audio timeline so it exports.");
+        EXACT.put("Turn No GUI OFF", "Turn OFF 'No GUI' so your Now Playing HUD and On-Screen (2D) texts render cleanly in the exported video.");
+        EXACT.put("1080p60 (30m)", "Recommended YouTube/Montage preset: 1920x1080, 60 FPS, MP4, H264 (AVC), 30m bitrate, SSAA off.");
+        EXACT.put("1440p60 (45m)", "High-resolution 2K preset: 2560x1440, 60 FPS, MP4, H264 (AVC), 45m bitrate, SSAA off.");
+        EXACT.put("4K60 (60m)", "Ultra-HD 4K preset: 3840x2160, 60 FPS, MP4, H264 (AVC), 60m bitrate, SSAA off (slower render).");
+        EXACT.put("More export options", "Expand extra video & audio export settings (bitrate, FPS, Record Audio, Stereo, No GUI, SSAA, Reset RNG).");
+        EXACT.put("20m", "Set H.264 bitrate to 20 Mbps (smaller file, slightly softer detail).");
+        EXACT.put("30m", "Set H.264 bitrate to 30 Mbps (recommended crisp quality for 1080p60 Minecraft).");
+        EXACT.put("45m", "Set H.264 bitrate to 45 Mbps (great for 1440p60 or heavy shader foliage).");
+        EXACT.put("60m", "Set H.264 bitrate to 60 Mbps (near-lossless quality, larger files).");
+        EXACT.put("30", "Set export frame rate to 30 FPS.");
+        EXACT.put("60", "Set export frame rate to 60 FPS (recommended smooth montage standard).");
+        EXACT.put("120", "Set export frame rate to 120 FPS (for ultra-smooth slow-mo in external editors; 2x render time).");
+        EXACT.put("Record Audio (MP4 AAC)", "Include Flashback's timeline music + Minecraft game audio in the exported .mp4.");
+        EXACT.put("Stereo (2ch)", "Export full 2-channel stereo audio (recommended for music).");
+        EXACT.put("No GUI", "Hide all 2D HUD overlays during export. WARNING: leave OFF if using Now Playing HUD or On-Screen (2D) text!");
+        EXACT.put("SSAA (slow)", "Supersampling anti-aliasing (renders at 4x pixels — very slow; leave OFF for fast crisp exports).");
+        EXACT.put("Reset RNG", "Reset particle/animation random seeds before exporting so re-renders look identical.");
+        EXACT.put("Auto-save song continuation for next clip", "Automatically save the exact song timestamp at Export Out so your next recording shows '+ Continue @ mm:ss.s'.");
+        EXACT.put("Mark replay Exported & link clip in MCSM", "Once the .mp4 finishes and is verified on disk, mark this replay 'Exported' and link the file in Flashback Studio.");
+        EXACT.put("+ Add to Queue", "Add this clip to Flashback's Export Queue with all verified settings & exact organized path.");
+        EXACT.put("Sync & Open Flashback Export Dialog", "Pre-fill Flashback's built-in 'Export to video' window with all these verified settings & your clips folder, then open it.");
+
         // Caption animation & idle presets
         EXACT.put("none", "No animation (appears/stays static).");
         EXACT.put("fade", "Smooth opacity fade.");
@@ -300,6 +338,21 @@ public final class UiTooltips {
         }
         if (clean.startsWith("Ungrouped (")) {
             return "Filter to captions that are not assigned to any group.";
+        }
+        if (clean.startsWith("Export Clip Now")) {
+            return "Run final checks, save sidecar & song continuation, and export straight into your organized montage folder (no messy Save As window!).";
+        }
+        if (clean.startsWith("+ Add to Queue")) {
+            return "Add this clip with all verified settings & exact organized path to Flashback's Export Queue.";
+        }
+        if (clean.startsWith("Save song continuation @")) {
+            return "Automatically save this exact song timestamp at Export Out so your next clip picks up seamlessly with '+ Continue'.";
+        }
+        if (clean.startsWith("Clips in this folder")) {
+            return "Show or hide the list of .mp4 clips already exported into your active montage folder.";
+        }
+        if (clean.endsWith("Montage Clips") || clean.endsWith("Clips")) {
+            return "Switch your active export folder to '" + clean + "' so all clips for this montage stay organized together.";
         }
         if (clean.startsWith("+ ")) {
             return "Quickly create or add '" + clean.substring(2) + "'.";

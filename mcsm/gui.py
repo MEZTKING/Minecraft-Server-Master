@@ -153,6 +153,9 @@ BUTTON_TIPS = {
     "Export Kept to Flashback": "Batch-export all Kept highlights as version-matched Flashback safe copies with server events synced.",
     "Scan": "Refresh the native Moments & Timeline list from the loaded server.",
     "Delete copy": "Delete the selected Safe Copy (or multiple Shift/Ctrl-selected copies) from Flashback. Original recordings are never deleted.",
+    "Clips folder": "Open your organized Montage Clips folder (shared with Flashback's in-game Export tab) straight in Explorer.",
+    "Sync clips folder": "Import all numbered .mp4 clips from this montage's organized clips folder (01_, 02_, ...) in 1 click without duplicates.",
+    "Open clips folder": "Open this montage's organized clips folder straight in Explorer (creates it if needed).",
     "Guide & Hotkeys": "Open the built-in 4-step Montage Workflow guide, Flashback camera setup steps, and all hotkeys.",
 }
 
@@ -467,9 +470,12 @@ class App(ttk.Frame):
             ("h2", "Exporting Video in Flashback (File -> Export Video):\n"),
             ("",   "  • ✅ TICK 'Record Audio' — without it, your exported .mp4 will be completely silent!\n"
                    "  • ⬜ LEAVE 'No GUI' UNCHECKED — Flashback hides vanilla hotbar/chat automatically,\n"
-                   "    and leaving 'No GUI' unchecked lets your 'Now Playing' card & On-Screen (2D) texts render!\n"
-                   "  • Recommended settings (use the same on every clip):\n"
-                   "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 25m–30m  |  SSAA off\n"),
+                   "  • Easiest way: use the in-game MCSM -> 'Export' tab! It double-checks Export In/Out,\n"
+                   "    Audio, No GUI, and quality, auto-numbers clips (01_, 02_, ...), saves into one\n"
+                   "    organized folder (e.g. Videos\\2025 Montage Clips), and exports in 1 click.\n"
+                   "  • Manual settings (if using File -> Export to video): ALWAYS tick 'Record Audio'\n"
+                   "    and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!).\n"
+                   "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 30m  |  Stereo AAC  |  SSAA off\n"),
             ("h2", "Why are there TWO Undo / Redo shortcuts?\n"),
             ("key", "  Ctrl + Z / Ctrl + Y"), ("", "  Undoes/redoes FLASHBACK keyframes (Camera, FOV, Speed, etc.)\n"),
             ("key", "  Alt + Z  / Alt + Y "), ("", "  True MCSM Undo/Redo (audio cuts, splits, volume, 3D/2D texts, HUD!)\n"),
@@ -489,12 +495,12 @@ class App(ttk.Frame):
                    "    MCSM cuts a fast Safe Copy and opens it straight in the matching Minecraft version.\n\n"
                    "Step 2 — Edit & Export That Clip (Inside Flashback in Minecraft)\n"
                    "  • Film your camera path (press K to drop keyframes), add 3D/2D texts & music.\n"
-                   "  • Press I (Export Start) & O (Export End), then File -> Export Video (tick Record Audio!).\n"
-                   "  • Save numbered .mp4s in one folder (e.g. Documents\\2025-clips\\01_Intro.mp4, 02_Fight.mp4).\n"
-                   "  • Mark the clip 'Done' with a quick Note in Flashback Studio so you track progress.\n\n"
+                   "  • Press I (Export Start) & O (Export End), then open MCSM -> 'Export' tab.\n"
+                   "  • Review the green checklist and click 'Export Clip Now' — saves 01_Intro.mp4, 02_..., etc.\n"
+                   "    straight into one organized folder, auto-saves song continuation, and marks it Exported!\n\n"
                    "Step 3 — Repeat for each Kept clip.\n\n"
                    "Step 4 — Stitch Together AT THE END (MCSM -> Montage tab)\n"
-                   "  • Click 'Import folder…' to load your numbered .mp4 clips in order.\n"
+                   "  • Click 'Sync clips folder' to pull in all your numbered .mp4 clips in order.\n"
                    "  • If songs are already baked into your Flashback exports, use 'Hard cut' between clips\n"
                    "    that continue the same song (and skip adding extra Montage songs over those clips).\n"
                    "  • Click 'Render Final Montage (.mp4)…' (or export DaVinci Resolve .fcpxml).\n"),
@@ -1370,6 +1376,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Sync events", command=self._vid_sync_panel).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Install add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
 
         tbl_frame = ttk.Frame(f)
@@ -1905,6 +1912,10 @@ class App(ttk.Frame):
             line3 = f"Songs ({len(slist)}): " + "  •  ".join(slist)
         else:
             line3 = "Songs: none attached yet (attach here or inside Flashback -> MCSM -> Music & Beats)"
+        exp_f = pick.get("exported_file") or ""
+        if exp_f:
+            exp_ok = os.path.isfile(exp_f)
+            line3 += f"   |   Exported: {os.path.basename(exp_f)}" + ("" if exp_ok else " (moved/missing)")
         dbox.configure(state="normal")
         dbox.delete("1.0", "end")
         dbox.insert("1.0", f"{line1}\n{line2}\n{line3}")
@@ -1956,7 +1967,11 @@ class App(ttk.Frame):
             command=lambda: open_path(pick["flashback"]),
         )
         if os.path.isdir(exports_dir):
-            menu.add_command(label="Open exported videos folder", command=lambda: open_path(exports_dir))
+            menu.add_command(label="Open Flashback exports folder", command=lambda: open_path(exports_dir))
+        exp_file = pick.get("exported_file") or ""
+        if exp_file and os.path.isfile(exp_file):
+            menu.add_command(label="Open exported clip in folder", command=lambda p=exp_file: show_in_folder(p))
+        menu.add_command(label="Open organized Montage Clips folder", command=self._vid_open_clips_folder)
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
@@ -1984,6 +1999,13 @@ class App(ttk.Frame):
             menu.tk_popup(ev.x_root, ev.y_root)
         finally:
             menu.grab_release()
+
+    def _vid_open_clips_folder(self) -> None:
+        from . import montage as mo
+        cfg = mo.load_export_config()
+        folder = cfg.get("active_folder") or os.path.join(mo.default_videos_dir(), "2025 Montage Clips")
+        os.makedirs(folder, exist_ok=True)
+        open_path(folder)
 
     def _vid_open_flashback(self) -> None:
         """Launch the matching Minecraft version in Prism Launcher and auto-open the selected replay in Flashback."""
@@ -3257,6 +3279,8 @@ class App(ttk.Frame):
         # Row 1: Clip actions bar
         cact = ttk.Frame(f)
         cact.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(cact, text="Sync clips folder", command=self._mon_sync_clips_folder).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="Open clips folder", command=self._mon_open_clips_folder).pack(side="left", padx=(0, 8))
         ttk.Button(cact, text="Import Kept Highlights…", command=self._mon_import_highlights).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Import Safe Copies", command=self._mon_import_copies).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="+ Add exported .mp4(s)…", command=self._mon_add_videos).pack(side="left", padx=(0, 4))
@@ -3393,8 +3417,9 @@ class App(ttk.Frame):
                 f"{int(round(float(s.get('volume', 0.9)) * 100))}%",
                 f"{float(s.get('fade_in', 1.0)):.1f}s / {float(s.get('fade_out', 2.0)):.1f}s",
             ))
+        clips_dir = mo.project_clips_folder(proj)
         self.mon_status_var.set(
-            f"{proj['name']}: {len(proj['clips'])} clip(s) ({exported_n} exported), {len(proj['songs'])} chapter song(s)."
+            f"{proj['name']}: {len(proj['clips'])} clip(s) ({exported_n} exported), {len(proj['songs'])} song(s)  •  Folder: {clips_dir}"
         )
 
     def _mon_update_defaults(self) -> None:
@@ -3473,20 +3498,44 @@ class App(ttk.Frame):
         self._mon_render_tables()
         self.mon_status_var.set(f"Imported {n} Flashback safe copy(s) into '{self.mon_current['name']}'.")
 
+    def _mon_open_clips_folder(self) -> None:
+        from . import montage as mo
+        folder = mo.project_clips_folder(self.mon_current)
+        os.makedirs(folder, exist_ok=True)
+        open_path(folder)
+
+    def _mon_sync_clips_folder(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        folder = mo.project_clips_folder(self.mon_current)
+        os.makedirs(folder, exist_ok=True)
+        mo.save_export_config({"active_folder": folder, "active_project": os.path.basename(folder.rstrip("\\/"))})
+        n = mo.import_exported_folder(self.mon_current, folder)
+        self._mon_render_tables()
+        if n:
+            self.mon_status_var.set(f"Synced {n} new clip(s) from {folder} (also set as active Flashback export folder!).")
+        else:
+            self.mon_status_var.set(f"Already up to date with {folder} (active Flashback export folder).")
+
     def _mon_add_videos(self) -> None:
         from . import montage as mo
         if not self.mon_current:
             return
+        init_dir = mo.project_clips_folder(self.mon_current)
         paths = filedialog.askopenfilenames(
             title="Add exported video clips",
+            initialdir=init_dir if os.path.isdir(init_dir) else mo.default_videos_dir(),
             filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
         )
         if not paths:
             return
+        default_gvol = 1.0 if not self.mon_current.get("songs") else 0.4
         for p in paths:
             self.mon_current["clips"].append(mo.new_clip(
                 title=os.path.splitext(os.path.basename(p))[0],
                 video_path=os.path.abspath(p),
+                game_volume=default_gvol,
                 transition=self.mon_current.get("default_transition", "fade"),
             ))
         mo.save_project(self.mon_current)
@@ -3496,9 +3545,14 @@ class App(ttk.Frame):
         from . import montage as mo
         if not self.mon_current:
             return
-        folder = filedialog.askdirectory(title="Folder of exported .mp4 clips")
+        init_dir = mo.project_clips_folder(self.mon_current)
+        folder = filedialog.askdirectory(
+            title="Folder of exported .mp4 clips",
+            initialdir=init_dir if os.path.isdir(init_dir) else mo.default_videos_dir(),
+        )
         if not folder:
             return
+        mo.save_export_config({"active_folder": folder, "active_project": os.path.basename(folder.rstrip("\\/"))})
         n = mo.import_exported_folder(self.mon_current, folder)
         self._mon_render_tables()
         self.mon_status_var.set(f"Imported {n} exported clip(s) from {os.path.basename(folder)}.")
@@ -3509,8 +3563,10 @@ class App(ttk.Frame):
         if idx < 0 or not self.mon_current:
             messagebox.showinfo(APP_NAME, "Select a clip in the montage list first.")
             return
+        init_dir = mo.project_clips_folder(self.mon_current)
         p = filedialog.askopenfilename(
             title="Link exported video for this clip",
+            initialdir=init_dir if os.path.isdir(init_dir) else mo.default_videos_dir(),
             filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
         )
         if not p:

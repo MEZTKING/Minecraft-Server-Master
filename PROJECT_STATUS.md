@@ -2,8 +2,8 @@
 
 **This is the hand-off document.** Any session (human or Claude) picking up this project
 should read it first and must **update it after every completed change** (see
-`CLAUDE.md`). Last updated: 2026-12-07 (`mcsm-link 0.8.4` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
-with live 3D captions, hover tooltips on every in-game button & toggle, True End-to-End Undo/Redo (`Alt+Z`/`Alt+Y` covering captions, lyrics, Now Playing HUD, AND
+`CLAUDE.md`). Last updated: 2026-12-08 (`mcsm-link 0.8.5` built for MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+`
+with Flawless 1-Click Montage Export Helper (`Export` tab: live preflight double-check, auto-numbered clips into one organized folder, direct `ExportJob`/`ExportJobQueue` launch across Flashback `0.39.x`/`0.40.x`/`0.43.x`, auto song handoff, post-export verification & sidecar linking), live 3D & On-Screen 2D captions with `In front of blocks` & zero-fade chaining, hover tooltips on every in-game button & toggle, True End-to-End Undo/Redo (`Alt+Z`/`Alt+Y` covering captions, lyrics, Now Playing HUD, AND
 Flashback timeline audio cuts/splits/volume/fades/EQ), rich styles/animations, follow-up linking & `+ Cut here & next`,
 caption groups, non-teleporting Mouse Move, multi-song Flashback timeline editing with perceptual 0–100% live-applied
 volume, timeline right-click Audio Cut/Trim/Split/Add-Back/Fade/Duck tools & cross-replay Song Continuation

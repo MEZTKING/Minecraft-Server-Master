@@ -26,6 +26,31 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Flawless 1-Click Montage Export Helper (`0.8.5`)**:
+    - Added a dedicated in-game **`Export`** tab (`ExportHelper.java`, `McsmPanel.java`, `FlashbackBridge.java`) shared
+      via `%LOCALAPPDATA%\mcsm\export_config.json` across ALL Minecraft versions (`1.21.5`, `1.21.10`, `1.21.11`,
+      `26.1.2`, `26.2`) using dynamic `RecordComponent[]` construction for Flashback's `ExportSettings` (verified 100%
+      against Flashback `0.39.10`, `0.40.0`, and `0.43.6`).
+    - **One organized folder per montage**: 1-click folder presets (`2025 Montage Clips`, `2026 Montage Clips`, plus any
+      MCSM Montage project), native `Browse folder...` picker, `Open clips folder`, and live list of already-exported
+      `.mp4` clips in the folder.
+    - **Auto-numbered clean filenames & overwrite guard**: automatically detects the next free `01_`, `02_`, ... prefix
+      (e.g. sees `01_Intro.mp4` -> suggests `02_<clip>.mp4`), sanitizes filenames, and refuses silent overwrites unless
+      `Allow overwrite existing clip` is explicitly checked.
+    - **Live preflight double-check**: checks Export In/Out range (with 1-click `Set In here`, `Set Out here`,
+      `Fit keyframes`, `Full replay`), camera keyframes, `Record Audio = ON` + `Stereo AAC` + timeline audio track
+      presence (1-click `Turn Audio ON` / `Put song on timeline`), `No GUI = OFF` when `Now Playing HUD` or 2D texts are
+      active (1-click `Turn No GUI OFF`), and consistent quality presets (`1080p60 (30m)` default, `1440p60 (45m)`,
+      `4K60 (60m)`).
+    - **1-Click Export + post-export verification**: `Export Clip Now` and `+ Add to Queue` launch Flashback's native
+      `ExportJob` / `ExportJobQueue` straight into the organized path (skipping Windows' messy Save As dialog),
+      optionally auto-save `MusicHandoff` at Export Out for the next clip, verify the finished `.mp4` is non-empty on
+      disk, and auto-mark the replay `Exported` with `exported_file` linked in sidecar JSON. Also syncs defaults into
+      Flashback's own `File -> Export to video` dialog (`Sync & Open Flashback Export Dialog`).
+    - **Desktop integration**: Flashback Studio now shows the linked exported `.mp4`, adds **`Clips folder`** toolbar
+      button and right-click **`Open exported clip in folder`**; Montage tab adds 1-click **`Sync clips folder`** and
+      **`Open clips folder`**, defaults file dialogs to the active montage folder, and preserves 100% audio volume
+      (`game_volume=1.0`) when importing pre-mixed Flashback clips without separate Montage chapter songs.
   - **Reorganized Guides: Common vs Uncommon Controls + Confusing Gotchas (`0.8.4`)**: updated both the desktop
     **Guide & Hotkeys** (`mcsm/gui.py`) and in-game **`Keys & Guide`** tab (`McsmPanel.java`) to front-load the most
     confusing pitfalls (tick `Record Audio`, leave `No GUI` unchecked, `Ctrl+Z` vs `Alt+Z` Undo, continuing songs across

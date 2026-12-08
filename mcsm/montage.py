@@ -36,6 +36,93 @@ def montages_dir() -> str:
     return os.path.join(base, "mcsm", "montages")
 
 
+def export_config_path() -> str:
+    """Shared export organizer config (``%LOCALAPPDATA%/mcsm/export_config.json``) synced with in-game mcsm-link."""
+    env = os.environ.get("MCSM_EXPORT_CONFIG")
+    if env:
+        return env
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "mcsm", "export_config.json")
+
+
+def default_videos_dir() -> str:
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    vids = os.path.join(home, "Videos")
+    return vids if os.path.isdir(vids) else home
+
+
+def load_export_config() -> dict:
+    """Read the shared Flashback export organizer settings (or defaults if not created yet)."""
+    defaults = {
+        "active_folder": os.path.join(default_videos_dir(), "2025 Montage Clips"),
+        "active_project": "2025 Montage Clips",
+        "recent_folders": [],
+        "width": 1920,
+        "height": 1080,
+        "fps": 60,
+        "bitrate_mbps": 30,
+        "record_audio": True,
+        "stereo_audio": True,
+        "no_gui": False,
+        "ssaa": False,
+        "reset_rng": False,
+        "auto_number": True,
+        "auto_handoff_song": True,
+        "auto_mark_exported": True,
+    }
+    p = export_config_path()
+    if os.path.isfile(p):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                defaults.update({k: v for k, v in raw.items() if v is not None})
+        except (OSError, ValueError):
+            pass
+    if not str(defaults.get("active_folder") or "").strip():
+        defaults["active_folder"] = os.path.join(default_videos_dir(), "2025 Montage Clips")
+    return defaults
+
+
+def save_export_config(cfg: dict) -> str:
+    """Atomically write ``export_config.json`` so in-game Flashback and MCSM desktop stay synced."""
+    merged = {**load_export_config(), **(cfg or {})}
+    af = str(merged.get("active_folder") or "").strip()
+    if af:
+        rec = [af] + [f for f in (merged.get("recent_folders") or [])
+                      if f and f.lower() != af.lower()][:7]
+        merged["recent_folders"] = rec
+        if not merged.get("active_project"):
+            merged["active_project"] = os.path.basename(af.rstrip("\\/")) or "Montage Clips"
+    p = export_config_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".part", "w", encoding="utf-8") as fh:
+        json.dump(merged, fh, indent=2)
+    os.replace(p + ".part", p)
+    return p
+
+
+def project_clips_folder(proj: dict | None = None) -> str:
+    """Best organized clips folder for *proj* (e.g. ``~/Videos/2025 Montage Clips``) or active export folder."""
+    cfg = load_export_config()
+    if proj:
+        explicit = str(proj.get("clips_folder") or "").strip()
+        if explicit:
+            return explicit
+        name = str(proj.get("name") or "").strip()
+        if name:
+            folder_name = name if name.lower().endswith("clips") else f"{name} Clips"
+            cand = os.path.join(default_videos_dir(), folder_name)
+            if os.path.isdir(cand):
+                return cand
+            # If the project matches active_folder's basename/year, return active_folder
+            af = str(cfg.get("active_folder") or "")
+            if af and name.lower() in os.path.basename(af.rstrip("\\/")).lower():
+                return af
+            return cand
+    return str(cfg.get("active_folder") or os.path.join(default_videos_dir(), "2025 Montage Clips"))
+
+
 def _slug(name: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9]+", "-", (name or "montage").strip().lower()).strip("-")
     return s or "montage"
@@ -115,6 +202,7 @@ def _normalize_project(doc: dict) -> dict:
         "id": _slug(doc.get("id") or doc.get("name") or "montage"),
         "name": str(doc.get("name") or doc.get("id") or "Untitled Montage").strip(),
         "year": str(doc.get("year") or "").strip(),
+        "clips_folder": str(doc.get("clips_folder") or "").strip(),
         "updated_at": str(doc.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
         "default_transition": doc.get("default_transition") if doc.get("default_transition") in vj.TRANSITIONS else "fade",
         "transition_length": max(0.1, min(3.0, float(doc.get("transition_length") or vj.DEFAULT_LENGTH))),
@@ -198,6 +286,7 @@ def import_exported_folder(proj: dict, folder: str) -> int:
         [f for f in os.listdir(folder) if f.lower().endswith(VIDEO_EXTS)],
         key=_natural_key,
     )
+    default_gvol = 1.0 if not proj.get("songs") else 0.4
     added = 0
     for f in files:
         full = os.path.abspath(os.path.join(folder, f))
@@ -207,11 +296,13 @@ def import_exported_folder(proj: dict, folder: str) -> int:
         proj.setdefault("clips", []).append(new_clip(
             title=title,
             video_path=full,
+            game_volume=default_gvol,
             transition=proj.get("default_transition", "fade"),
         ))
         existing.add(full.lower())
         added += 1
-    if added:
+    if added or proj.get("clips_folder") != os.path.abspath(folder):
+        proj["clips_folder"] = os.path.abspath(folder)
         save_project(proj)
     return added
 

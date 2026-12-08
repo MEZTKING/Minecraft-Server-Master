@@ -39,6 +39,19 @@ public final class McsmPanel {
     private static boolean showNowPlayingOpts = false;
     private static boolean showNowPlayingAdvanced = false;
     private static boolean showUncommonGuide = false;
+
+    // Export Helper tab state
+    private static Object exportNameImStr = null;
+    private static String exportSyncedReplayUuid = "";
+    private static int exportClipNumber = 1;
+    private static boolean exportAllowOverwrite = false;
+    private static boolean showExportAdvanced = false;
+    private static boolean showExportFolderClips = true;
+    private static volatile String exportStatusMsg = "";
+    private static volatile boolean exportStatusIsError = false;
+    private static java.nio.file.Path pendingExportPath = null;
+    private static boolean pendingExportMarkSidecar = true;
+    private static boolean sawExportRunning = false;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -156,7 +169,9 @@ public final class McsmPanel {
             double videoSec = FlashbackBridge.videoSecondsAt(tick);
             // If Flashback's own timeline has an enabled AUDIO track, mute MCSM's separate player to avoid double audio
             boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
-            MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), FlashbackBridge.isExporting(), videoSec);
+            boolean exportingNow = FlashbackBridge.isExporting();
+            MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), exportingNow, videoSec);
+            pollPendingExportStatus(doc, exportingNow);
 
             // Global True MCSM Undo / Redo hotkeys: Alt+Z (Undo), Alt+Y or Alt+Shift+Z (Redo)
             if (activeKfPopup == null && !ImGuiBridge.wantTextInput()
@@ -201,6 +216,10 @@ public final class McsmPanel {
                     }
                     if (ImGuiBridge.beginTabItem("Music & Beats")) {
                         drawMusicTab(doc, videoSec);
+                        ImGuiBridge.endTabItem();
+                    }
+                    if (ImGuiBridge.beginTabItem("Export")) {
+                        drawExportTab(doc);
                         ImGuiBridge.endTabItem();
                     }
                     if (ImGuiBridge.beginTabItem("Keys & Guide")) {
@@ -2716,7 +2735,8 @@ public final class McsmPanel {
         // 2) DON'T GET CAUGHT BY THESE! (confusing gotchas)
         ImGuiBridge.separator();
         ImGuiBridge.textColored(1.0f, 0.68f, 0.35f, 1.0f, "IMPORTANT GOTCHAS & EXPORT CHECKLIST");
-        ImGuiBridge.textWrapped("• Export (File -> Export Video): ALWAYS tick 'Record Audio' (otherwise silent!) and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!). Best: 1920x1080, 60 FPS, MP4, H264, 25m-30m, SSAA off.");
+        ImGuiBridge.textWrapped("• Easiest Export: use the MCSM 'Export' tab! It double-checks Export In/Out, Audio, No GUI, and quality, auto-numbers clips (01_, 02_, ...), saves into one organized folder, and exports in 1 click.");
+        ImGuiBridge.textWrapped("• Manual Export (File -> Export Video): ALWAYS tick 'Record Audio' (otherwise silent!) and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!). Best: 1920x1080, 60 FPS, MP4, H264, 30m, SSAA off.");
         ImGuiBridge.textWrapped("• 2 Undos: Ctrl+Z = Flashback keyframes; Alt+Z = MCSM audio cuts, splits, volume, captions & HUD.");
         ImGuiBridge.textWrapped("• Text clipped by walls? Tick 'In front of blocks' or switch to 'On Screen (2D)'.");
         ImGuiBridge.textWrapped("• Continue song on Clip 2: click 'Split -> next clip' or 'Send rest -> next clip', then click '+ Continue' in your next recording! Full audio is never lost (use '+ Add back').");
@@ -2769,6 +2789,509 @@ public final class McsmPanel {
         ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "%-18s", key));
         ImGuiBridge.sameLine();
         ImGuiBridge.textWrapped(desc);
+    }
+
+    // --- Tab 4: Flawless Montage Export Helper --------------------------------------------------------
+
+    private static void syncExportInputsForReplay(SidecarData.PanelDoc doc, ExportHelper.Config cfg) {
+        if (exportNameImStr == null) exportNameImStr = ImGuiBridge.newImString(128, "");
+        String uid = WorldCaptionManager.getActiveReplayUuid();
+        if (uid == null) uid = "";
+        if (!uid.equals(exportSyncedReplayUuid)) {
+            exportSyncedReplayUuid = uid;
+            exportAllowOverwrite = false;
+            exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+            String suggested = ExportHelper.suggestClipSlug(doc, FlashbackBridge.currentReplayName());
+            ImGuiBridge.setImString(exportNameImStr, suggested);
+        }
+    }
+
+    private static void pollPendingExportStatus(SidecarData.PanelDoc doc, boolean exportingNow) {
+        if (pendingExportPath == null) return;
+        if (exportingNow) {
+            sawExportRunning = true;
+            return;
+        }
+        if (!sawExportRunning) return;
+        java.nio.file.Path donePath = pendingExportPath;
+        boolean shouldMark = pendingExportMarkSidecar;
+        pendingExportPath = null;
+        sawExportRunning = false;
+        ExportHelper.invalidateFolderCache();
+        try {
+            if (java.nio.file.Files.isRegularFile(donePath) && java.nio.file.Files.size(donePath) > 4096L) {
+                long sz = java.nio.file.Files.size(donePath);
+                if (shouldMark && doc != null) {
+                    doc.status = "Exported";
+                    doc.exported_file = donePath.toAbsolutePath().toString();
+                    WorldCaptionManager.saveNow();
+                }
+                ExportHelper.Config cfg = ExportHelper.loadConfig();
+                exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+                exportAllowOverwrite = false;
+                exportStatusIsError = false;
+                exportStatusMsg = "Exported OK: " + donePath.getFileName() + " (" + ExportHelper.formatBytes(sz) + ")!";
+                camKeyToast = exportStatusMsg;
+                camKeyToastUntilMs = System.currentTimeMillis() + 6000L;
+            } else {
+                exportStatusIsError = true;
+                exportStatusMsg = "Export did not finish (cancelled or empty file) — replay status unchanged.";
+            }
+        } catch (Throwable t) {
+            exportStatusIsError = true;
+            exportStatusMsg = "Could not verify exported file: " + t.getMessage();
+        }
+    }
+
+    private static double[] computeSongHandoffAtTick(SidecarData.PanelDoc doc, int exportStartTick, int exportEndTick,
+                                                     SidecarData.MusicConfig[] outSong) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty()) return null;
+        double endVidSec = FlashbackBridge.videoSecondsAt(exportEndTick);
+        SidecarData.MusicConfig best = null;
+        double bestNextOff = -1.0;
+        int bestStartTick = -1;
+        for (SidecarData.MusicConfig m : doc.songs) {
+            if (m == null || m.file == null || m.file.isBlank()) continue;
+            String tr = (m.track_name == null || m.track_name.isEmpty()) ? "mcsm music" : m.track_name;
+            int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
+            int startTick = (ticks != null && ticks.length > 0) ? ticks[0] : exportStartTick;
+            if (startTick >= exportEndTick) continue;
+            double startVidSec = FlashbackBridge.videoSecondsAt(startTick);
+            double playedSec = Math.max(0.0, endVidSec - startVidSec);
+            if (m.clip_length > 0.05 && playedSec > m.clip_length) playedSec = m.clip_length;
+            double nextOff = m.offset + playedSec * Math.max(0.5, m.speed);
+            if (m.duration != null && m.duration > 1.0 && nextOff >= m.duration - 1.0) continue;
+            if (best == null || startTick >= bestStartTick) {
+                best = m;
+                bestNextOff = Math.round(nextOff * 100.0) / 100.0;
+                bestStartTick = startTick;
+            }
+        }
+        if (best == null) return null;
+        if (outSong != null && outSong.length > 0) outSong[0] = best;
+        return new double[]{bestNextOff, (double) bestStartTick};
+    }
+
+    private static void drawExportTab(SidecarData.PanelDoc doc) {
+        ExportHelper.Config cfg = ExportHelper.loadConfig();
+        syncExportInputsForReplay(doc, cfg);
+        doc.normalize();
+
+        ImGuiBridge.beginChild("export_scroll", 0f, 0f, false);
+
+        // --- 1. ORGANIZED CLIPS FOLDER ----------------------------------------------------------
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "1. ORGANIZED CLIPS FOLDER (ONE PLACE FOR ALL CLIPS)");
+        ImGuiBridge.textColored(0.95f, 0.92f, 0.72f, 1.0f, "Folder: " + cfg.active_folder);
+
+        List<ExportHelper.FolderPreset> presets = ExportHelper.folderPresets(cfg);
+        int perRow = 0;
+        for (int i = 0; i < presets.size() && i < 6; i++) {
+            ExportHelper.FolderPreset fp = presets.get(i);
+            boolean active = fp.folderPath.equalsIgnoreCase(cfg.active_folder);
+            if (perRow > 0) ImGuiBridge.sameLine();
+            String lbl = (active ? "[" + fp.label + "]" : fp.label) + "##exp_preset_" + i;
+            if (ImGuiBridge.smallButton(lbl)) {
+                ExportHelper.setActiveFolder(cfg, fp.folderPath, fp.label);
+                exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+                exportAllowOverwrite = false;
+                exportStatusIsError = false;
+                exportStatusMsg = "Switched clips folder to " + fp.label;
+            }
+            perRow++;
+            if (perRow >= 2) perRow = 0;
+        }
+
+        if (ImGuiBridge.smallButton("Browse folder...")) {
+            FlashbackBridge.openFolderDialog(cfg.active_folder).thenAccept(picked -> {
+                if (picked != null && !picked.isBlank()) {
+                    net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                        ExportHelper.setActiveFolder(cfg, picked, "");
+                        exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+                        exportAllowOverwrite = false;
+                        exportStatusIsError = false;
+                        exportStatusMsg = "Set clips folder: " + picked;
+                    });
+                }
+            });
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Open clips folder")) {
+            String err = ExportHelper.openFolderInExplorer(cfg.active_folder);
+            if (!err.isEmpty()) {
+                exportStatusIsError = true;
+                exportStatusMsg = err;
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Refresh clips")) {
+            ExportHelper.invalidateFolderCache();
+            exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+        }
+
+        // --- 2. AUTO-NUMBERED FILENAME ----------------------------------------------------------
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "2. CLIP NUMBER & FILENAME");
+        if (ImGuiBridge.checkbox("Auto-number (01_, 02_, ...)", cfg.auto_number)) {
+            cfg.auto_number = !cfg.auto_number;
+            ExportHelper.saveConfig(cfg);
+            exportAllowOverwrite = false;
+        }
+        if (cfg.auto_number) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("-##exp_num_dec")) {
+                exportClipNumber = Math.max(1, exportClipNumber - 1);
+                exportAllowOverwrite = false;
+            }
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textColored(1.0f, 0.88f, 0.45f, 1.0f, String.format(Locale.ROOT, "#%02d", exportClipNumber));
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+##exp_num_inc")) {
+                exportClipNumber = Math.min(999, exportClipNumber + 1);
+                exportAllowOverwrite = false;
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Next free #")) {
+                ExportHelper.invalidateFolderCache();
+                exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+                exportAllowOverwrite = false;
+            }
+        }
+
+        ImGuiBridge.setNextItemWidth(240f);
+        if (ImGuiBridge.inputText("Clip name##exp_slug", exportNameImStr)) {
+            exportAllowOverwrite = false;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Auto name")) {
+            ImGuiBridge.setImString(exportNameImStr, ExportHelper.suggestClipSlug(doc, FlashbackBridge.currentReplayName()));
+            exportAllowOverwrite = false;
+        }
+
+        String rawSlug = ImGuiBridge.getImString(exportNameImStr);
+        java.nio.file.Path outPath = ExportHelper.buildOutputPath(cfg, exportClipNumber, rawSlug);
+        boolean fileExists = java.nio.file.Files.exists(outPath);
+        ImGuiBridge.textColored(0.75f, 0.95f, 0.80f, 1.0f, "Save as: " + outPath.getFileName());
+        if (fileExists) {
+            ImGuiBridge.textColored(1.0f, 0.45f, 0.35f, 1.0f, "WARNING: That file already exists in this folder!");
+            if (ImGuiBridge.checkbox("Allow overwrite existing clip", exportAllowOverwrite)) {
+                exportAllowOverwrite = !exportAllowOverwrite;
+            }
+        }
+
+        // --- 3. AUTOMATIC PREFLIGHT DOUBLE-CHECK ------------------------------------------------
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "3. DOUBLE-CHECK BEFORE EXPORTING");
+
+        int[] range = FlashbackBridge.exportRange();
+        int curTick = FlashbackBridge.currentTick();
+        int totalTicks = Math.max(1, FlashbackBridge.totalTicks());
+        boolean hasRange = FlashbackBridge.hasExplicitExportRange();
+        double clipDurSec = Math.max(0.0, FlashbackBridge.videoSecondsAt(range[1]) - FlashbackBridge.videoSecondsAt(range[0]));
+        FlashbackBridge.SceneStats stats = FlashbackBridge.inspectSceneStats();
+
+        // Check 1: Export In / Out range
+        if (hasRange) {
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                    String.format(Locale.ROOT, "[OK] Range: %s -> %s (%.1fs, ticks %d..%d)",
+                            fmtTick(range[0]), fmtTick(range[1]), clipDurSec, range[0], range[1]));
+        } else {
+            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                    String.format(Locale.ROOT, "[!] Export In/Out not set (would export whole %s!)",
+                            fmtTick(totalTicks)));
+        }
+        if (ImGuiBridge.smallButton("Set In here")) {
+            FlashbackBridge.setExportRange(curTick, -1);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Set Out here")) {
+            FlashbackBridge.setExportRange(-1, curTick);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Fit keyframes")) {
+            int[] bounds = FlashbackBridge.keyframeTickBounds();
+            if (bounds != null) {
+                FlashbackBridge.setExportRange(bounds[0], bounds[1]);
+            } else {
+                exportStatusIsError = true;
+                exportStatusMsg = "No keyframes found to fit Export In/Out to.";
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Full replay")) {
+            FlashbackBridge.setExportRange(0, totalTicks);
+        }
+
+        // Check 2: Camera keyframes
+        if (stats.cameraKeyframes >= 2) {
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                    "[OK] Camera path: " + stats.cameraKeyframes + " camera keyframes");
+        } else if (stats.cameraKeyframes == 1) {
+            ImGuiBridge.textColored(1.0f, 0.80f, 0.35f, 1.0f,
+                    "[!] Only 1 camera keyframe (camera stays in one spot)");
+        } else {
+            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                    "[!] 0 camera keyframes (records static/current camera view)");
+        }
+
+        // Check 3: Audio & songs
+        boolean hasMcsmSongs = doc.songs != null && !doc.songs.isEmpty();
+        boolean hasAnyAudio = hasMcsmSongs || stats.enabledAudioTracks > 0;
+        boolean songMissingFromTimeline = false;
+        boolean allSongsMuted = hasMcsmSongs;
+        if (hasMcsmSongs) {
+            for (SidecarData.MusicConfig s : doc.songs) {
+                if (s == null) continue;
+                if (s.volume > 0.001) allSongsMuted = false;
+                String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                int[] tks = FlashbackBridge.getAudioTicksForTrack(tr);
+                if (tks == null || tks.length == 0) songMissingFromTimeline = true;
+            }
+        }
+
+        if (!cfg.record_audio && hasAnyAudio) {
+            ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
+                    "[FIX] Record Audio is OFF — your clip would be SILENT!");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Turn Audio ON")) {
+                cfg.record_audio = true;
+                cfg.stereo_audio = true;
+                ExportHelper.saveConfig(cfg);
+            }
+        } else if (songMissingFromTimeline) {
+            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                    "[!] MCSM song attached, but not placed on Flashback timeline yet!");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Put song on timeline")) {
+                SidecarData.MusicConfig s = doc.songs.get(0);
+                if (!audioRendering && s != null) {
+                    renderAndPlaceOnTimeline(doc, s, range[0], true, false);
+                }
+            }
+        } else if (allSongsMuted && hasMcsmSongs) {
+            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                    "[!] MCSM song volume is 0% (muted) — check Music & Beats tab");
+        } else if (stats.disabledAudioTracks > 0 && stats.enabledAudioTracks == 0) {
+            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                    "[!] Timeline audio track is hidden/disabled!");
+        } else if (cfg.record_audio) {
+            String audioInfo = stats.enabledAudioTracks > 0
+                    ? (stats.enabledAudioTracks + " timeline track(s) + game sound")
+                    : "game sound";
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                    "[OK] Audio: ON · " + (cfg.stereo_audio ? "Stereo" : "Mono") + " AAC (" + audioInfo + ")");
+        } else {
+            ImGuiBridge.textColored(0.80f, 0.82f, 0.86f, 1.0f, "[OK] Audio: OFF (silent clip)");
+        }
+
+        // Check 4: HUD / 2D screen captions vs No GUI
+        boolean hasNowPlaying = doc.now_playing != null && doc.now_playing.enabled;
+        int screen2dCount = 0;
+        if (doc.captions != null) {
+            for (SidecarData.CaptionItem c : doc.captions) {
+                if (c != null && c.screen_mode) screen2dCount++;
+            }
+        }
+        boolean needsGui = hasNowPlaying || screen2dCount > 0;
+        if (cfg.no_gui && needsGui) {
+            ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
+                    "[FIX] No GUI is ON — this HIDES Now Playing HUD & 2D texts!");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Turn No GUI OFF")) {
+                cfg.no_gui = false;
+                ExportHelper.saveConfig(cfg);
+            }
+        } else {
+            String overlayDesc = needsGui
+                    ? ("Now Playing" + (screen2dCount > 0 ? (" + " + screen2dCount + " 2D text(s)") : "") + " will render")
+                    : "No GUI = " + (cfg.no_gui ? "ON" : "OFF");
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f, "[OK] Overlays: " + overlayDesc);
+        }
+
+        // Check 5: Video quality & format consistency
+        ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                String.format(Locale.ROOT, "[OK] Video: %dx%d · %d FPS · MP4 · H264 · %dm · SSAA %s",
+                        cfg.width, cfg.height, cfg.fps, cfg.bitrate_mbps, cfg.ssaa ? "ON" : "OFF"));
+
+        if (ImGuiBridge.smallButton(cfg.width == 1920 && cfg.height == 1080 ? "[1080p60 (30m)]" : "1080p60 (30m)")) {
+            cfg.width = 1920; cfg.height = 1080; cfg.fps = 60; cfg.bitrate_mbps = 30; cfg.ssaa = false;
+            ExportHelper.saveConfig(cfg);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(cfg.width == 2560 && cfg.height == 1440 ? "[1440p60 (45m)]" : "1440p60 (45m)")) {
+            cfg.width = 2560; cfg.height = 1440; cfg.fps = 60; cfg.bitrate_mbps = 45; cfg.ssaa = false;
+            ExportHelper.saveConfig(cfg);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(cfg.width == 3840 && cfg.height == 2160 ? "[4K60 (60m)]" : "4K60 (60m)")) {
+            cfg.width = 3840; cfg.height = 2160; cfg.fps = 60; cfg.bitrate_mbps = 60; cfg.ssaa = false;
+            ExportHelper.saveConfig(cfg);
+        }
+
+        if (ImGuiBridge.checkbox("More export options", showExportAdvanced)) {
+            showExportAdvanced = !showExportAdvanced;
+        }
+        if (showExportAdvanced) {
+            ImGuiBridge.text("Bitrate:");
+            int[] brOpts = {20, 30, 45, 60};
+            for (int b : brOpts) {
+                ImGuiBridge.sameLine();
+                String bl = (cfg.bitrate_mbps == b ? "[" + b + "m]" : (b + "m")) + "##exp_br_" + b;
+                if (ImGuiBridge.smallButton(bl)) { cfg.bitrate_mbps = b; ExportHelper.saveConfig(cfg); }
+            }
+            ImGuiBridge.text("FPS:");
+            int[] fpsOpts = {30, 60, 120};
+            for (int f : fpsOpts) {
+                ImGuiBridge.sameLine();
+                String fl = (cfg.fps == f ? "[" + f + "]" : String.valueOf(f)) + "##exp_fps_" + f;
+                if (ImGuiBridge.smallButton(fl)) { cfg.fps = f; ExportHelper.saveConfig(cfg); }
+            }
+            if (ImGuiBridge.checkbox("Record Audio (MP4 AAC)", cfg.record_audio)) {
+                cfg.record_audio = !cfg.record_audio; ExportHelper.saveConfig(cfg);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("Stereo (2ch)", cfg.stereo_audio)) {
+                cfg.stereo_audio = !cfg.stereo_audio; ExportHelper.saveConfig(cfg);
+            }
+            if (ImGuiBridge.checkbox("No GUI", cfg.no_gui)) {
+                cfg.no_gui = !cfg.no_gui; ExportHelper.saveConfig(cfg);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("SSAA (slow)", cfg.ssaa)) {
+                cfg.ssaa = !cfg.ssaa; ExportHelper.saveConfig(cfg);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.checkbox("Reset RNG", cfg.reset_rng)) {
+                cfg.reset_rng = !cfg.reset_rng; ExportHelper.saveConfig(cfg);
+            }
+        }
+
+        // --- 4. AUTO-CONTINUITY & 1-CLICK EXPORT ACTIONS ----------------------------------------
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "4. EXPORT CLIP");
+
+        SidecarData.MusicConfig[] handoffSong = new SidecarData.MusicConfig[1];
+        double[] handoffInfo = computeSongHandoffAtTick(doc, range[0], range[1], handoffSong);
+        String handoffLabel = (handoffInfo != null && handoffSong[0] != null)
+                ? String.format(Locale.ROOT, "Save song continuation @ %s for next clip", fmtSecDec(handoffInfo[0]))
+                : "Auto-save song continuation for next clip";
+        if (ImGuiBridge.checkbox(handoffLabel + "##exp_handoff", cfg.auto_handoff_song)) {
+            cfg.auto_handoff_song = !cfg.auto_handoff_song;
+            ExportHelper.saveConfig(cfg);
+        }
+        if (ImGuiBridge.checkbox("Mark replay Exported & link clip in MCSM", cfg.auto_mark_exported)) {
+            cfg.auto_mark_exported = !cfg.auto_mark_exported;
+            ExportHelper.saveConfig(cfg);
+        }
+
+        boolean blockedByOverwrite = fileExists && !exportAllowOverwrite;
+        boolean busy = FlashbackBridge.isExporting() || audioRendering;
+        if (ImGuiBridge.button("Export Clip Now (" + outPath.getFileName() + ")##exp_now")) {
+            if (busy) {
+                exportStatusIsError = true;
+                exportStatusMsg = "Wait until the current audio render / export finishes.";
+            } else if (blockedByOverwrite) {
+                exportStatusIsError = true;
+                exportStatusMsg = "File already exists! Click 'Next free #' or tick 'Allow overwrite'.";
+            } else {
+                triggerManagedExport(doc, cfg, outPath, range[0], range[1], handoffSong[0], handoffInfo, false);
+            }
+        }
+        ImGuiBridge.sameLine();
+        int qCount = FlashbackBridge.exportQueueCount();
+        String qLbl = qCount > 0 ? ("+ Add to Queue (" + qCount + ")") : "+ Add to Queue";
+        if (ImGuiBridge.button(qLbl + "##exp_queue")) {
+            if (busy) {
+                exportStatusIsError = true;
+                exportStatusMsg = "Wait until audio rendering finishes.";
+            } else if (blockedByOverwrite) {
+                exportStatusIsError = true;
+                exportStatusMsg = "File already exists! Click 'Next free #' or tick 'Allow overwrite'.";
+            } else {
+                triggerManagedExport(doc, cfg, outPath, range[0], range[1], handoffSong[0], handoffInfo, true);
+            }
+        }
+        if (ImGuiBridge.smallButton("Sync & Open Flashback Export Dialog")) {
+            FlashbackBridge.syncFlashbackExportDefaults(
+                    cfg.width, cfg.height, cfg.fps, cfg.bitrate_mbps,
+                    cfg.record_audio, cfg.stereo_audio, cfg.no_gui, cfg.ssaa, cfg.reset_rng,
+                    cfg.active_folder, range[0], range[1]);
+            if (FlashbackBridge.openNativeExportWindow()) {
+                exportStatusIsError = false;
+                exportStatusMsg = "Synced all settings & folder into Flashback's Export dialog!";
+            } else {
+                exportStatusIsError = true;
+                exportStatusMsg = "Could not open Flashback's Export dialog (use File -> Export to video).";
+            }
+        }
+
+        if (!exportStatusMsg.isEmpty()) {
+            if (exportStatusIsError) {
+                ImGuiBridge.textColored(1.0f, 0.45f, 0.35f, 1.0f, exportStatusMsg);
+            } else {
+                ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, exportStatusMsg);
+            }
+        }
+
+        // --- 5. CLIPS ALREADY IN THIS FOLDER ----------------------------------------------------
+        ImGuiBridge.separator();
+        List<ExportHelper.ClipFile> existingClips = ExportHelper.listClipsInFolder(cfg.active_folder);
+        if (ImGuiBridge.checkbox("Clips in this folder (" + existingClips.size() + ")##exp_show_clips", showExportFolderClips)) {
+            showExportFolderClips = !showExportFolderClips;
+        }
+        if (showExportFolderClips) {
+            if (existingClips.isEmpty()) {
+                ImGuiBridge.textColored(0.72f, 0.76f, 0.82f, 1.0f, "  (No clips yet — your first export will create this folder!)");
+            } else {
+                for (ExportHelper.ClipFile cf : existingClips) {
+                    ImGuiBridge.text("  " + cf.name + "  (" + ExportHelper.formatBytes(cf.sizeBytes) + ")");
+                }
+            }
+        }
+
+        ImGuiBridge.endChild();
+    }
+
+    private static void triggerManagedExport(SidecarData.PanelDoc doc, ExportHelper.Config cfg,
+                                             java.nio.file.Path outPath, int startTick, int endTick,
+                                             SidecarData.MusicConfig handoffSong, double[] handoffInfo,
+                                             boolean queueOnly) {
+        // Save any unsaved caption/music/HUD edits before exporting
+        WorldCaptionManager.saveNow();
+
+        // Optional seamless song continuation handoff for the next clip
+        if (cfg.auto_handoff_song && handoffSong != null && handoffInfo != null) {
+            MusicHandoff.save(handoffSong, handoffInfo[0], doc.name);
+        }
+
+        String jobName = outPath.getFileName().toString().replaceAll("\\.mp4$", "");
+        String err = queueOnly
+                ? FlashbackBridge.enqueueDirectExport(jobName, outPath,
+                        cfg.width, cfg.height, startTick, endTick,
+                        cfg.fps, cfg.bitrate_mbps,
+                        cfg.record_audio, cfg.stereo_audio,
+                        cfg.no_gui, cfg.ssaa, cfg.reset_rng)
+                : FlashbackBridge.startDirectExport(jobName, outPath,
+                        cfg.width, cfg.height, startTick, endTick,
+                        cfg.fps, cfg.bitrate_mbps,
+                        cfg.record_audio, cfg.stereo_audio,
+                        cfg.no_gui, cfg.ssaa, cfg.reset_rng);
+
+        if (!err.isEmpty()) {
+            exportStatusIsError = true;
+            exportStatusMsg = err;
+            return;
+        }
+        exportStatusIsError = false;
+        if (queueOnly) {
+            exportClipNumber = Math.min(999, exportClipNumber + 1);
+            exportAllowOverwrite = false;
+            exportStatusMsg = "Added to Flashback Export Queue: " + outPath.getFileName();
+        } else {
+            pendingExportPath = outPath;
+            pendingExportMarkSidecar = cfg.auto_mark_exported;
+            sawExportRunning = false;
+            exportStatusMsg = "Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...";
+        }
     }
 
     private static void triggerMcsmUndo() {

@@ -123,6 +123,7 @@ def save_panel(flashback_dir: str, uid: str, doc: dict) -> str:
     out.setdefault("songs", [])
     out.setdefault("note", "")
     out.setdefault("status", "")
+    out.setdefault("exported_file", "")
     if "music" not in out:
         out["music"] = None
     with open(p + ".part", "w", encoding="utf-8") as fh:
@@ -478,6 +479,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
             ]
             note_txt = str(doc.get("note") or "").strip()
             status_txt = str(doc.get("status") or "").strip()
+            exported_file = str(doc.get("exported_file") or "").strip()
             rows.append({
                 "instance": inst,
                 "mc": mc,
@@ -502,6 +504,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
                 "duration_label": _fmt_ticks(total_ticks) if total_ticks > 0 else "—",
                 "note": note_txt,
                 "status": status_txt,
+                "exported_file": exported_file,
                 "updated_at": mtime_iso,
                 **ed_sum,
             })
@@ -854,7 +857,8 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
                    "captions": existing.get("captions") or [],
                    "now_playing": existing.get("now_playing"),
                    "note": existing.get("note") or "",
-                   "status": existing.get("status") or ""}
+                   "status": existing.get("status") or "",
+                   "exported_file": existing.get("exported_file") or ""}
             save_panel(fb, uid, doc)
             out["written"] += 1
     say(f"Flashback panel: events for {out['written']} recordings written"

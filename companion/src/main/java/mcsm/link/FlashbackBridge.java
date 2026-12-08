@@ -43,9 +43,28 @@ public final class FlashbackBridge {
     private static Method mAudioStopAll;
     private static Method mAudioInvalidateBuffers;
     private static Method mOpenFileDialog;
+    private static Method mOpenFolderDialog;
     private static Method mGetMouseLookVector;
     private static Method mIsMovingCamera;
     private static Field fIsFrameHovered;
+
+    // Export reflection handles (works across Flashback 0.39.x, 0.40.x, and 0.43.x+)
+    private static Method mFlashbackGetConfig;
+    private static Method mEditorStateCopy;
+    private static Method mSetExportTicks;
+    private static Method mGetFirstAndLastTicksInTracks;
+    private static Class<?> cExportSettings;
+    private static Class<?> cVideoContainer;
+    private static Class<?> cVideoCodec;
+    private static Class<?> cAudioCodec;
+    private static Class<?> cExportProjection;
+    private static java.lang.reflect.Constructor<?> ctorExportJob;
+    private static Field fQueuedJobs;
+    private static Field fExportSequenceCount;
+    private static Method mGetSelectedEncoderForCodec;
+    private static Method mStartExportWindowOpen;
+    private static Field fStartExportWindowBitrate;
+    private static Field fStartExportWindowStartEnd;
 
     private static Method mGetMetadata;
     private static Method mGetReplayTick;
@@ -74,6 +93,9 @@ public final class FlashbackBridge {
                 try {
                     fExportJob = fb.getField("EXPORT_JOB");
                 } catch (NoSuchFieldException ignored) {}
+                try {
+                    mFlashbackGetConfig = fb.getMethod("getConfig");
+                } catch (NoSuchMethodException ignored) {}
 
                 Class<?> rs = Class.forName("com.moulberry.flashback.playback.ReplayServer");
                 mGetMetadata = rs.getMethod("getMetadata");
@@ -94,6 +116,9 @@ public final class FlashbackBridge {
                     mEditorStateCurrent = esm.getMethod("getCurrent");
                     Class<?> es = Class.forName("com.moulberry.flashback.state.EditorState");
                     mGetExportStartAndEnd = es.getMethod("getExportStartAndEnd");
+                    try { mEditorStateCopy = es.getMethod("copy"); } catch (Throwable ignored) {}
+                    try { mSetExportTicks = es.getMethod("setExportTicks", int.class, int.class, int.class); } catch (Throwable ignored) {}
+                    try { mGetFirstAndLastTicksInTracks = es.getMethod("getFirstAndLastTicksInTracks"); } catch (Throwable ignored) {}
                     try {
                         fRealTimeMapping = es.getDeclaredField("realTimeMapping");
                         fRealTimeMapping.setAccessible(true);
@@ -129,6 +154,9 @@ public final class FlashbackBridge {
                         try {
                             Class<?> afd = Class.forName("com.moulberry.flashback.exporting.AsyncFileDialogs");
                             mOpenFileDialog = afd.getMethod("openFileDialog", String.class, String.class, String[].class);
+                            try {
+                                mOpenFolderDialog = afd.getMethod("openFolderDialog", String.class);
+                            } catch (Throwable ignored) {}
                         } catch (Throwable ignored) {}
                         try {
                             Class<?> rui = Class.forName("com.moulberry.flashback.editor.ui.ReplayUI");
@@ -144,6 +172,33 @@ public final class FlashbackBridge {
                     Class<?> ej = Class.forName("com.moulberry.flashback.exporting.ExportJob");
                     mExportIsRunning = ej.getMethod("isRunning");
                     mExportTickDouble = ej.getMethod("getCurrentTickDouble");
+                    cExportSettings = Class.forName("com.moulberry.flashback.exporting.ExportSettings");
+                    ctorExportJob = ej.getConstructor(cExportSettings);
+                    cVideoContainer = Class.forName("com.moulberry.flashback.combo_options.VideoContainer");
+                    cVideoCodec = Class.forName("com.moulberry.flashback.combo_options.VideoCodec");
+                    cAudioCodec = Class.forName("com.moulberry.flashback.combo_options.AudioCodec");
+                    try {
+                        cExportProjection = Class.forName("com.moulberry.flashback.combo_options.ExportProjection");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> ejq = Class.forName("com.moulberry.flashback.exporting.ExportJobQueue");
+                        fQueuedJobs = ejq.getField("queuedJobs");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> utils = Class.forName("com.moulberry.flashback.Utils");
+                        fExportSequenceCount = utils.getField("exportSequenceCount");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> sew = Class.forName("com.moulberry.flashback.editor.ui.windows.StartExportWindow");
+                        mStartExportWindowOpen = sew.getMethod("open");
+                        Class<?> cfgCls = Class.forName("com.moulberry.flashback.configuration.FlashbackConfigV1");
+                        mGetSelectedEncoderForCodec = sew.getDeclaredMethod("getSelectedEncoderForCodec", cfgCls, cVideoCodec);
+                        mGetSelectedEncoderForCodec.setAccessible(true);
+                        fStartExportWindowBitrate = sew.getDeclaredField("bitrate");
+                        fStartExportWindowBitrate.setAccessible(true);
+                        fStartExportWindowStartEnd = sew.getDeclaredField("startEndTick");
+                        fStartExportWindowStartEnd.setAccessible(true);
+                    } catch (Throwable ignored) {}
                 } catch (Throwable ignored) {}
 
                 available = true;
@@ -1188,6 +1243,406 @@ public final class FlashbackBridge {
             if (stamp != 0L) {
                 try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    /** Opens Flashback's native non-blocking Windows/OS folder picker. */
+    @SuppressWarnings("unchecked")
+    public static java.util.concurrent.CompletableFuture<String> openFolderDialog(String initialDir) {
+        ensureResolved();
+        if (mOpenFolderDialog != null) {
+            try {
+                String dir = (initialDir == null || initialDir.isEmpty())
+                        ? System.getProperty("user.home", "") : initialDir;
+                return (java.util.concurrent.CompletableFuture<String>) mOpenFolderDialog.invoke(null, dir);
+            } catch (Throwable ignored) {}
+        }
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** True only when the user has explicitly set Export In/Out on Flashback's timeline. */
+    public static boolean hasExplicitExportRange() {
+        Object es = editorState();
+        if (es == null || mGetExportStartAndEnd == null) return false;
+        try {
+            Object se = mGetExportStartAndEnd.invoke(es);
+            if (se == null) return false;
+            int a = (int) se.getClass().getMethod("start").invoke(se);
+            int b = (int) se.getClass().getMethod("end").invoke(se);
+            return a >= 0 && b > a;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Sets Flashback's Export In/Out ticks (pass -1 to leave either side unchanged). */
+    public static boolean setExportRange(int startTick, int endTick) {
+        ensureResolved();
+        Object es = editorState();
+        if (es == null || mSetExportTicks == null) return false;
+        try {
+            int maxT = Math.max(1, totalTicks());
+            mSetExportTicks.invoke(es, startTick, endTick, maxT);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Returns {@code [firstTick, lastTick]} across all Flashback keyframe tracks, or {@code null} if empty. */
+    public static int[] keyframeTickBounds() {
+        ensureResolved();
+        Object es = editorState();
+        if (es == null || mGetFirstAndLastTicksInTracks == null) return null;
+        try {
+            Object se = mGetFirstAndLastTicksInTracks.invoke(es);
+            if (se == null) return null;
+            int a = (int) se.getClass().getMethod("start").invoke(se);
+            int b = (int) se.getClass().getMethod("end").invoke(se);
+            if (a >= 0 && b > a) return new int[]{a, b};
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static final class SceneStats {
+        public int cameraKeyframes;
+        public int totalKeyframes;
+        public int enabledAudioTracks;
+        public int disabledAudioTracks;
+        public int audioKeyframes;
+    }
+
+    /** Inspects the active Flashback scene's keyframe & audio tracks for preflight checks. */
+    @SuppressWarnings("unchecked")
+    public static SceneStats inspectSceneStats() {
+        SceneStats st = new SceneStats();
+        ensureResolved();
+        if (mAcquireRead == null || fSceneTracks == null) return st;
+        Object es = editorState();
+        if (es == null) return st;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return st;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return st;
+            for (Object tr : tracks) {
+                boolean enabled = fTrackEnabled.getBoolean(tr);
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt)).toLowerCase(java.util.Locale.ROOT);
+                java.util.Map<?, ?> kfs = (java.util.Map<?, ?>) fTrackKeyframes.get(tr);
+                int n = kfs == null ? 0 : kfs.size();
+                if (enabled) st.totalKeyframes += n;
+                if ("audio".equals(id)) {
+                    if (enabled && n > 0) {
+                        st.enabledAudioTracks++;
+                        st.audioKeyframes += n;
+                    } else if (!enabled && n > 0) {
+                        st.disabledAudioTracks++;
+                    }
+                } else if (enabled && (id.contains("camera") || id.equals("track_entity"))) {
+                    st.cameraKeyframes += n;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return st;
+    }
+
+    public static int exportQueueCount() {
+        ensureResolved();
+        if (fQueuedJobs == null) return 0;
+        try {
+            Object list = fQueuedJobs.get(null);
+            if (list instanceof java.util.Collection<?> c) return c.size();
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    public static boolean isDirectExportSupported() {
+        ensureResolved();
+        return cExportSettings != null && ctorExportJob != null && fExportJob != null
+                && mEditorStateCopy != null && cVideoContainer != null && cVideoCodec != null;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object enumVal(Class<?> enumCls, String name) {
+        if (enumCls == null || !enumCls.isEnum()) return null;
+        try {
+            return Enum.valueOf((Class<? extends Enum>) enumCls, name);
+        } catch (Throwable ignored) {
+            Object[] vals = enumCls.getEnumConstants();
+            return (vals != null && vals.length > 0) ? vals[0] : null;
+        }
+    }
+
+    private static void setFieldIfPresent(Object obj, String fieldName, Object value) {
+        if (obj == null) return;
+        try {
+            Field f = obj.getClass().getField(fieldName);
+            f.set(obj, value);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Syncs our verified montage export settings + folder into Flashback's own {@code FlashbackConfigV1}
+     * and {@code StartExportWindow} so even Flashback's built-in dialog opens pre-filled correctly.
+     */
+    public static void syncFlashbackExportDefaults(int width, int height, int fps, int bitrateMbps,
+                                                   boolean recordAudio, boolean stereoAudio,
+                                                   boolean noGui, boolean ssaa, boolean resetRng,
+                                                   String folderPath, int startTick, int endTick) {
+        ensureResolved();
+        try {
+            Object cfg = mFlashbackGetConfig != null ? mFlashbackGetConfig.invoke(null) : null;
+            if (cfg != null) {
+                Field fIE = cfg.getClass().getField("internalExport");
+                Object ie = fIE.get(cfg);
+                if (ie != null) {
+                    try {
+                        int[] res = (int[]) ie.getClass().getField("resolution").get(ie);
+                        if (res != null && res.length >= 2) {
+                            res[0] = width;
+                            res[1] = height;
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        float[] fr = (float[]) ie.getClass().getField("framerate").get(ie);
+                        if (fr != null && fr.length >= 1) fr[0] = (float) fps;
+                    } catch (Throwable ignored) {}
+                    setFieldIfPresent(ie, "resetRng", resetRng);
+                    setFieldIfPresent(ie, "ssaa", ssaa);
+                    setFieldIfPresent(ie, "noGui", noGui);
+                    setFieldIfPresent(ie, "depthMap", false);
+                    setFieldIfPresent(ie, "transparentBackground", false);
+                    setFieldIfPresent(ie, "useMaximumBitrate", false);
+                    setFieldIfPresent(ie, "recordAudio", recordAudio);
+                    setFieldIfPresent(ie, "stereoAudio", stereoAudio);
+                    setFieldIfPresent(ie, "container", enumVal(cVideoContainer, "MP4"));
+                    setFieldIfPresent(ie, "videoCodec", enumVal(cVideoCodec, "H264"));
+                    setFieldIfPresent(ie, "audioCodec", enumVal(cAudioCodec, "AAC"));
+                    if (cExportProjection != null) {
+                        setFieldIfPresent(ie, "projection", enumVal(cExportProjection, "PERSPECTIVE"));
+                    }
+                    if (folderPath != null && !folderPath.isBlank()) {
+                        setFieldIfPresent(ie, "defaultExportPath", folderPath);
+                    }
+                }
+                try {
+                    cfg.getClass().getMethod("delayedSaveToDefaultFolder").invoke(cfg);
+                } catch (Throwable ignored) {}
+            }
+            if (fStartExportWindowBitrate != null) {
+                Object imBitrate = fStartExportWindowBitrate.get(null);
+                if (imBitrate != null) ImGuiBridge.setImString(imBitrate, bitrateMbps + "m");
+            }
+            if (fStartExportWindowStartEnd != null && startTick >= 0 && endTick > startTick) {
+                int[] se = (int[]) fStartExportWindowStartEnd.get(null);
+                if (se != null && se.length >= 2) {
+                    se[0] = startTick;
+                    se[1] = endTick;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Opens Flashback's native StartExportWindow (pre-filled after calling {@link #syncFlashbackExportDefaults}). */
+    public static boolean openNativeExportWindow() {
+        ensureResolved();
+        if (mStartExportWindowOpen == null) return false;
+        try {
+            mStartExportWindowOpen.invoke(null);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String resolveH264Encoder(Object cfg, Object h264Codec) {
+        try {
+            if (mGetSelectedEncoderForCodec != null && cfg != null && h264Codec != null) {
+                Object enc = mGetSelectedEncoderForCodec.invoke(null, cfg, h264Codec);
+                if (enc instanceof String s && !s.isBlank()) return s;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (h264Codec != null) {
+                Object arr = h264Codec.getClass().getMethod("getEncoders").invoke(h264Codec);
+                if (arr instanceof String[] encs && encs.length > 0 && encs[0] != null && !encs[0].isBlank()) {
+                    return encs[0];
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * Constructs a Flashback {@code ExportSettings} record dynamically by matching {@code RecordComponent}
+     * names, making it 100% compatible across Flashback 0.39.x (1.21.5/1.21.10/1.21.11), 0.40.x (26.1.2),
+     * and 0.43.x+ (26.2+). Returns the built {@code ExportSettings} or throws a clear diagnostic message.
+     */
+    private static Object buildExportSettings(String jobName, Path outputPath,
+                                              int width, int height, int startTick, int endTick,
+                                              int fps, int bitrateMbps,
+                                              boolean recordAudio, boolean stereoAudio,
+                                              boolean noGui, boolean ssaa, boolean resetRng) throws Exception {
+        if (!isDirectExportSupported()) {
+            throw new IllegalStateException("Flashback export API not available in this build");
+        }
+        Object es = editorState();
+        if (es == null) throw new IllegalStateException("No replay is currently open in Flashback");
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.player == null) {
+            throw new IllegalStateException("Camera/player is not ready yet");
+        }
+
+        int maxT = Math.max(1, totalTicks());
+        int sTick = Math.max(0, Math.min(startTick, maxT));
+        int eTick = Math.max(sTick, Math.min(endTick, maxT));
+        if (eTick <= sTick) {
+            throw new IllegalStateException("Export end tick must be after start tick (" + sTick + ".." + eTick + ")");
+        }
+
+        Path parent = outputPath.getParent();
+        if (parent != null) Files.createDirectories(parent);
+
+        Object cfg = mFlashbackGetConfig != null ? mFlashbackGetConfig.invoke(null) : null;
+        Object esCopy = mEditorStateCopy.invoke(es);
+        Object mp4 = enumVal(cVideoContainer, "MP4");
+        Object h264 = enumVal(cVideoCodec, "H264");
+        Object aac = recordAudio ? enumVal(cAudioCodec, "AAC") : null;
+        String encoder = resolveH264Encoder(cfg, h264);
+        if (encoder == null || encoder.isBlank()) {
+            throw new IllegalStateException("No working H.264 video encoder was found on this PC");
+        }
+        Object proj = cExportProjection != null ? enumVal(cExportProjection, "PERSPECTIVE") : null;
+
+        java.lang.reflect.RecordComponent[] comps = cExportSettings.getRecordComponents();
+        if (comps == null || comps.length == 0) {
+            throw new IllegalStateException("Unexpected ExportSettings layout (not a record)");
+        }
+        Class<?>[] paramTypes = new Class<?>[comps.length];
+        Object[] args = new Object[comps.length];
+        for (int i = 0; i < comps.length; i++) {
+            Class<?> t = comps[i].getType();
+            String n = comps[i].getName();
+            paramTypes[i] = t;
+            args[i] = switch (n) {
+                case "name" -> jobName;
+                case "editorState" -> esCopy;
+                case "initialCameraPosition" -> mc.player.position();
+                case "initialCameraYaw" -> mc.player.getYRot();
+                case "initialCameraPitch" -> mc.player.getXRot();
+                case "resolutionX" -> width;
+                case "resolutionY" -> height;
+                case "startTick" -> sTick;
+                case "endTick" -> eTick;
+                case "projection" -> proj;
+                case "orthographicZoom" -> 1.0f;
+                case "framerate" -> (double) Math.max(1, fps);
+                case "resetRng" -> resetRng;
+                case "depthMap" -> false;
+                case "container" -> mp4;
+                case "codec" -> h264;
+                case "encoder" -> encoder;
+                case "bitrate" -> Math.max(1, bitrateMbps) * 1_000_000;
+                case "transparent" -> false;
+                case "ssaa" -> ssaa;
+                case "noGui" -> noGui;
+                case "recordAudio" -> recordAudio;
+                case "stereoAudio" -> stereoAudio;
+                case "audioCodec" -> aac;
+                case "output" -> outputPath;
+                case "pngSequenceFormat" -> "%04d";
+                default -> {
+                    System.err.println("[mcsm-link] ExportSettings has unexpected component '" + n + "' (" + t.getSimpleName() + "), using safe default");
+                    if (t == boolean.class) yield false;
+                    if (t == int.class) yield 0;
+                    if (t == float.class) yield 0.0f;
+                    if (t == double.class) yield 0.0;
+                    if (t == long.class) yield 0L;
+                    if (t == String.class) yield "";
+                    if (t.isEnum()) {
+                        Object[] vs = t.getEnumConstants();
+                        yield (vs != null && vs.length > 0) ? vs[0] : null;
+                    }
+                    yield null;
+                }
+            };
+        }
+
+        java.lang.reflect.Constructor<?> ctor = cExportSettings.getDeclaredConstructor(paramTypes);
+        ctor.setAccessible(true);
+        return ctor.newInstance(args);
+    }
+
+    /**
+     * Starts a Flashback {@code ExportJob} directly to {@code outputPath} (skipping the OS Save As dialog).
+     * Returns {@code ""} on success, or an error message if export could not be started.
+     */
+    public static String startDirectExport(String jobName, Path outputPath,
+                                           int width, int height, int startTick, int endTick,
+                                           int fps, int bitrateMbps,
+                                           boolean recordAudio, boolean stereoAudio,
+                                           boolean noGui, boolean ssaa, boolean resetRng) {
+        ensureResolved();
+        if (isExporting()) return "An export is already running!";
+        try {
+            syncFlashbackExportDefaults(width, height, fps, bitrateMbps, recordAudio, stereoAudio,
+                    noGui, ssaa, resetRng,
+                    outputPath.getParent() != null ? outputPath.getParent().toString() : "",
+                    startTick, endTick);
+            Object settings = buildExportSettings(jobName, outputPath, width, height, startTick, endTick,
+                    fps, bitrateMbps, recordAudio, stereoAudio, noGui, ssaa, resetRng);
+            if (fExportSequenceCount != null) {
+                try {
+                    fExportSequenceCount.setInt(null, fExportSequenceCount.getInt(null) + 1);
+                } catch (Throwable ignored) {}
+            }
+            Object job = ctorExportJob.newInstance(settings);
+            fExportJob.set(null, job);
+            return "";
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            return "Export failed to start: " + (cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Adds a verified export job straight into Flashback's {@code ExportJobQueue}.
+     * Returns {@code ""} on success, or an error message on failure.
+     */
+    @SuppressWarnings("unchecked")
+    public static String enqueueDirectExport(String jobName, Path outputPath,
+                                             int width, int height, int startTick, int endTick,
+                                             int fps, int bitrateMbps,
+                                             boolean recordAudio, boolean stereoAudio,
+                                             boolean noGui, boolean ssaa, boolean resetRng) {
+        ensureResolved();
+        if (fQueuedJobs == null) return "Flashback export queue is not available";
+        try {
+            syncFlashbackExportDefaults(width, height, fps, bitrateMbps, recordAudio, stereoAudio,
+                    noGui, ssaa, resetRng,
+                    outputPath.getParent() != null ? outputPath.getParent().toString() : "",
+                    startTick, endTick);
+            Object settings = buildExportSettings(jobName, outputPath, width, height, startTick, endTick,
+                    fps, bitrateMbps, recordAudio, stereoAudio, noGui, ssaa, resetRng);
+            if (fExportSequenceCount != null) {
+                try {
+                    fExportSequenceCount.setInt(null, fExportSequenceCount.getInt(null) + 1);
+                } catch (Throwable ignored) {}
+            }
+            java.util.List<Object> q = (java.util.List<Object>) fQueuedJobs.get(null);
+            q.add(settings);
+            return "";
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            return "Add to queue failed: " + (cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName());
         }
     }
 

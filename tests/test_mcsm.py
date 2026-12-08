@@ -7747,3 +7747,52 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["MCSM_MONTAGES_DIR"] = old_env
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_export_organizer_and_full_volume_import(self):
+        from mcsm import montage as mo, fbpanel
+        tmp = tempfile.mkdtemp()
+        old_m = os.environ.get("MCSM_MONTAGES_DIR")
+        old_e = os.environ.get("MCSM_EXPORT_CONFIG")
+        os.environ["MCSM_MONTAGES_DIR"] = os.path.join(tmp, "montages")
+        os.environ["MCSM_EXPORT_CONFIG"] = os.path.join(tmp, "export_config.json")
+        try:
+            clips_dir = os.path.join(tmp, "2025 Montage Clips")
+            os.makedirs(clips_dir, exist_ok=True)
+            for fn in ("02_Fight.mp4", "01_Intro.mp4", "10_Outro.mp4"):
+                with open(os.path.join(clips_dir, fn), "wb") as fh:
+                    fh.write(b"fake-mp4")
+
+            mo.save_export_config({"active_folder": clips_dir, "active_project": "2025 Montage Clips"})
+            cfg = mo.load_export_config()
+            self.assertEqual(cfg["active_folder"], clips_dir)
+            self.assertEqual(cfg["bitrate_mbps"], 30)
+            self.assertTrue(cfg["record_audio"])
+            self.assertFalse(cfg["no_gui"])
+
+            proj = mo.create_project("2025 Montage", year="2025")
+            n = mo.import_exported_folder(proj, clips_dir)
+            self.assertEqual(n, 3)
+            titles = [c["title"] for c in proj["clips"]]
+            self.assertEqual(titles, ["01_Intro", "02_Fight", "10_Outro"])
+            # When no separate chapter songs exist, Flashback's pre-mixed audio stays at 100% (1.0)
+            self.assertTrue(all(abs(c["game_volume"] - 1.0) < 1e-6 for c in proj["clips"]))
+            self.assertEqual(mo.project_clips_folder(proj), os.path.abspath(clips_dir))
+            # Re-importing the same folder adds 0 duplicates
+            self.assertEqual(mo.import_exported_folder(proj, clips_dir), 0)
+
+            # Sidecar preserves exported_file
+            fb_dir = os.path.join(tmp, "fb")
+            fbpanel.save_panel(fb_dir, "uid-1", {"status": "Exported", "exported_file": os.path.join(clips_dir, "01_Intro.mp4")})
+            loaded = fbpanel.read_panel(fb_dir, "uid-1")
+            self.assertEqual(loaded["status"], "Exported")
+            self.assertEqual(loaded["exported_file"], os.path.join(clips_dir, "01_Intro.mp4"))
+        finally:
+            if old_m is None:
+                os.environ.pop("MCSM_MONTAGES_DIR", None)
+            else:
+                os.environ["MCSM_MONTAGES_DIR"] = old_m
+            if old_e is None:
+                os.environ.pop("MCSM_EXPORT_CONFIG", None)
+            else:
+                os.environ["MCSM_EXPORT_CONFIG"] = old_e
+            shutil.rmtree(tmp, ignore_errors=True)
