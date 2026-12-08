@@ -36,6 +36,7 @@ public final class McsmPanel {
 
     private static boolean showBeatsOptional = false;
     private static boolean showLyricsOptional = false;
+    private static boolean reattachSameTrack = true;
     private static boolean showNowPlayingOpts = false;
     private static boolean showNowPlayingAdvanced = false;
     private static boolean showUncommonGuide = false;
@@ -1349,7 +1350,11 @@ public final class McsmPanel {
             if (hasSplit) {
                 double reSec = rememberedSplitSec(m);
                 if (ImGuiBridge.smallButton("Re-attach rest @ " + fmtSecDec(reSec))) {
-                    if (!audioRendering) reattachRestHere(doc, m, curTick, reSec);
+                    if (!audioRendering) reattachRestHere(doc, m, curTick, reSec, reattachSameTrack);
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.checkbox("Same track", reattachSameTrack)) {
+                    reattachSameTrack = !reattachSameTrack;
                 }
             }
         }
@@ -2323,7 +2328,11 @@ public final class McsmPanel {
                 double reSec = rememberedSplitSec(m);
                 if (reSec > 0.05) {
                     if (ImGuiBridge.smallButton("Re-attach rest @ " + fmtSecDec(reSec) + " here")) {
-                        if (!audioRendering) reattachRestHere(doc, m, curTick, reSec);
+                        if (!audioRendering) reattachRestHere(doc, m, curTick, reSec, reattachSameTrack);
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.checkbox("Same track", reattachSameTrack)) {
+                        reattachSameTrack = !reattachSameTrack;
                     }
                 }
             }
@@ -2520,9 +2529,9 @@ public final class McsmPanel {
     }
 
     private static void reattachRestHere(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
-                                         int targetTick, double startOffsetSec) {
+                                         int targetTick, double startOffsetSec, boolean sameTrack) {
         if (startOffsetSec <= 0.05) return;
-        WorldCaptionManager.pushUndo("Re-attach split rest");
+        WorldCaptionManager.pushUndo(sameTrack ? "Re-attach split rest (same track)" : "Re-attach split rest (new track)");
         doc.normalize();
         SidecarData.MusicConfig rest = new SidecarData.MusicConfig();
         rest.id = java.util.UUID.randomUUID().toString().substring(0, 8);
@@ -2550,6 +2559,36 @@ public final class McsmPanel {
         rest.lyrics = new java.util.ArrayList<>(m.lyrics);
         rest.lyric_source = m.lyric_source;
         rest.lyric_offset = m.lyric_offset;
+
+        if (sameTrack) {
+            final String track = (m.track_name == null || m.track_name.isEmpty()) ? "mcsm music" : m.track_name;
+            final String uid = doc.replay + "-" + m.id + "-re" + rest.id;
+            final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+            audioRendering = true;
+            timelineAudioMsg = String.format(Locale.ROOT, "Re-attaching rest @ %s onto '%s'...",
+                    fmtSecDec(rest.offset), track);
+            MusicPlayer.setEnabled(false);
+            MusicPlayer.stopAndUnload();
+            AUDIO_WORKER.execute(() -> {
+                try {
+                    java.nio.file.Path wav = AudioProcessor.renderProcessedWav(rest, audioDir, uid);
+                    String pathStr = wav.toAbsolutePath().toString();
+                    net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                        String err = FlashbackBridge.putAudioOnTrack(track, pathStr, targetTick, false);
+                        timelineAudioMsg = err.isEmpty()
+                                ? String.format(Locale.ROOT, "Re-attached rest @ %s on SAME track '%s' at %s!",
+                                        fmtSecDec(rest.offset), track, fmtTick(targetTick))
+                                : err;
+                        audioRendering = false;
+                    });
+                } catch (Throwable t) {
+                    timelineAudioMsg = "Re-attach failed: " + t.getMessage();
+                    audioRendering = false;
+                }
+            });
+            return;
+        }
+
         String baseTrack = SidecarData.PanelDoc.makeTrackName(m.name, rest.id);
         String uniqueTrack = baseTrack;
         int n = 2;
@@ -2559,7 +2598,7 @@ public final class McsmPanel {
         selectedSongId = rest.id;
         WorldCaptionManager.saveNow();
         renderAndPlaceOnTimeline(doc, rest, targetTick, true, false);
-        timelineAudioMsg = String.format(Locale.ROOT, "Re-attached rest of '%s' @ %s on track '%s' at %s!",
+        timelineAudioMsg = String.format(Locale.ROOT, "Re-attached rest of '%s' @ %s on new track '%s' at %s!",
                 m.name, fmtSecDec(rest.offset), uniqueTrack, fmtTick(targetTick));
     }
 

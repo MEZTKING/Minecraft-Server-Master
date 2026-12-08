@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **`Same track` Option When Re-Attaching Split Audio (`mcsm-link 0.8.14`)**:
+    - Added a **`Same track`** checkbox (enabled by default) right beside **`Re-attach rest @ ...`** in both **Music &
+      Beats** and Flashback's timeline right-click **MCSM Audio Tools** popup (`McsmPanel`, `UiTooltips`). When ticked,
+      re-attaching appends the rest right onto the same Flashback `AUDIO` track element (with a distinct WAV id so the
+      first half is untouched); untick it to open a separate second audio track with independent volume/EQ.
   - **3D Text Horizontal `Stretch X` & `Spacing` (`mcsm-link 0.8.13`)**:
     - Added **`Stretch X`** (`scale_x`, `0.2x..25.0x` with 1-click **`1x`** reset) and **`Spacing`** (`letter_spacing`,
       `0..12` spaces between characters) right under `Size` in the **In-World Captions** tab (`SidecarData`,

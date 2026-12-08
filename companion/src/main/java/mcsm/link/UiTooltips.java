@@ -56,6 +56,7 @@ public final class UiTooltips {
         EXACT.put("+ Add back start", "Restore everything you previously cut off the start of this song, keeping the end aligned.");
         EXACT.put("+5s end", "Extend the end of this clip by 5 more seconds from the untouched full song.");
         EXACT.put("+ Add back end", "Restore the entire rest of the song after your cut/split.");
+        EXACT.put("Same track", "When ticked, 'Re-attach rest' appends the rest onto this SAME timeline audio track instead of creating a second track element. Untick to open a separate track with independent volume/EQ.");
 
         // Volume, Fades, Ducking, EQ & FX
         EXACT.put("Mute", "Set song volume to 0% (silent) and update the timeline immediately.");
