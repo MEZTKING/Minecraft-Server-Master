@@ -282,8 +282,14 @@ class App(ttk.Frame):
         self.history_stack = contextlib.ExitStack()
         self.history_url: str | None = None
         root.title(f"{APP_NAME} {version_string()}")
-        root.minsize(760, 560)
-        root.geometry("900x760")
+        sw = max(1024, root.winfo_screenwidth())
+        sh = max(720, root.winfo_screenheight())
+        w = min(1360, max(960, int(sw * 0.82)))
+        h = min(860, max(680, int(sh * 0.82)))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2 - 20)
+        root.minsize(920, 620)
+        root.geometry(f"{w}x{h}+{x}+{y}")
         self.grid(sticky="nsew")
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
@@ -445,7 +451,7 @@ class App(ttk.Frame):
         """Open a clean, scrollable Workflow & Hotkeys cheat-sheet window."""
         win = tk.Toplevel(self.root)
         win.title("MCSM — Montage Workflow, Flashback Camera & Hotkeys Guide")
-        win.geometry("740x620")
+        win.geometry("840x700")
         win.transient(self.root)
 
         wrap = ttk.Frame(win, padding=10)
