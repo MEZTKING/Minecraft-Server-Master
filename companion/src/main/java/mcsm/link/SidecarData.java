@@ -296,6 +296,8 @@ public final class SidecarData {
         public float screen_x = 0.5f;       // 0.0 (left) .. 0.5 (center) .. 1.0 (right)
         public float screen_y = 0.5f;       // 0.0 (top)  .. 0.5 (center) .. 1.0 (bottom)
         public float size = 3.0f;
+        public float scale_x = 1.0f;        // 0.2 .. 25.0 horizontal stretch multiplier (great for long wall/hallway banners!)
+        public int letter_spacing = 0;      // 0 .. 12 extra spaces between characters to spread text cleanly along walls
         public String colour = "#FFFFFF";
         public String colour2 = "";         // optional 2nd colour for left-to-right gradient
         public boolean bold = false;
@@ -351,6 +353,11 @@ public final class SidecarData {
             if (screen_y > 0.98f) screen_y = 0.98f;
             if (size < 0.05f) size = 0.05f;
             if (size > 30.0f) size = 30.0f;
+            if (scale_x <= 0.01f) scale_x = 1.0f;
+            if (scale_x < 0.2f) scale_x = 0.2f;
+            if (scale_x > 25.0f) scale_x = 25.0f;
+            if (letter_spacing < 0) letter_spacing = 0;
+            if (letter_spacing > 12) letter_spacing = 12;
             if (depth < 0.0f) depth = 0.0f;
             if (depth > 0.5f) depth = 0.5f;
             if (opacity < 0.0f) opacity = 0.0f;

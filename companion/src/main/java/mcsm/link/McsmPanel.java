@@ -789,7 +789,7 @@ public final class McsmPanel {
             }
         }
 
-        // Look: Size, 3D Depth, Colours, Gradient, Outline, Glow Halo
+        // Look: Size, 3D Depth, Stretch X, Letter Spacing, Colours, Gradient, Outline, Glow Halo
         ImGuiBridge.separator();
         float[] fsize = {c.size};
         ImGuiBridge.setNextItemWidth(135f);
@@ -798,6 +798,32 @@ public final class McsmPanel {
         float[] fdep = {c.depth};
         ImGuiBridge.setNextItemWidth(135f);
         if (ImGuiBridge.sliderFloat("3D Depth", fdep, 0.0f, 0.40f)) { WorldCaptionManager.pushUndo("depth"); c.depth = Math.round(fdep[0] * 100.0f) / 100.0f; WorldCaptionManager.markDirty(); }
+
+        if (!c.screen_mode) {
+            float[] fsx = {c.scale_x <= 0.01f ? 1.0f : c.scale_x};
+            ImGuiBridge.setNextItemWidth(105f);
+            if (ImGuiBridge.dragFloat("Stretch X", fsx, 0.05f)) {
+                WorldCaptionManager.pushUndo("stretch_x");
+                c.scale_x = Math.max(0.2f, Math.min(25.0f, Math.round(fsx[0] * 20.0f) / 20.0f));
+                WorldCaptionManager.markDirty();
+            }
+            if (Math.abs(c.scale_x - 1.0f) > 0.01f) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("1x")) {
+                    WorldCaptionManager.pushUndo("stretch_x");
+                    c.scale_x = 1.0f;
+                    WorldCaptionManager.markDirty();
+                }
+            }
+            ImGuiBridge.sameLine();
+            float[] fls = {(float) c.letter_spacing};
+            ImGuiBridge.setNextItemWidth(95f);
+            if (ImGuiBridge.sliderFloat("Spacing", fls, 0.0f, 10.0f)) {
+                WorldCaptionManager.pushUndo("letter_spacing");
+                c.letter_spacing = Math.max(0, Math.min(12, Math.round(fls[0])));
+                WorldCaptionManager.markDirty();
+            }
+        }
 
         float[] rgb = c.rgbFloats();
         if (ImGuiBridge.colorEdit3("Colour", rgb)) { WorldCaptionManager.pushUndo("col"); c.setRgbFloats(rgb); WorldCaptionManager.markDirty(); }

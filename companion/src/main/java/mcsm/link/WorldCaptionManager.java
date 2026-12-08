@@ -1283,6 +1283,25 @@ public final class WorldCaptionManager {
             revealedChars = Math.max(0, Math.min(n, (int) Math.floor(n * ev.revealProgress)));
         }
 
+        // Apply optional letter spacing (spreads characters cleanly across long walls/hallways without distorting letters!)
+        if (c.letter_spacing > 0 && n > 1) {
+            String pad = " ".repeat(c.letter_spacing);
+            StringBuilder spaced = new StringBuilder(n * (c.letter_spacing + 1));
+            int origRevealed = revealedChars;
+            int newRevealed = 0;
+            for (int i = 0; i < n; i++) {
+                char ch = raw.charAt(i);
+                spaced.append(ch);
+                if (i < origRevealed) newRevealed = spaced.length();
+                if (i + 1 < n && ch != '\n' && raw.charAt(i + 1) != '\n') {
+                    spaced.append(pad);
+                }
+            }
+            raw = spaced.toString();
+            n = raw.length();
+            revealedChars = newRevealed;
+        }
+
         boolean useRainbow = !forceSolidRgb && "rainbow".equals(c.idle);
         boolean useGrad = !forceSolidRgb && !useRainbow && c.colour2 != null && !c.colour2.isBlank();
         int rgb1 = forceSolidRgb ? solidRgb : c.rgbInt();
@@ -1395,7 +1414,8 @@ public final class WorldCaptionManager {
             default -> (byte) 0;
         };
         data.set(DisplayAccessor.mcsm$billboardId(), bb);
-        data.set(DisplayAccessor.mcsm$scaleId(), new Vector3f(scale, scale, scale));
+        float sx = Math.max(0.2f, Math.min(25.0f, c.scale_x <= 0.01f ? 1.0f : c.scale_x));
+        data.set(DisplayAccessor.mcsm$scaleId(), new Vector3f(scale * sx, scale, scale));
         data.set(DisplayAccessor.mcsm$translationId(), new Vector3f(ox, oy, oz));
 
         Quaternionf q = new Quaternionf();

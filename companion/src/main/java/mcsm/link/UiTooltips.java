@@ -204,6 +204,7 @@ public final class UiTooltips {
         EXACT.put("-0.5", "Decrease value by 0.5.");
         EXACT.put("+0.5", "Increase value by 0.5.");
         EXACT.put("Center", "Center-align text lines.");
+        EXACT.put("1x", "Reset horizontal Stretch X back to normal 1.0x proportions.");
 
         // Events & Moments filters
         EXACT.put("Deaths", "Filter server log events to player deaths only.");

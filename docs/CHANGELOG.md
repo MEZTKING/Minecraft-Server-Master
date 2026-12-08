@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **3D Text Horizontal `Stretch X` & `Spacing` (`mcsm-link 0.8.13`)**:
+    - Added **`Stretch X`** (`scale_x`, `0.2x..25.0x` with 1-click **`1x`** reset) and **`Spacing`** (`letter_spacing`,
+      `0..12` spaces between characters) right under `Size` in the **In-World Captions** tab (`SidecarData`,
+      `WorldCaptionManager`, `McsmPanel`, `UiTooltips`) so 3D wall/hallway captions can stretch cleanly across an entire
+      corridor without increasing vertical height.
   - **Fixed `Pick a match` Lyrics Crash & ImGui Stack Safety (`mcsm-link 0.8.12`)**:
     - Fixed an `IndexOutOfBoundsException` when clicking a result under `Pick a match` (clearing `lyricCandidates`
       mid-loop without `break`, which skipped `ImGui.end()` and triggered a native ImGui crash); now snapshots the
