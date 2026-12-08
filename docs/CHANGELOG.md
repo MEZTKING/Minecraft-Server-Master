@@ -26,6 +26,12 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Fixed `Pick a match` Lyrics Crash & ImGui Stack Safety (`mcsm-link 0.8.12`)**:
+    - Fixed an `IndexOutOfBoundsException` when clicking a result under `Pick a match` (clearing `lyricCandidates`
+      mid-loop without `break`, which skipped `ImGui.end()` and triggered a native ImGui crash); now snapshots the
+      candidate list and breaks cleanly after `popID()`.
+    - Wrapped `ImGuiBridge.begin` / `beginTabBar` / `beginTabItem` in `try/finally` blocks so the ImGui stack can never
+      be left unclosed, and replaced em-dash with ASCII `-` in the Lyrics preview header.
   - **Mod Installer Numeric Version Sort + Pinned Lyrics Controls (`mcsm-link 0.8.11` + `mcsm/flashlink.py` + `installer/mcsm.iss`)**:
     - Fixed a critical lexicographic sort bug in `mcsm/flashlink.py` (`"0.8.9" > "0.8.10"`) that caused `Install add-on…`
       to pick `0.8.9` over `0.8.10` when older jars remained in `_internal\mcsm\assets\mod\`; now sorts by numeric version

@@ -202,34 +202,38 @@ public final class McsmPanel {
             if (!panelOpen) return;
 
             ImGuiBridge.setNextWindowSizeFirstUse(430f, 560f);
-            if (ImGuiBridge.begin("MCSM - Server Master  v" + McsmLink.VERSION + "###mcsm_panel")) {
-                drawHeader(doc, tick, videoSec);
-                ImGuiBridge.separator();
-                if (ImGuiBridge.beginTabBar("mcsm_tabs")) {
-                    if (ImGuiBridge.beginTabItem("In-World Captions")) {
-                        drawCaptionsTab(doc);
-                        ImGuiBridge.endTabItem();
+            boolean beganWindow = false;
+            try {
+                boolean openWin = ImGuiBridge.begin("MCSM - Server Master  v" + McsmLink.VERSION + "###mcsm_panel");
+                beganWindow = true;
+                if (openWin) {
+                    drawHeader(doc, tick, videoSec);
+                    ImGuiBridge.separator();
+                    if (ImGuiBridge.beginTabBar("mcsm_tabs")) {
+                        try {
+                            if (ImGuiBridge.beginTabItem("In-World Captions")) {
+                                try { drawCaptionsTab(doc); } finally { ImGuiBridge.endTabItem(); }
+                            }
+                            if (ImGuiBridge.beginTabItem("Events & Moments")) {
+                                try { drawEventsTab(doc); } finally { ImGuiBridge.endTabItem(); }
+                            }
+                            if (ImGuiBridge.beginTabItem("Music & Beats")) {
+                                try { drawMusicTab(doc, videoSec); } finally { ImGuiBridge.endTabItem(); }
+                            }
+                            if (ImGuiBridge.beginTabItem("Export")) {
+                                try { drawExportTab(doc); } finally { ImGuiBridge.endTabItem(); }
+                            }
+                            if (ImGuiBridge.beginTabItem("Keys & Guide")) {
+                                try { drawGuideTab(); } finally { ImGuiBridge.endTabItem(); }
+                            }
+                        } finally {
+                            ImGuiBridge.endTabBar();
+                        }
                     }
-                    if (ImGuiBridge.beginTabItem("Events & Moments")) {
-                        drawEventsTab(doc);
-                        ImGuiBridge.endTabItem();
-                    }
-                    if (ImGuiBridge.beginTabItem("Music & Beats")) {
-                        drawMusicTab(doc, videoSec);
-                        ImGuiBridge.endTabItem();
-                    }
-                    if (ImGuiBridge.beginTabItem("Export")) {
-                        drawExportTab(doc);
-                        ImGuiBridge.endTabItem();
-                    }
-                    if (ImGuiBridge.beginTabItem("Keys & Guide")) {
-                        drawGuideTab();
-                        ImGuiBridge.endTabItem();
-                    }
-                    ImGuiBridge.endTabBar();
                 }
+            } finally {
+                if (beganWindow) ImGuiBridge.end();
             }
-            ImGuiBridge.end();
         } catch (Throwable t) {
             System.err.println("[mcsm-link] Panel disabled after error: " + t);
             disabled = true;
@@ -1804,11 +1808,13 @@ public final class McsmPanel {
         }
 
         // LRCLIB search results (click any match to load!)
-        if (!lyricCandidates.isEmpty()) {
+        List<LyricsService.Candidate> cands = lyricCandidates;
+        if (cands != null && !cands.isEmpty()) {
             ImGuiBridge.text("Pick a match (duration + 1st lyric time):");
-            int shown = Math.min(8, lyricCandidates.size());
+            int shown = Math.min(8, cands.size());
             for (int i = 0; i < shown; i++) {
-                LyricsService.Candidate cand = lyricCandidates.get(i);
+                LyricsService.Candidate cand = cands.get(i);
+                boolean picked = false;
                 ImGuiBridge.pushID(61000 + i);
                 if (ImGuiBridge.selectable(cand.displayLabel(), false)) {
                     List<SidecarData.LyricLine> parsed = cand.hasSynced()
@@ -1823,11 +1829,13 @@ public final class McsmPanel {
                         lyricCandidates = java.util.Collections.emptyList();
                         lyricStatusMsg = "Loaded " + parsed.size() + " lines! Click 'Put lyrics in 3D world' below.";
                         WorldCaptionManager.saveNow();
+                        picked = true;
                     } else {
                         lyricStatusMsg = "That result had no usable lyrics.";
                     }
                 }
                 ImGuiBridge.popID();
+                if (picked) break;
             }
         }
 
@@ -1901,7 +1909,7 @@ public final class McsmPanel {
                     ? String.format(Locale.ROOT, "Clip %s->%s", fmtSecDec(m.offset), fmtSecDec(clipEndSongSec))
                     : String.format(Locale.ROOT, "Clip %s->end", fmtSecDec(m.offset));
             ImGuiBridge.textColored(0.70f, 0.86f, 1.0f, 1.0f,
-                    String.format(Locale.ROOT, "Song @ %s  (%s) — click line to jump, or 'Sync' at playhead:",
+                    String.format(Locale.ROOT, "Song @ %s  (%s) - click line to jump, or 'Sync' at playhead:",
                             curElapsed >= -0.05 ? fmtSecDec(Math.max(0.0, curSongSec)) : "before clip",
                             clipSpanTxt));
             for (int i = 0; i < m.lyrics.size(); i++) {
