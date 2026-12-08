@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid as uuid_mod
@@ -426,8 +427,51 @@ def attach_handoff_to_copy(flashback_dir: str, uid: str) -> dict:
     return {"name": h.get("name") or os.path.basename(h["file"]), "offset": off, "music": mus}
 
 
-def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[dict]:
-    """Overview of every Flashback replay on this PC with its attached song, timing, captions and events.
+_RE_YMD_TIME = re.compile(
+    r"(20\d{2})[-.](\d{2})[-.](\d{2})(?:[T _-]+(\d{2})[.:_-](\d{2})(?:[.:_-](\d{2}))?)?"
+)
+
+
+def _extract_replay_date(file_name: str, display_name: str, meta: dict, zinfo_dt: tuple | None,
+                         zpath: str, data_replay=None) -> tuple[str, str, float]:
+    """Return ``(year, date_label, sort_ts)`` for a Flashback replay (e.g. ``('2025', '2025-11-14 20:40', ts)``)."""
+    # 1. Explicit YYYY-MM-DD [HH:MM] in filename or display name
+    for src in (file_name, display_name):
+        if not src:
+            continue
+        mm = _RE_YMD_TIME.search(str(src))
+        if mm:
+            y, mo, d = int(mm.group(1)), int(mm.group(2)), int(mm.group(3))
+            hh = int(mm.group(4)) if mm.group(4) else 0
+            mi = int(mm.group(5)) if mm.group(5) else 0
+            ss = int(mm.group(6)) if mm.group(6) else 0
+            try:
+                dt = datetime(y, mo, d, hh, mi, ss, tzinfo=timezone.utc)
+                lbl = f"{y:04d}-{mo:02d}-{d:02d} {hh:02d}:{mi:02d}" if mm.group(4) else f"{y:04d}-{mo:02d}-{d:02d}"
+                return str(y), lbl, dt.timestamp()
+            except ValueError:
+                pass
+    # 2. Matched ServerData Replay timestamp (exact server clock!)
+    if data_replay is not None and getattr(data_replay, "start", None) is not None:
+        dt = data_replay.start
+        return str(dt.year), dt.strftime("%Y-%m-%d %H:%M"), dt.timestamp()
+    # 3. Zip metadata.json entry timestamp (Flashback preserves recording date on trimmed copies too)
+    if zinfo_dt and len(zinfo_dt) >= 6 and 2015 <= zinfo_dt[0] <= 2099:
+        try:
+            dt = datetime(zinfo_dt[0], zinfo_dt[1], zinfo_dt[2], zinfo_dt[3], zinfo_dt[4], zinfo_dt[5], tzinfo=timezone.utc)
+            return str(dt.year), dt.strftime("%Y-%m-%d %H:%M"), dt.timestamp()
+        except ValueError:
+            pass
+    # 4. File modification time fallback
+    try:
+        dt = datetime.fromtimestamp(os.path.getmtime(zpath), tz=timezone.utc)
+        return str(dt.year), dt.strftime("%Y-%m-%d %H:%M"), dt.timestamp()
+    except OSError:
+        return "", "—", 0.0
+
+
+def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.ServerData | None = None) -> list[dict]:
+    """Overview of every Flashback replay on this PC with its date/year, attached song, timing, captions and events.
 
     Sorted with replays that have a song or captions first (most recently updated first).
     """
@@ -436,6 +480,14 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
     else:
         folders = [f if isinstance(f, dict) else {"path": f, "name": os.path.basename(os.path.dirname(f)) or f, "mc": None}
                    for f in flashback_dirs]
+    by_id: dict = {}
+    by_stem: dict = {}
+    if data is not None:
+        for r in getattr(data, "replays", None) or ():
+            ruid = r.raw_meta.get("uuid") if getattr(r, "raw_meta", None) else None
+            if ruid:
+                by_id[str(ruid)] = r
+            by_stem.setdefault(_stem(r.path.replace("\\", "/").rstrip("/").split("/")[-1]), r)
     rows: list[dict] = []
     for fb in folders:
         fb_path = fb["path"]
@@ -451,12 +503,16 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
             zpath = os.path.join(rdir, name)
             try:
                 with zipfile.ZipFile(zpath) as z:
+                    zinfo_dt = z.getinfo("metadata.json").date_time
                     meta = json.loads(z.read("metadata.json"))
             except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                 continue
             uid = meta.get("uuid")
             if not uid:
                 continue
+            orig_uid = meta.get("original_uuid_mcsm") or (reg.get(uid) or {}).get("original")
+            matched_r = by_id.get(uid) or (by_id.get(str(orig_uid)) if orig_uid else None) or by_stem.get(_stem(name))
+            year_txt, date_lbl, sort_ts = _extract_replay_date(name, meta.get("name") or "", meta, zinfo_dt, zpath, matched_r)
             sp = panel_path(fb_path, uid)
             has_sidecar = os.path.isfile(sp)
             doc = read_panel(fb_path, uid) if has_sidecar else {}
@@ -483,6 +539,9 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None) -> list[di
             rows.append({
                 "instance": inst,
                 "mc": mc,
+                "year": year_txt,
+                "date_label": date_lbl,
+                "sort_ts": sort_ts,
                 "flashback": fb_path,
                 "uuid": uid,
                 "name": meta.get("name") or name,

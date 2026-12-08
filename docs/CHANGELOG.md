@@ -26,6 +26,13 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Flashback Studio Year Separation & Find-Moments-Style Filters (`mcsm/fbpanel.py`, `mcsm/gui.py`)**:
+    - `fbpanel.list_panels()` now extracts each replay's exact `year` (`2025`, `2026`, ...), `date_label`
+      (`2025-11-14 20:40`), and `sort_ts` (from filename/title date, matched server archive timestamp, or zip metadata
+      timestamp).
+    - Added a matching **Filter & Search Bar** to **Flashback Studio** (`Year`, `Type`, `Status`, `MC Ver`, `Sort`,
+      live `Search`, **`Sync year`** toggle synced two-way with **Find Moments**, and per-year count badge) plus a
+      **`Date`** column and shaded **year section divider rows** (`━━ 2025 ━━`, `━━ 2026 ━━`) when viewing `All years`.
   - **Fixed 3D Captions, 2D Screen Text & Now Playing HUD Missing in Video Exports (`0.8.6`)**:
     - **Root cause:** Flashback's `ExportJob.getCurrentTickDouble()` returns ticks *relative* to
       `ExportSettings.startTick()` (e.g. `0..809`), NOT absolute replay ticks (`6091..6900`). Whenever a clip started

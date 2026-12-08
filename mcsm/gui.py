@@ -1379,25 +1379,65 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
 
+        # Filter & Search Bar (matches Find Moments so Year / MC Ver stay aligned!)
+        vflt = ttk.Frame(f)
+        vflt.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        self.vid_year_var = tk.StringVar(value="All years")
+        self.vid_type_var = tk.StringVar(value="All types")
+        self.vid_status_flt_var = tk.StringVar(value="All statuses")
+        self.vid_ver_var = tk.StringVar(value="Any MC")
+        self.vid_sort_var = tk.StringVar(value="Recently edited")
+        self.vid_search_var = tk.StringVar()
+        self.vid_sync_year_var = tk.BooleanVar(value=True)
+        self.vid_count_var = tk.StringVar(value="")
+
+        self.vid_year_cb = ttk.Combobox(vflt, textvariable=self.vid_year_var, state="readonly", width=9, values=["All years"])
+        self.vid_year_cb.pack(side="left", padx=(0, 3))
+        self.vid_type_cb = ttk.Combobox(vflt, textvariable=self.vid_type_var, state="readonly", width=11,
+                                        values=["All types", "Safe Copies", "Originals"])
+        self.vid_type_cb.pack(side="left", padx=(0, 3))
+        self.vid_status_flt_cb = ttk.Combobox(
+            vflt, textvariable=self.vid_status_flt_var, state="readonly", width=15,
+            values=["All statuses", "Active (not Done)", "Has Song / Edits", "Exported", "Done",
+                    "Planned", "Editing", "Nearly Done", "Unmarked"],
+        )
+        self.vid_status_flt_cb.pack(side="left", padx=(0, 3))
+        self.vid_ver_cb = ttk.Combobox(vflt, textvariable=self.vid_ver_var, state="readonly", width=9, values=["Any MC"])
+        self.vid_ver_cb.pack(side="left", padx=(0, 3))
+        self.vid_sort_cb = ttk.Combobox(vflt, textvariable=self.vid_sort_var, state="readonly", width=14,
+                                        values=["Recently edited", "Oldest first", "Newest first", "Name A–Z"])
+        self.vid_sort_cb.pack(side="left", padx=(0, 3))
+        ttk.Entry(vflt, textvariable=self.vid_search_var, width=16).pack(side="left", padx=(0, 6), fill="x", expand=True)
+        ttk.Checkbutton(vflt, text="Sync year", variable=self.vid_sync_year_var,
+                        command=self._vid_on_sync_toggle).pack(side="left", padx=(0, 6))
+        ttk.Label(vflt, textvariable=self.vid_count_var, foreground="#4a5568", font=("Segoe UI", 8)).pack(side="left")
+
+        self.vid_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_on_year_changed())
+        for cb in (self.vid_type_cb, self.vid_status_flt_cb, self.vid_ver_cb, self.vid_sort_cb):
+            cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_apply_filter())
+        self.vid_search_var.trace_add("write", lambda *_: self._vid_apply_filter())
+
         tbl_frame = ttk.Frame(f)
-        tbl_frame.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
+        tbl_frame.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
-        cols = ("instance", "type", "progress", "replay", "keyframes", "export", "song", "counts", "note")
+        cols = ("date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "counts", "note")
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
-            ("instance", "Instance", 98, "w"),
+            ("date", "Date", 112, "w"),
+            ("instance", "Instance", 96, "w"),
             ("type", "Type", 64, "w"),
-            ("progress", "Status", 78, "w"),
-            ("replay", "Replay", 185, "w"),
-            ("keyframes", "Keyframes", 160, "w"),
-            ("export", "Export", 54, "e"),
-            ("song", "Song", 145, "w"),
-            ("counts", "Caps/Evs", 60, "e"),
-            ("note", "Notes", 170, "w"),
+            ("progress", "Status", 72, "w"),
+            ("replay", "Replay", 180, "w"),
+            ("keyframes", "Keyframes", 150, "w"),
+            ("export", "Export", 52, "e"),
+            ("song", "Song", 135, "w"),
+            ("counts", "Caps/Evs", 58, "e"),
+            ("note", "Notes", 150, "w"),
         ):
             self.fb_panel_tree.heading(cid, text=heading)
             self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "keyframes", "song", "note")))
+        self.fb_panel_tree.tag_configure("year_hdr", background="#e6eef8", foreground="#1b3b6f", font=("Segoe UI", 9, "bold"))
         sb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.fb_panel_tree.yview)
         self.fb_panel_tree.configure(yscrollcommand=sb.set)
         self.fb_panel_tree.grid(row=0, column=0, sticky="nsew")
@@ -1410,12 +1450,12 @@ class App(ttk.Frame):
         self.fb_panel_rows: list[dict] = []
         self._vid_active_key: str | None = None
         self._vid_note_dirty: bool = False
-        f.rowconfigure(2, weight=1, minsize=140)
+        f.rowconfigure(3, weight=1, minsize=140)
         self.after(300, self._vid_refresh_panels)
 
         # Selected Replay Details + Editable Status & Notes card
         det = ttk.LabelFrame(f, text="Selected Replay Details & Notes", padding=(8, 4))
-        det.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        det.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(0, 4))
         det.columnconfigure(1, weight=1)
         self.vid_detail_txt = tk.Text(det, height=3, wrap="word", state="disabled",
                                       background="#f6f7f9", foreground="#1f2328",
@@ -1449,13 +1489,13 @@ class App(ttk.Frame):
 
         self.vid_status_var = tk.StringVar(value="Select a replay and click '▶ Open in Flashback' (or Double-Click) to launch the right Minecraft version straight into it.")
         ttk.Label(f, textvariable=self.vid_status_var, foreground="gray", wraplength=740, justify="left").grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(0, 4))
+            row=5, column=0, columnspan=3, sticky="w", pady=(0, 4))
 
-        ttk.Separator(f, orient="horizontal").grid(row=5, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        ttk.Separator(f, orient="horizontal").grid(row=6, column=0, columnspan=3, sticky="ew", pady=(2, 4))
 
         # Compact bottom tools: Join montage clips and Finished-video overlay/subtitle tools
         tools = ttk.Frame(f)
-        tools.grid(row=6, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
         ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
         self.vid_var = tk.StringVar()
@@ -1468,7 +1508,7 @@ class App(ttk.Frame):
         ttk.Checkbutton(f, text="Open the editor, history viewer and live map in their own window (Edge/Chrome app window); off = browser tab",
                         variable=self.app_window_var,
                         command=lambda: appwindow.set_enabled(self.app_window_var.get())).grid(
-            row=7, column=0, columnspan=3, sticky="w", pady=(2, 0))
+            row=8, column=0, columnspan=3, sticky="w", pady=(2, 0))
         self.vid_info = None
         return f
 
@@ -1790,23 +1830,103 @@ class App(ttk.Frame):
         self._run("Opening the Flashback edit", work, after)
 
     def _vid_refresh_panels(self) -> None:
-        """Populate the Flashback Studio table with replays, keyframe breakdowns, export spans, songs & notes."""
+        """Scan Flashback replays & refresh the Year / MC filter choices and table."""
         from . import fbpanel
         try:
-            rows = fbpanel.list_panels()
+            rows = fbpanel.list_panels(data=getattr(self, "data", None))
         except Exception:
             return
         self.fb_panel_rows = rows
+
+        # Populate Year and MC Version filter dropdowns dynamically (matching Find Moments!)
+        years = sorted({r["year"] for r in rows if r.get("year")}, reverse=True)
+        if hasattr(self, "vid_year_cb"):
+            self.vid_year_cb.configure(values=["All years", *years])
+            if self.vid_year_var.get() not in ["All years", *years]:
+                self.vid_year_var.set("All years")
+        vers = sorted({(r.get("mc") or r["instance"]) for r in rows if (r.get("mc") or r.get("instance"))}, reverse=True)
+        if hasattr(self, "vid_ver_cb"):
+            self.vid_ver_cb.configure(values=["Any MC", *vers])
+            if self.vid_ver_var.get() not in ["Any MC", *vers]:
+                self.vid_ver_var.set("Any MC")
+        self._vid_apply_filter()
+
+    def _vid_on_sync_toggle(self) -> None:
+        if self.vid_sync_year_var.get() and hasattr(self, "fm_year_var"):
+            fm_yr = self.fm_year_var.get()
+            vals = list(self.vid_year_cb.cget("values")) if hasattr(self, "vid_year_cb") else []
+            if fm_yr in vals and fm_yr != self.vid_year_var.get():
+                self.vid_year_var.set(fm_yr)
+                self._vid_apply_filter()
+
+    def _vid_on_year_changed(self) -> None:
+        self._vid_apply_filter()
+        if getattr(self, "vid_sync_year_var", None) and self.vid_sync_year_var.get() and hasattr(self, "fm_year_cb"):
+            yr = self.vid_year_var.get()
+            fm_vals = list(self.fm_year_cb.cget("values"))
+            if yr in fm_vals and self.fm_year_var.get() != yr:
+                self.fm_year_var.set(yr)
+                self._fm_apply_filter()
+
+    def _vid_apply_filter(self) -> None:
+        """Filter, sort, and group Flashback Studio rows by Year / Type / Status / MC Ver / Search."""
         tree = getattr(self, "fb_panel_tree", None)
         if tree is None:
             return
-        sel = tree.selection()
-        keep_uid = sel[0] if sel else None
-        tree.delete(*tree.get_children())
+        rows = list(self.fb_panel_rows)
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        tp = self.vid_type_var.get() if hasattr(self, "vid_type_var") else "All types"
+        st_flt = self.vid_status_flt_var.get() if hasattr(self, "vid_status_flt_var") else "All statuses"
+        ver = self.vid_ver_var.get() if hasattr(self, "vid_ver_var") else "Any MC"
+        sort_by = self.vid_sort_var.get() if hasattr(self, "vid_sort_var") else "Recently edited"
+        q = self.vid_search_var.get().strip().lower() if hasattr(self, "vid_search_var") else ""
+
+        filtered: list[dict] = []
         for r in rows:
+            if yr != "All years" and (r.get("year") or "") != yr:
+                continue
+            if tp == "Safe Copies" and not r.get("copy"):
+                continue
+            if tp == "Originals" and r.get("copy"):
+                continue
+            r_ver = r.get("mc") or r.get("instance") or ""
+            if ver != "Any MC" and r_ver != ver and r.get("instance") != ver:
+                continue
+            rst = (r.get("status") or "").strip()
+            if st_flt == "Active (not Done)" and rst == "Done":
+                continue
+            elif st_flt == "Has Song / Edits" and not (r.get("has_music") or r.get("captions") or r.get("keyframes_total")):
+                continue
+            elif st_flt == "Unmarked" and rst != "":
+                continue
+            elif st_flt not in ("All statuses", "Active (not Done)", "Has Song / Edits", "Unmarked") and rst != st_flt:
+                continue
+            if q:
+                hay = " ".join((
+                    r.get("date_label") or "", r.get("year") or "", r.get("instance") or "",
+                    r.get("mc") or "", r.get("name") or "", r.get("music_name") or "",
+                    r.get("note") or "", rst,
+                )).lower()
+                if q not in hay:
+                    continue
+            filtered.append(r)
+
+        if sort_by == "Oldest first":
+            filtered.sort(key=lambda r: (r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
+        elif sort_by == "Newest first":
+            filtered.sort(key=lambda r: (-(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
+        elif sort_by == "Name A–Z":
+            filtered.sort(key=lambda r: (r.get("name") or "").lower())
+
+        sel = tree.selection()
+        keep_uid = sel[0] if sel and not sel[0].startswith("__year__|") else None
+        tree.delete(*tree.get_children())
+
+        def _insert_row(r: dict) -> str:
             iid = f"{r['flashback']}|{r['uuid']}"
             note_one_line = (r.get("note") or "").replace("\r", " ").replace("\n", " ").strip()
             tree.insert("", "end", iid=iid, values=(
+                r.get("date_label") or "—",
                 r["instance"],
                 "Safe Copy" if r["copy"] else "Original",
                 r.get("status") or "—",
@@ -1817,12 +1937,44 @@ class App(ttk.Frame):
                 f"{r['captions']}/{r['events']}",
                 note_one_line or "—",
             ))
+            return iid
+
+        first_real_iid: str | None = None
+        # When showing "All years" and multiple years exist, visually separate them into year sections!
+        distinct_years = sorted({r.get("year") or "Other" for r in filtered},
+                                key=lambda y: (0 if y.isdigit() else 1, -int(y) if y.isdigit() else 0))
+        if yr == "All years" and len(distinct_years) > 1:
+            if sort_by == "Oldest first":
+                distinct_years = sorted(distinct_years, key=lambda y: (0 if y.isdigit() else 1, int(y) if y.isdigit() else 9999))
+            for y_grp in distinct_years:
+                grp_rows = [r for r in filtered if (r.get("year") or "Other") == y_grp]
+                copies_n = sum(1 for r in grp_rows if r.get("copy"))
+                hdr_txt = f"━━ {y_grp}  ({len(grp_rows)} replay{'s' if len(grp_rows) != 1 else ''}, {copies_n} safe cop{'ies' if copies_n != 1 else 'y'}) ━━"
+                tree.insert("", "end", iid=f"__year__|{y_grp}",
+                            values=(f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", ""),
+                            tags=("year_hdr",))
+                for r in grp_rows:
+                    iid = _insert_row(r)
+                    if first_real_iid is None:
+                        first_real_iid = iid
+        else:
+            for r in filtered:
+                iid = _insert_row(r)
+                if first_real_iid is None:
+                    first_real_iid = iid
+
+        if hasattr(self, "vid_count_var"):
+            by_yr: dict[str, int] = {}
+            for r in rows:
+                yk = r.get("year") or "?"
+                by_yr[yk] = by_yr.get(yk, 0) + 1
+            yr_summary = ", ".join(f"{k}: {by_yr[k]}" for k in sorted(by_yr.keys()))
+            self.vid_count_var.set(f"{len(filtered)}/{len(rows)} shown" + (f" ({yr_summary})" if yr_summary else ""))
+
         if keep_uid and tree.exists(keep_uid):
             tree.selection_set(keep_uid)
-        elif rows:
-            first_iid = f"{rows[0]['flashback']}|{rows[0]['uuid']}"
-            if tree.exists(first_iid):
-                tree.selection_set(first_iid)
+        elif first_real_iid and tree.exists(first_real_iid):
+            tree.selection_set(first_real_iid)
         self._vid_on_select(auto_save_prev=False)
 
     def _vid_mark_note_dirty(self) -> None:
@@ -2411,7 +2563,8 @@ class App(ttk.Frame):
         ttk.Checkbutton(flt, text="Rec only", variable=self.fm_rec_var, command=self._fm_apply_filter).pack(side="left", padx=(0, 4))
         ttk.Button(flt, text="Scan", command=self._fm_scan).pack(side="left")
 
-        for cb in (self.fm_year_cb, self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_ord_cb):
+        self.fm_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_on_year_changed())
+        for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_ord_cb):
             cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_apply_filter())
         self.fm_search_var.trace_add("write", lambda *_: self._fm_apply_filter())
 
@@ -2523,6 +2676,15 @@ class App(ttk.Frame):
             self._fm_apply_filter()
 
         self._run("Scanning moments…", work, after, quiet=True, exclusive=False)
+
+    def _fm_on_year_changed(self) -> None:
+        self._fm_apply_filter()
+        if getattr(self, "vid_sync_year_var", None) and self.vid_sync_year_var.get() and hasattr(self, "vid_year_cb"):
+            yr = self.fm_year_var.get()
+            v_vals = list(self.vid_year_cb.cget("values"))
+            if yr in v_vals and self.vid_year_var.get() != yr:
+                self.vid_year_var.set(yr)
+                self._vid_apply_filter()
 
     def _fm_apply_filter(self) -> None:
         from datetime import datetime

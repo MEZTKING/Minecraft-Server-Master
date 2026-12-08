@@ -7786,6 +7786,23 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             loaded = fbpanel.read_panel(fb_dir, "uid-1")
             self.assertEqual(loaded["status"], "Exported")
             self.assertEqual(loaded["exported_file"], os.path.join(clips_dir, "01_Intro.mp4"))
+
+            # Flashback Studio date/year extraction separates 2025 vs 2026 replays accurately
+            import zipfile
+            rdir = os.path.join(fb_dir, "replays")
+            os.makedirs(rdir, exist_ok=True)
+            for fn, uid, nm in (
+                ("2025-11-14 20.40 — Intro (watch).zip", "u-2025", "2025-11-14 20.40 — Intro"),
+                ("2026-05-24--18-49-45.zip", "u-2026", "Meeting Room"),
+            ):
+                with zipfile.ZipFile(os.path.join(rdir, fn), "w") as z:
+                    z.writestr("metadata.json", json.dumps({"uuid": uid, "name": nm, "total_ticks": 12000}))
+            panels = fbpanel.list_panels([{"path": fb_dir, "name": "Flashback 1.21.10", "mc": "1.21.10"}])
+            by_u = {p["uuid"]: p for p in panels}
+            self.assertEqual(by_u["u-2025"]["year"], "2025")
+            self.assertEqual(by_u["u-2025"]["date_label"], "2025-11-14 20:40")
+            self.assertEqual(by_u["u-2026"]["year"], "2026")
+            self.assertEqual(by_u["u-2026"]["date_label"], "2026-05-24 18:49")
         finally:
             if old_m is None:
                 os.environ.pop("MCSM_MONTAGES_DIR", None)
