@@ -7821,6 +7821,15 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(by_u2["u-2026"]["continued_from"], "2025-11-14 20.40 — Intro")
             self.assertIn("0:30.1→0:44.3", by_u2["u-2026"]["song_part_label"])
             self.assertIn("from Intro", by_u2["u-2026"]["song_part_label"])
+
+            # Advanced Flashback Studio export helpers: next_free_clip_number, sanitize_clip_slug, write_auto_export
+            self.assertEqual(fbpanel.next_free_clip_number(clips_dir), 11)  # 10_Outro.mp4 exists -> 11
+            self.assertEqual(fbpanel.sanitize_clip_slug("2025-11-14 20.40 — FirstMirror7097 dies (watch)"), "FirstMirror7097_dies")
+            trig = fbpanel.write_auto_export(fb_dir, [{"replay_path": "a.zip", "output_path": "01_Intro.mp4", "codec": "H265"}])
+            self.assertTrue(os.path.isfile(trig))
+            trig_doc = json.load(open(trig, encoding="utf-8"))
+            self.assertEqual(len(trig_doc["jobs"]), 1)
+            self.assertEqual(trig_doc["jobs"][0]["codec"], "H265")
         finally:
             if old_m is None:
                 os.environ.pop("MCSM_MONTAGES_DIR", None)

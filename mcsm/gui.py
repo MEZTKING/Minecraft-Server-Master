@@ -19,6 +19,7 @@ import contextlib
 import io
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -120,6 +121,7 @@ BUTTON_TIPS = {
                                   "moments of the video.",
     "Subtitles": "Write subtitle files (.srt / .ass) with chat, joins, deaths and advancements synced to the finished video.",
     "▶ Open in Flashback": "Launch the matching Minecraft version in Prism Launcher and open the selected replay straight inside Flashback (or switch straight into it if that Minecraft is already running).",
+    "Export…": "Open Advanced Flashback Export for the selected recording(s) — double-check range/audio/HUD, choose resolution/FPS/codec/bitrate & organized folder, and export directly in 1 click (or auto-launch Flashback).",
     "Save note": "Save your custom status tag and notes for the selected replay (stored in MCSM's sidecar JSON; original recordings stay untouched).",
     "Sync events": "Write server events & moments sidecars for every replay in your Flashback folders (preserves existing captions and music).",
     "Install add-on…": "Install or update the mcsm-link companion add-on into your Flashback Minecraft instances.",
@@ -1376,6 +1378,7 @@ class App(ttk.Frame):
         fb_btns = ttk.Frame(f)
         fb_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Button(fb_btns, text="▶ Open in Flashback", command=self._vid_open_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(fb_btns, text="Export…", command=self._vid_export_dialog).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
@@ -2126,6 +2129,7 @@ class App(ttk.Frame):
         exports_dir = os.path.join(pick["flashback"], "exports")
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="▶ Open in Flashback", command=self._vid_open_flashback)
+        menu.add_command(label="Export clip(s)… (Advanced)", command=self._vid_export_dialog)
         menu.add_command(label="Edit note / status", command=lambda: self.vid_note_txt.focus_set())
         if pick.get("continued_from_key"):
             cf_lbl = pick.get("continued_from") or "previous clip"
@@ -2208,6 +2212,445 @@ class App(ttk.Frame):
         folder = cfg.get("active_folder") or os.path.join(mo.default_videos_dir(), "2025 Montage Clips")
         os.makedirs(folder, exist_ok=True)
         open_path(folder)
+
+    def _vid_selected_panels(self) -> list[dict]:
+        tree = getattr(self, "fb_panel_tree", None)
+        if tree is None:
+            return []
+        sel = [k for k in tree.selection() if not k.startswith("__year__|")]
+        by_key = {f"{r['flashback']}|{r['uuid']}": r for r in self.fb_panel_rows}
+        return [by_key[k] for k in sel if k in by_key]
+
+    def _vid_export_dialog(self) -> None:
+        """Advanced Flashback Export dialog directly from Flashback Studio (single or multi-clip)."""
+        from . import fbpanel, montage as mo
+        picks = self._vid_selected_panels()
+        if not picks:
+            messagebox.showinfo(APP_NAME, "Select one or more recordings in Flashback Studio first.")
+            return
+
+        # Group check: batch export supports one Flashback instance per launch cleanly
+        inst_dirs = {os.path.abspath(p["flashback"]) for p in picks}
+        if len(inst_dirs) > 1:
+            messagebox.showinfo(
+                APP_NAME,
+                "Please select recordings from the SAME Minecraft instance to batch-export together "
+                "(or export one instance at a time).",
+            )
+            return
+
+        single = len(picks) == 1
+        first = picks[0]
+        cfg = mo.load_export_config()
+
+        # Default folder matches the replay's year if a year folder exists/makes sense
+        yr = (first.get("year") or "").strip()
+        vids_root = mo.default_videos_dir()
+        default_folder = cfg.get("active_folder") or os.path.join(vids_root, "2025 Montage Clips")
+        if yr in ("2025", "2026"):
+            yr_dir = os.path.join(vids_root, f"{yr} Montage Clips")
+            if os.path.isdir(yr_dir) or yr not in os.path.basename(default_folder):
+                default_folder = yr_dir
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Advanced Flashback Export — {first['name'][:44]}" if single
+                  else f"Advanced Flashback Batch Export ({len(picks)} clips)")
+        win.transient(self.root)
+        win.grab_set()
+        win.minsize(640, 560)
+
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+
+        # --- 1. Selected Recording(s) & Live Preflight ---
+        pf_box = ttk.LabelFrame(body, text="1. Recording & Double-Check Preflight", padding=(8, 6))
+        pf_box.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        pf_box.columnconfigure(0, weight=1)
+        if single:
+            ttk.Label(pf_box, text=f"{first['name']}   ({first['instance']})",
+                      font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        else:
+            ttk.Label(pf_box, text=f"Batch exporting {len(picks)} recordings from {first['instance']}:",
+                      font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        pf_lbl = ttk.Label(pf_box, text="", justify="left", wraplength=600)
+        pf_lbl.grid(row=1, column=0, sticky="w", pady=(3, 0))
+
+        # --- 2. Organized Output Folder & Naming ---
+        out_box = ttk.LabelFrame(body, text="2. Organized Output Folder & Clip Naming", padding=(8, 6))
+        out_box.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        out_box.columnconfigure(1, weight=1)
+
+        folder_var = tk.StringVar(value=default_folder)
+        ttk.Label(out_box, text="Clips folder:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ttk.Entry(out_box, textvariable=folder_var, width=48).grid(row=0, column=1, sticky="ew", padx=(0, 4))
+
+        def _pick_folder():
+            d = filedialog.askdirectory(
+                parent=win,
+                title="Choose organized Montage Clips folder",
+                initialdir=folder_var.get() if os.path.isdir(folder_var.get()) else vids_root,
+            )
+            if d:
+                folder_var.set(d)
+                num_var.set(str(fbpanel.next_free_clip_number(d)))
+                _refresh_preview()
+
+        ttk.Button(out_box, text="Browse…", command=_pick_folder).grid(row=0, column=2, padx=(0, 4))
+        ttk.Button(out_box, text="Open", command=lambda: (os.makedirs(folder_var.get(), exist_ok=True), open_path(folder_var.get()))).grid(row=0, column=3)
+
+        pbar = ttk.Frame(out_box)
+        pbar.grid(row=1, column=1, columnspan=3, sticky="w", pady=(4, 4))
+        for ylbl in ("2025 Montage Clips", "2026 Montage Clips"):
+            ypath = os.path.join(vids_root, ylbl)
+            ttk.Button(
+                pbar, text=ylbl,
+                command=lambda p=ypath: (folder_var.set(p), num_var.set(str(fbpanel.next_free_clip_number(p))), _refresh_preview()),
+            ).pack(side="left", padx=(0, 4))
+
+        auto_num_var = tk.BooleanVar(value=bool(cfg.get("auto_number", True)))
+        num_var = tk.StringVar(value=str(fbpanel.next_free_clip_number(default_folder)))
+        default_slug = fbpanel.sanitize_clip_slug(first.get("note") or first.get("name") or "Clip")
+        slug_var = tk.StringVar(value=default_slug)
+        overwrite_var = tk.BooleanVar(value=False)
+
+        nrow = ttk.Frame(out_box)
+        nrow.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(2, 2))
+        ttk.Checkbutton(nrow, text="Auto-number (01_, 02_, …)", variable=auto_num_var,
+                        command=lambda: _refresh_preview()).pack(side="left", padx=(0, 6))
+        ttk.Label(nrow, text="Start #:").pack(side="left", padx=(0, 3))
+        ttk.Spinbox(nrow, from_=1, to=999, textvariable=num_var, width=4,
+                    command=lambda: _refresh_preview()).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            nrow, text="Next free #",
+            command=lambda: (num_var.set(str(fbpanel.next_free_clip_number(folder_var.get()))), _refresh_preview()),
+        ).pack(side="left", padx=(0, 8))
+        if single:
+            ttk.Label(nrow, text="Clip name:").pack(side="left", padx=(0, 4))
+            ttk.Entry(nrow, textvariable=slug_var, width=22).pack(side="left", fill="x", expand=True)
+
+        preview_var = tk.StringVar(value="")
+        preview_lbl = ttk.Label(out_box, textvariable=preview_var, foreground="#1b6b3a", wraplength=590)
+        preview_lbl.grid(row=3, column=0, columnspan=4, sticky="w", pady=(3, 0))
+        overwrite_chk = ttk.Checkbutton(out_box, text="Allow overwrite existing file(s)", variable=overwrite_var)
+        overwrite_chk.grid(row=4, column=0, columnspan=4, sticky="w", pady=(2, 0))
+
+        # --- 3. Advanced Video, Audio & Range Settings ---
+        set_box = ttk.LabelFrame(body, text="3. Advanced Video, Audio & Range Settings", padding=(8, 6))
+        set_box.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        set_box.columnconfigure(1, weight=1)
+
+        width_var = tk.StringVar(value=str(cfg.get("width", 1920)))
+        height_var = tk.StringVar(value=str(cfg.get("height", 1080)))
+        fps_var = tk.StringVar(value=str(cfg.get("fps", 60)))
+        br_var = tk.StringVar(value=str(cfg.get("bitrate_mbps", 30)))
+        max_br_var = tk.BooleanVar(value=False)
+        cont_var = tk.StringVar(value=str(cfg.get("container", "MP4")))
+        vcodec_var = tk.StringVar(value=str(cfg.get("codec", "H264")))
+        acodec_var = tk.StringVar(value=str(cfg.get("audio_codec", "AAC")))
+        rec_audio_var = tk.BooleanVar(value=bool(cfg.get("record_audio", True)))
+        stereo_var = tk.BooleanVar(value=bool(cfg.get("stereo_audio", True)))
+        no_gui_var = tk.BooleanVar(value=bool(cfg.get("no_gui", False)))
+        ssaa_var = tk.BooleanVar(value=bool(cfg.get("ssaa", False)))
+        rng_var = tk.BooleanVar(value=bool(cfg.get("reset_rng", False)))
+
+        # Quality preset pills
+        qrow = ttk.Frame(set_box)
+        qrow.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        ttk.Label(qrow, text="Presets:").pack(side="left", padx=(0, 6))
+
+        def _apply_preset(w, h, f, b):
+            width_var.set(str(w)); height_var.set(str(h)); fps_var.set(str(f)); br_var.set(str(b))
+            max_br_var.set(False); cont_var.set("MP4"); vcodec_var.set("H264"); ssaa_var.set(False)
+            _refresh_preview()
+
+        ttk.Button(qrow, text="1080p60 (30m) ★", command=lambda: _apply_preset(1920, 1080, 60, 30)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="1440p60 (45m)", command=lambda: _apply_preset(2560, 1440, 60, 45)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="4K60 (60m)", command=lambda: _apply_preset(3840, 2160, 60, 60)).pack(side="left", padx=(0, 4))
+
+        # Resolution / FPS / Bitrate row
+        vrow1 = ttk.Frame(set_box)
+        vrow1.grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        ttk.Label(vrow1, text="Resolution:").pack(side="left", padx=(0, 4))
+        ttk.Entry(vrow1, textvariable=width_var, width=6).pack(side="left")
+        ttk.Label(vrow1, text="×").pack(side="left", padx=2)
+        ttk.Entry(vrow1, textvariable=height_var, width=6).pack(side="left", padx=(0, 10))
+        ttk.Label(vrow1, text="FPS:").pack(side="left", padx=(0, 4))
+        ttk.Combobox(vrow1, textvariable=fps_var, values=["30", "60", "120"], width=5).pack(side="left", padx=(0, 10))
+        ttk.Label(vrow1, text="Bitrate (Mbps):").pack(side="left", padx=(0, 4))
+        ttk.Combobox(vrow1, textvariable=br_var, values=["20", "30", "45", "60", "80"], width=5).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(vrow1, text="Max bitrate", variable=max_br_var).pack(side="left")
+
+        # Container / Codecs row
+        vrow2 = ttk.Frame(set_box)
+        vrow2.grid(row=2, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        ttk.Label(vrow2, text="Container:").pack(side="left", padx=(0, 4))
+        cb_cont = ttk.Combobox(vrow2, textvariable=cont_var, state="readonly",
+                               values=["MP4", "MOV", "MKV", "WEBM"], width=7)
+        cb_cont.pack(side="left", padx=(0, 10))
+        cb_cont.bind("<<ComboboxSelected>>", lambda _e: _refresh_preview())
+        ttk.Label(vrow2, text="Video Codec:").pack(side="left", padx=(0, 4))
+        ttk.Combobox(vrow2, textvariable=vcodec_var, state="readonly",
+                     values=["H264", "H265", "AV1", "VP9", "PRO_RES"], width=9).pack(side="left", padx=(0, 10))
+        ttk.Label(vrow2, text="Audio Codec:").pack(side="left", padx=(0, 4))
+        ttk.Combobox(vrow2, textvariable=acodec_var, state="readonly",
+                     values=["AAC", "MP3", "OPUS", "VORBIS"], width=8).pack(side="left")
+
+        # Audio & Capture flags
+        vrow3 = ttk.Frame(set_box)
+        vrow3.grid(row=3, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        ttk.Checkbutton(vrow3, text="Record Audio", variable=rec_audio_var, command=lambda: _refresh_preview()).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(vrow3, text="Stereo (2ch)", variable=stereo_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(vrow3, text="No GUI", variable=no_gui_var, command=lambda: _refresh_preview()).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(vrow3, text="SSAA (slow)", variable=ssaa_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(vrow3, text="Reset RNG", variable=rng_var).pack(side="left")
+
+        # Optional Start/End tick override (for single clip)
+        start_tick_var = tk.StringVar(value="" if first.get("export_start") is None else str(first["export_start"]))
+        end_tick_var = tk.StringVar(value="" if first.get("export_end") is None else str(first["export_end"]))
+        if single:
+            trow = ttk.Frame(set_box)
+            trow.grid(row=4, column=0, columnspan=4, sticky="w", pady=(2, 0))
+            ttk.Label(trow, text="Start / End tick:").pack(side="left", padx=(0, 4))
+            ttk.Entry(trow, textvariable=start_tick_var, width=8).pack(side="left")
+            ttk.Label(trow, text="→").pack(side="left", padx=4)
+            ttk.Entry(trow, textvariable=end_tick_var, width=8).pack(side="left", padx=(0, 8))
+            ttk.Button(
+                trow, text="Use Flashback In/Out",
+                command=lambda: (
+                    start_tick_var.set("" if first.get("export_start") is None else str(first["export_start"])),
+                    end_tick_var.set("" if first.get("export_end") is None else str(first["export_end"])),
+                    _refresh_preview(),
+                ),
+            ).pack(side="left", padx=(0, 4))
+            ttk.Button(
+                trow, text="Full replay",
+                command=lambda: (
+                    start_tick_var.set("0"),
+                    end_tick_var.set(str(max(1, int(first.get("total_ticks") or 0)))),
+                    _refresh_preview(),
+                ),
+            ).pack(side="left")
+
+        # --- 4. Post-Export Automation ---
+        auto_box = ttk.LabelFrame(body, text="4. Automation After Export", padding=(8, 6))
+        auto_box.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        handoff_var = tk.BooleanVar(value=bool(cfg.get("auto_handoff_song", True)))
+        mark_var = tk.BooleanVar(value=bool(cfg.get("auto_mark_exported", True)))
+        ttk.Checkbutton(auto_box, text="Auto-save song continuation at Export Out for the next clip", variable=handoff_var).pack(anchor="w")
+        ttk.Checkbutton(auto_box, text="Mark replay 'Exported' & link finished video in Flashback Studio", variable=mark_var).pack(anchor="w")
+
+        def _ext_for_container() -> str:
+            return {"MP4": ".mp4", "MOV": ".mov", "MKV": ".mkv", "WEBM": ".webm"}.get(cont_var.get().upper(), ".mp4")
+
+        def _planned_jobs(queue_only: bool = False) -> list[dict]:
+            folder = folder_var.get().strip() or default_folder
+            ext = _ext_for_container()
+            try:
+                base_num = max(1, int(num_var.get().strip() or "1"))
+            except ValueError:
+                base_num = 1
+            try:
+                w = max(320, int(width_var.get().strip() or "1920"))
+                h = max(240, int(height_var.get().strip() or "1080"))
+                fps = max(15, int(fps_var.get().strip() or "60"))
+                br = max(5, int(br_var.get().strip() or "30"))
+            except ValueError:
+                w, h, fps, br = 1920, 1080, 60, 30
+
+            jobs = []
+            for idx, r in enumerate(picks):
+                rp = os.path.join(r["flashback"], "replays", r["file"])
+                raw_slug = slug_var.get().strip() if single else (r.get("note") or r.get("name") or f"Clip_{idx + 1}")
+                clean = fbpanel.sanitize_clip_slug(raw_slug)
+                if auto_num_var.get():
+                    n = base_num + idx
+                    fname = f"{clean}{ext}" if re.match(r"^\d{1,3}[_\-]", clean) else f"{n:02d}_{clean}{ext}"
+                else:
+                    fname = f"{clean}{ext}"
+                out_p = os.path.join(folder, fname)
+                if single and start_tick_var.get().strip().isdigit() and end_tick_var.get().strip().isdigit():
+                    st_t = int(start_tick_var.get().strip())
+                    en_t = int(end_tick_var.get().strip())
+                else:
+                    st_t = int(r["export_start"]) if r.get("export_start") is not None else -1
+                    en_t = int(r["export_end"]) if r.get("export_end") is not None else -1
+                jobs.append({
+                    "replay_path": os.path.abspath(rp),
+                    "replay_uuid": r["uuid"],
+                    "output_path": os.path.abspath(out_p),
+                    "width": w,
+                    "height": h,
+                    "start_tick": st_t,
+                    "end_tick": en_t,
+                    "fps": fps,
+                    "bitrate_mbps": br,
+                    "use_max_bitrate": bool(max_br_var.get()),
+                    "container": cont_var.get().upper(),
+                    "codec": vcodec_var.get().upper(),
+                    "audio_codec": acodec_var.get().upper(),
+                    "record_audio": bool(rec_audio_var.get()),
+                    "stereo_audio": bool(stereo_var.get()),
+                    "no_gui": bool(no_gui_var.get()),
+                    "ssaa": bool(ssaa_var.get()),
+                    "reset_rng": bool(rng_var.get()),
+                    "auto_handoff": bool(handoff_var.get()),
+                    "auto_mark_exported": bool(mark_var.get()),
+                    "queue_only": bool(queue_only),
+                })
+            return jobs
+
+        def _refresh_preview(*_args):
+            jobs = _planned_jobs()
+            existing = [os.path.basename(j["output_path"]) for j in jobs if os.path.exists(j["output_path"])]
+            if single:
+                p_txt = f"Will save to: {jobs[0]['output_path']}"
+            else:
+                names = ", ".join(os.path.basename(j["output_path"]) for j in jobs[:4])
+                if len(jobs) > 4:
+                    names += f", … (+{len(jobs) - 4} more)"
+                p_txt = f"Will save {len(jobs)} files into {folder_var.get()}: {names}"
+            if existing:
+                p_txt += f"\n⚠ ALREADY EXISTS: {', '.join(existing)} (click 'Next free #' or tick 'Allow overwrite')"
+                preview_lbl.configure(foreground="#b91c1c")
+            else:
+                preview_lbl.configure(foreground="#1b6b3a")
+            preview_var.set(p_txt)
+
+            # Live preflight double-check lines
+            checks: list[str] = []
+            has_any_audio = any(p.get("has_music") for p in picks)
+            needs_gui = False
+            for p in picks:
+                doc = fbpanel.read_panel(p["flashback"], p["uuid"])
+                if (doc.get("now_playing") or {}).get("enabled") or any(
+                    c.get("screen_mode") for c in (doc.get("captions") or []) if isinstance(c, dict)
+                ):
+                    needs_gui = True
+            missing_range = [p["name"] for p in picks if p.get("export_start") is None or p.get("export_end") is None]
+            if single and start_tick_var.get().strip().isdigit() and end_tick_var.get().strip().isdigit():
+                st_i, en_i = int(start_tick_var.get().strip()), int(end_tick_var.get().strip())
+                if en_i > st_i:
+                    checks.append(f"✓ Range: ticks {st_i} → {en_i} ({(en_i - st_i) / 20.0:.1f}s)")
+                else:
+                    checks.append("⚠ End tick must be greater than Start tick!")
+            elif not missing_range:
+                checks.append(f"✓ Export In/Out set on all {len(picks)} recording(s)" if not single
+                              else f"✓ Range: {first.get('export_range_label')}")
+            else:
+                checks.append(f"⚠ Export In/Out not set on {len(missing_range)} recording(s) (will export full length)")
+
+            if single:
+                kf_n = first.get("keyframes_total") or 0
+                checks.append(f"✓ Keyframes: {first.get('keyframes_detail')}" if kf_n else "⚠ 0 keyframes (static camera)")
+            if not rec_audio_var.get() and has_any_audio:
+                checks.append("✗ FIX: Record Audio is OFF — your attached song would be SILENT!")
+            elif rec_audio_var.get():
+                checks.append(f"✓ Audio: ON ({'Stereo' if stereo_var.get() else 'Mono'} {acodec_var.get()})"
+                              + (f" — {first.get('music_name')} [{first.get('song_part_label')}]" if single and first.get("has_music") else ""))
+            if no_gui_var.get() and needs_gui:
+                checks.append("✗ FIX: 'No GUI' is ON — this will HIDE your Now Playing HUD / On-Screen (2D) texts!")
+            elif needs_gui:
+                checks.append("✓ Overlays: Now Playing HUD / 2D texts will render cleanly (No GUI = OFF)")
+            pf_lbl.configure(text="\n".join(checks))
+
+        for v in (folder_var, num_var, slug_var, start_tick_var, end_tick_var, acodec_var):
+            v.trace_add("write", _refresh_preview)
+        _refresh_preview()
+
+        # --- Action buttons ---
+        btns = ttk.Frame(body)
+        btns.grid(row=4, column=0, sticky="ew")
+
+        def _launch(queue_only: bool):
+            jobs = _planned_jobs(queue_only=queue_only)
+            existing = [os.path.basename(j["output_path"]) for j in jobs if os.path.exists(j["output_path"])]
+            if existing and not overwrite_var.get():
+                messagebox.showwarning(
+                    APP_NAME,
+                    f"These files already exist:\n  {', '.join(existing)}\n\n"
+                    "Click 'Next free #' to use the next number, or tick 'Allow overwrite existing file(s)'.",
+                    parent=win,
+                )
+                return
+            if single and jobs[0]["start_tick"] >= 0 and jobs[0]["end_tick"] >= 0 and jobs[0]["end_tick"] <= jobs[0]["start_tick"]:
+                messagebox.showwarning(APP_NAME, "End tick must be greater than Start tick.", parent=win)
+                return
+            # Persist chosen folder & settings to shared export_config.json (syncs with in-game Export tab!)
+            mo.save_export_config({
+                "active_folder": os.path.abspath(folder_var.get().strip() or default_folder),
+                "active_project": os.path.basename((folder_var.get().strip() or default_folder).rstrip("\\/")),
+                "width": jobs[0]["width"],
+                "height": jobs[0]["height"],
+                "fps": jobs[0]["fps"],
+                "bitrate_mbps": jobs[0]["bitrate_mbps"],
+                "record_audio": jobs[0]["record_audio"],
+                "stereo_audio": jobs[0]["stereo_audio"],
+                "no_gui": jobs[0]["no_gui"],
+                "ssaa": jobs[0]["ssaa"],
+                "reset_rng": jobs[0]["reset_rng"],
+                "auto_number": bool(auto_num_var.get()),
+                "auto_handoff_song": jobs[0]["auto_handoff"],
+                "auto_mark_exported": jobs[0]["auto_mark_exported"],
+            })
+            win.destroy()
+
+            def job(_data):
+                return fbpanel.trigger_flashback_export(first["flashback"], jobs, instance_name=first["instance"])
+
+            def done(res):
+                self.vid_status_var.set(res["message"])
+                self.log(res["message"] + "\n")
+                self._vid_start_export_watcher(first["flashback"], [j["output_path"] for j in jobs])
+
+            self._run("Starting Flashback export…", job, done, quiet=True)
+
+        ttk.Button(btns, text="▶ Export Now", command=lambda: _launch(False)).pack(side="left", padx=(0, 6))
+        ttk.Button(btns, text="+ Add to Queue", command=lambda: _launch(True)).pack(side="left", padx=(0, 6))
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right")
+
+    def _vid_start_export_watcher(self, flashback_dir: str, expected_outputs: list[str]) -> None:
+        """Poll the running Flashback instance for live frame progress & refresh the table on completion."""
+        self._vid_watch_export = {
+            "fb": flashback_dir,
+            "outputs": expected_outputs,
+            "saw_running": False,
+            "ticks": 0,
+        }
+        self.after(1500, self._vid_poll_export_progress)
+
+    def _vid_poll_export_progress(self) -> None:
+        st = getattr(self, "_vid_watch_export", None)
+        if not st:
+            return
+        st["ticks"] += 1
+        if st["ticks"] > 600:  # stop polling after ~15 minutes of inactivity
+            self._vid_watch_export = None
+            return
+        from . import flashlink
+        link = flashlink.find_link_for_instance(st["fb"], timeout=0.35)
+        if link is not None:
+            try:
+                info = link.status(timeout=0.5)
+                exporting = bool(info.get("exporting"))
+                pending = int(info.get("pending_exports") or 0)
+                prog = info.get("export_progress") or [0, 0]
+                out_p = info.get("export_output") or ""
+                if exporting:
+                    st["saw_running"] = True
+                    pct = int(round(100.0 * prog[0] / prog[1])) if len(prog) >= 2 and prog[1] > 0 else 0
+                    fn = os.path.basename(out_p) if out_p else "clip"
+                    self.vid_status_var.set(f"Exporting {fn}… {pct}% ({prog[0]}/{prog[1]} frames)")
+                elif st["saw_running"] and pending == 0:
+                    done_ok = [os.path.basename(p) for p in st["outputs"] if os.path.isfile(p) and os.path.getsize(p) > 4096]
+                    self._vid_watch_export = None
+                    self._vid_refresh_panels()
+                    if done_ok:
+                        self.vid_status_var.set(f"Export finished: {', '.join(done_ok)} ✓")
+                    return
+            except OSError:
+                pass
+        self.after(1500, self._vid_poll_export_progress)
 
     def _vid_open_flashback(self) -> None:
         """Launch the matching Minecraft version in Prism Launcher and auto-open the selected replay in Flashback."""

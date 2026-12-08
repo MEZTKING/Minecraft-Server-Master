@@ -936,6 +936,132 @@ def write_auto_open(flashback_dir: str, replay_path: str) -> str:
     return p
 
 
+def write_auto_export(flashback_dir: str, jobs: list[dict]) -> str:
+    """Write a one-shot ``auto_export.json`` trigger so ``mcsm-link 0.8.9+`` opens & exports *jobs* automatically."""
+    import time
+    d = fbm.mcsm_dir(flashback_dir)
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "auto_export.json")
+    payload = {"ts": time.time(), "jobs": jobs}
+    with open(p + ".part", "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    os.replace(p + ".part", p)
+    return p
+
+
+def next_free_clip_number(folder: str) -> int:
+    """Return the next unused sequential ``NN_`` clip number in *folder* (e.g. ``01_Intro.mp4`` -> ``2``)."""
+    max_n = 0
+    if folder and os.path.isdir(folder):
+        for fn in os.listdir(folder):
+            if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
+                continue
+            mm = re.match(r"^(\d{1,3})[_\-\s]+", fn.strip())
+            if mm:
+                try:
+                    max_n = max(max_n, int(mm.group(1)))
+                except ValueError:
+                    pass
+    return max_n + 1
+
+
+def sanitize_clip_slug(raw: str) -> str:
+    """Clean a replay name/note into a safe Windows clip filename stem."""
+    s = (raw or "").strip()
+    s = re.sub(r"^\d{4}[-.]\d{2}[-.]\d{2}(?:[T _-]+\d{2}[.:_-]\d{2}(?:[.:_-]\d{2})?)?\s*[—\-–]*\s*", "", s)
+    s = re.sub(r"\s*\((?:mcsm[^)]*|copy[^)]*|highlights?|watch)\)\s*$", "", s, flags=re.I)
+    paren = s.find(" (")
+    if paren > 4:
+        s = s[:paren]
+    s = re.sub(r"\.(?:mp4|mov|mkv|webm)$", "", s, flags=re.I)
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", s)
+    s = re.sub(r"\s+", "_", s)
+    s = re.sub(r"_+", "_", s).strip("._-")
+    if len(s) > 36:
+        s = s[:36].rstrip("_")
+    return s or "Clip"
+
+
+def trigger_flashback_export(flashback_dir: str, jobs: list[dict], instance_name: str = "") -> dict:
+    """Trigger Flashback native export for one or more *jobs* in *flashback_dir*.
+
+    - If that Minecraft instance is already running with ``mcsm-link 0.8.9+``, sends ``POST /export-replay``
+      directly (starts immediately if the replay is open, or switches into it and exports automatically).
+    - Otherwise writes ``auto_export.json`` and launches that PrismLauncher instance so ``mcsm-link``
+      boots straight into the replay and exports automatically with zero manual clicks.
+    """
+    from . import flashlink
+    if not jobs:
+        raise ValueError("No export jobs provided")
+    for j in jobs:
+        rp = j.get("replay_path") or ""
+        if not rp or not os.path.exists(rp):
+            raise FileNotFoundError(f"Replay file not found: {rp}")
+        out_p = j.get("output_path") or ""
+        if not out_p:
+            raise ValueError("Missing output_path for export job")
+        os.makedirs(os.path.dirname(os.path.abspath(out_p)) or ".", exist_ok=True)
+
+    fb_abs = os.path.abspath(flashback_dir)
+    pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == fb_abs), None)
+    inst_name = instance_name or (pick.get("name") if pick else "") or os.path.basename(os.path.dirname(fb_abs))
+
+    link = flashlink.find_link_for_instance(flashback_dir)
+    if link is not None:
+        try:
+            payload = jobs[0] if len(jobs) == 1 else {"jobs": jobs}
+            res = link.export_replay(payload)
+            if res.get("ok"):
+                return {
+                    "mode": "live",
+                    "instance": inst_name,
+                    "count": len(jobs),
+                    "outputs": [j["output_path"] for j in jobs],
+                    "message": (
+                        f"Started export in running {inst_name}: {os.path.basename(jobs[0]['output_path'])}"
+                        if len(jobs) == 1
+                        else f"Scheduled {len(jobs)} exports in running {inst_name}!"
+                    ),
+                }
+            err = res.get("error") or ""
+            if "multiplayer" in err.lower():
+                raise RuntimeError(err)
+            if "404" in err or "not found" in err.lower():
+                write_auto_export(flashback_dir, jobs)
+                return {
+                    "mode": "running_old_mod",
+                    "instance": inst_name,
+                    "count": len(jobs),
+                    "outputs": [j["output_path"] for j in jobs],
+                    "message": f"{inst_name} is running an older mcsm-link (< 0.8.9). Close it, click 'Install add-on…', and restart — your export is queued in auto_export.json!",
+                }
+            raise RuntimeError(err or "Export failed in running Minecraft instance")
+        except OSError:
+            pass
+
+    write_auto_export(flashback_dir, jobs)
+    if pick and pick.get("launcher") and pick.get("launcher") != "PrismLauncher":
+        return {
+            "mode": "manual",
+            "instance": inst_name,
+            "count": len(jobs),
+            "outputs": [j["output_path"] for j in jobs],
+            "message": f"Queued {len(jobs)} export(s) — launch {inst_name} ({pick.get('launcher')}) and mcsm-link will export automatically.",
+        }
+    fbm.launch_instance(inst_name)
+    return {
+        "mode": "launched",
+        "instance": inst_name,
+        "count": len(jobs),
+        "outputs": [j["output_path"] for j in jobs],
+        "message": (
+            f"Launching {inst_name} — will auto-open & export {os.path.basename(jobs[0]['output_path'])}!"
+            if len(jobs) == 1
+            else f"Launching {inst_name} — will auto-export {len(jobs)} clip(s) in order!"
+        ),
+    }
+
+
 def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_name: str = "") -> dict:
     """Open *replay_file_or_path* straight inside the matching Minecraft Flashback instance.
 

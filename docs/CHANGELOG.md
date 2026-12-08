@@ -26,6 +26,21 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Advanced Flashback Export Directly From Flashback Studio (`mcsm-link 0.8.9` + Desktop)**:
+    - Added **`Export…`** button on the **Flashback Studio** toolbar and right-click **`Export clip(s)… (Advanced)`**
+      supporting single or multi-selected recordings (`mcsm/gui.py`, `mcsm/fbpanel.py`, `mcsm/flashlink.py`).
+    - Full advanced dialog: live preflight double-check (Export In/Out range + custom Start/End tick override,
+      keyframes, Record Audio / Song check, Now Playing HUD / 2D text vs `No GUI` warning), organized folder presets
+      (`2025 Montage Clips`, `2026 Montage Clips`, `Browse…`) synced with `%LOCALAPPDATA%\mcsm\export_config.json`,
+      auto-numbered filenames with overwrite protection, quality presets (`1080p60 (30m)`, `1440p60 (45m)`,
+      `4K60 (60m)`), custom Width×Height, FPS (`30`/`60`/`120`), Bitrate + `Max bitrate`, Container
+      (`MP4`/`MOV`/`MKV`/`WEBM`), Video Codec (`H264`/`H265`/`AV1`/`VP9`/`PRO_RES`), Audio Codec
+      (`AAC`/`MP3`/`OPUS`/`VORBIS`), `Record Audio`, `Stereo`, `No GUI`, `SSAA`, `Reset RNG`, plus auto song handoff
+      and automatic `Exported` status linking.
+    - Works seamlessly whether Minecraft is already running (`POST /export-replay` on `mcsm-link 0.8.9`, switching
+      replays & exporting automatically, even across multi-clip batches) OR closed (writes `auto_export.json` and
+      auto-launches the matching PrismLauncher instance!). Live frame progress (`Exporting 02_Fight.mp4… 45%
+      (1080/2400 frames)`) streams into Flashback Studio via `GET /status` and auto-refreshes the table on completion.
   - **Live MCSM Edit Details Inside Flashback's `Select Replay` Screen (`mcsm-link 0.8.8`)**:
     - Added `ReplayDetailsOverlay.java`, `ReplaySummaryMixin.java`, and `SelectReplayScreenMixin.java` across all MC
       versions (`1.21.5`, `1.21.10`, `1.21.11`, `26.1.2`, `26.2`) so Flashback's own **Select Replay** screen shows

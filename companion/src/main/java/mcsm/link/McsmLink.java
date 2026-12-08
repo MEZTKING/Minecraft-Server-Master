@@ -66,7 +66,7 @@ import java.util.regex.Pattern;
  * the request fails with a message instead of the game crashing.
  */
 public class McsmLink implements ClientModInitializer {
-    static final String VERSION = "0.8.4";
+    static final String VERSION = "0.8.9";
     static String token;
     static int port = -1;
     static final SecureRandom RANDOM = new SecureRandom();
@@ -78,8 +78,37 @@ public class McsmLink implements ClientModInitializer {
     static volatile long latestSeq;
     static final AtomicInteger streamers = new AtomicInteger();
     static final AtomicBoolean capturing = new AtomicBoolean();
-    static volatile long captureStarted, lastCapture, lastNudge, lastAutoOpenCheck;
+    static volatile long captureStarted, lastCapture, lastNudge, lastAutoOpenCheck, lastAutoExportCheck;
     static final AtomicBoolean autoOpening = new AtomicBoolean();
+    static final AtomicBoolean autoExportTickBusy = new AtomicBoolean();
+    static final java.util.Deque<AutoExportJob> pendingExportQueue = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    static volatile AutoExportJob activeAutoExport = null;
+    static volatile long autoExportReplayOpenedAtMs = 0L;
+    static volatile boolean autoExportSwitchRequested = false;
+
+    static final class AutoExportJob {
+        String replayPath = "";
+        String replayUuid = "";
+        String outputPath = "";
+        int width = 1920;
+        int height = 1080;
+        int startTick = -1;
+        int endTick = -1;
+        int fps = 60;
+        int bitrateMbps = 30;
+        boolean useMaxBitrate = false;
+        String container = "MP4";
+        String codec = "H264";
+        String audioCodec = "AAC";
+        boolean recordAudio = true;
+        boolean stereoAudio = true;
+        boolean noGui = false;
+        boolean ssaa = false;
+        boolean resetRng = false;
+        boolean autoHandoff = true;
+        boolean autoMarkExported = true;
+        boolean queueOnly = false;
+    }
     static volatile int streamWidth = 960, streamFps = 30;
     static final Map<String, Long> tickets = new ConcurrentHashMap<>();
     // following the editor's camera path while Flashback plays
@@ -123,6 +152,10 @@ public class McsmLink implements ClientModInitializer {
             if (now - lastAutoOpenCheck >= 600) {
                 lastAutoOpenCheck = now;
                 checkAutoOpen(mc);
+            }
+            if (now - lastAutoExportCheck >= 500) {
+                lastAutoExportCheck = now;
+                checkAutoExport(mc);
             }
             if (streamers.get() > 0) {
                 if (now - lastNudge > 1000) {             // keep the game from slowing down while you're in the editor
@@ -355,6 +388,9 @@ public class McsmLink implements ClientModInitializer {
                 } else if (method.equals("POST") && path.equals("/open-replay")) {
                     String json = new String(body, StandardCharsets.UTF_8);
                     send(out, 200, "application/json", onClient(() -> openReplayHttp(json)).getBytes(StandardCharsets.UTF_8));
+                } else if (method.equals("POST") && path.equals("/export-replay")) {
+                    String json = new String(body, StandardCharsets.UTF_8);
+                    send(out, 200, "application/json", onClient(() -> exportReplayHttp(json)).getBytes(StandardCharsets.UTF_8));
                 } else {
                     send(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
                 }
@@ -501,6 +537,12 @@ public class McsmLink implements ClientModInitializer {
                 + quote(currentMcVersion()));
         sb.append(", \"flashback\": ").append(quote(FabricLoader.getInstance().getModContainer("flashback")
                 .map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse(null)));
+        boolean isExp = FlashbackBridge.isExporting();
+        int[] expProg = FlashbackBridge.exportProgress();
+        sb.append(", \"exporting\": ").append(isExp)
+                .append(", \"export_progress\": [").append(expProg[0]).append(", ").append(expProg[1]).append("]")
+                .append(", \"export_output\": ").append(quote(FlashbackBridge.exportOutputPath()))
+                .append(", \"pending_exports\": ").append(pendingExportQueue.size() + (activeAutoExport != null ? 1 : 0));
         try {
             Object rs = replayServer();
             if (rs == null) return sb.append(", \"replay\": null}").toString();
@@ -654,6 +696,219 @@ public class McsmLink implements ClientModInitializer {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             return "{\"ok\": false, \"error\": " + quote(c.getClass().getSimpleName() + ": " + c.getMessage()) + "}";
         }
+    }
+
+    private static Path autoExportTriggerFile() {
+        return FabricLoader.getInstance().getGameDir().resolve("flashback").resolve("mcsm").resolve("auto_export.json");
+    }
+
+    private static AutoExportJob parseExportJob(com.google.gson.JsonObject o) {
+        AutoExportJob j = new AutoExportJob();
+        if (o == null) return j;
+        j.replayPath = strField(o, "replay_path", "");
+        j.replayUuid = strField(o, "replay_uuid", "");
+        j.outputPath = strField(o, "output_path", "");
+        j.width = intField(o, "width", 1920);
+        j.height = intField(o, "height", 1080);
+        j.startTick = intField(o, "start_tick", -1);
+        j.endTick = intField(o, "end_tick", -1);
+        j.fps = intField(o, "fps", 60);
+        j.bitrateMbps = intField(o, "bitrate_mbps", 30);
+        j.useMaxBitrate = boolField(o, "use_max_bitrate", false);
+        j.container = strField(o, "container", "MP4");
+        j.codec = strField(o, "codec", "H264");
+        j.audioCodec = strField(o, "audio_codec", "AAC");
+        j.recordAudio = boolField(o, "record_audio", true);
+        j.stereoAudio = boolField(o, "stereo_audio", true);
+        j.noGui = boolField(o, "no_gui", false);
+        j.ssaa = boolField(o, "ssaa", false);
+        j.resetRng = boolField(o, "reset_rng", false);
+        j.autoHandoff = boolField(o, "auto_handoff", true);
+        j.autoMarkExported = boolField(o, "auto_mark_exported", true);
+        j.queueOnly = boolField(o, "queue_only", false);
+        return j;
+    }
+
+    private static String strField(com.google.gson.JsonObject o, String k, String def) {
+        return (o.has(k) && !o.get(k).isJsonNull()) ? o.get(k).getAsString() : def;
+    }
+
+    private static int intField(com.google.gson.JsonObject o, String k, int def) {
+        try { return (o.has(k) && !o.get(k).isJsonNull()) ? o.get(k).getAsInt() : def; } catch (Throwable ignored) { return def; }
+    }
+
+    private static boolean boolField(com.google.gson.JsonObject o, String k, boolean def) {
+        try { return (o.has(k) && !o.get(k).isJsonNull()) ? o.get(k).getAsBoolean() : def; } catch (Throwable ignored) { return def; }
+    }
+
+    private static String exportReplayHttp(String json) {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.getCurrentServer() != null) {
+                return "{\"ok\": false, \"error\": \"Cannot export replay while connected to a multiplayer server\"}";
+            }
+            var root = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            java.util.List<AutoExportJob> jobs = new java.util.ArrayList<>();
+            if (root.has("jobs") && root.get("jobs").isJsonArray()) {
+                for (var el : root.getAsJsonArray("jobs")) {
+                    if (el.isJsonObject()) jobs.add(parseExportJob(el.getAsJsonObject()));
+                }
+            } else {
+                jobs.add(parseExportJob(root));
+            }
+            if (jobs.isEmpty()) return "{\"ok\": false, \"error\": \"No export jobs provided\"}";
+            for (AutoExportJob j : jobs) {
+                if (j.outputPath.isBlank()) return "{\"ok\": false, \"error\": \"Missing output_path\"}";
+                if (!j.replayPath.isBlank() && !Files.exists(Path.of(j.replayPath))) {
+                    return "{\"ok\": false, \"error\": " + quote("Replay file not found: " + j.replayPath) + "}";
+                }
+            }
+            // Fast path: single job for the replay ALREADY open in Flashback!
+            if (jobs.size() == 1 && !FlashbackBridge.isExporting() && activeAutoExport == null) {
+                AutoExportJob j = jobs.get(0);
+                String curUuid = FlashbackBridge.currentReplayUuid();
+                boolean sameOpen = FlashbackBridge.isReplayOpen()
+                        && mc.level != null && mc.player != null
+                        && (j.replayUuid.isBlank() || j.replayUuid.equals(curUuid));
+                if (sameOpen) {
+                    String err = executeAutoExportOnOpenReplay(j);
+                    if (!err.isEmpty()) {
+                        return "{\"ok\": false, \"error\": " + quote(err) + "}";
+                    }
+                    return "{\"ok\": true, \"mode\": " + quote(j.queueOnly ? "queued" : "started")
+                            + ", \"output\": " + quote(j.outputPath) + "}";
+                }
+            }
+            for (AutoExportJob j : jobs) pendingExportQueue.add(j);
+            return "{\"ok\": true, \"mode\": \"scheduled\", \"count\": " + jobs.size() + "}";
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return "{\"ok\": false, \"error\": " + quote(c.getClass().getSimpleName() + ": " + c.getMessage()) + "}";
+        }
+    }
+
+    private static void checkAutoExport(Minecraft mc) {
+        if (mc == null || !autoExportTickBusy.compareAndSet(false, true)) return;
+        try {
+            // 1. Ingest any auto_export.json written by MCSM Desktop before launching PrismLauncher
+            Path trigger = autoExportTriggerFile();
+            if (Files.isRegularFile(trigger)) {
+                try {
+                    String raw = Files.readString(trigger, StandardCharsets.UTF_8);
+                    var obj = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+                    double ts = obj.has("ts") && !obj.get("ts").isJsonNull() ? obj.get("ts").getAsDouble() : 0.0;
+                    double ageSec = (System.currentTimeMillis() / 1000.0) - ts;
+                    if (ts <= 0.0 || ageSec <= 600.0) {
+                        if (obj.has("jobs") && obj.get("jobs").isJsonArray()) {
+                            for (var el : obj.getAsJsonArray("jobs")) {
+                                if (el.isJsonObject()) pendingExportQueue.add(parseExportJob(el.getAsJsonObject()));
+                            }
+                        } else if (obj.has("output_path")) {
+                            pendingExportQueue.add(parseExportJob(obj));
+                        }
+                    }
+                } catch (Throwable t) {
+                    System.err.println("[mcsm-link] Failed reading auto_export.json: " + t);
+                } finally {
+                    try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
+                }
+            }
+
+            if (activeAutoExport == null && pendingExportQueue.isEmpty()) {
+                autoExportTickBusy.set(false);
+                return;
+            }
+
+            mc.execute(() -> {
+                try {
+                    if (mc.getOverlay() != null) return;
+                    if (mc.screen == null && mc.level == null) return;
+                    if (mc.getCurrentServer() != null) {
+                        pendingExportQueue.clear();
+                        activeAutoExport = null;
+                        return;
+                    }
+                    if (FlashbackBridge.isExporting()) return; // wait for current export to finish!
+
+                    if (activeAutoExport == null) {
+                        activeAutoExport = pendingExportQueue.poll();
+                        autoExportReplayOpenedAtMs = 0L;
+                        autoExportSwitchRequested = false;
+                        if (activeAutoExport == null) return;
+                    }
+
+                    AutoExportJob job = activeAutoExport;
+                    String curUuid = FlashbackBridge.currentReplayUuid();
+                    boolean replayReady = FlashbackBridge.isReplayOpen()
+                            && mc.level != null && mc.player != null
+                            && (job.replayUuid.isBlank() || job.replayUuid.equals(curUuid));
+
+                    if (!replayReady) {
+                        if (!autoExportSwitchRequested) {
+                            autoExportSwitchRequested = true;
+                            if (job.replayPath.isBlank() || !Files.exists(Path.of(job.replayPath))) {
+                                System.err.println("[mcsm-link] Auto-export replay not found: " + job.replayPath);
+                                activeAutoExport = null;
+                                return;
+                            }
+                            openReplayPathOnClient(Path.of(job.replayPath));
+                        }
+                        return;
+                    }
+
+                    // Give the newly opened replay world ~1.5s to finish settling chunks & sidecar
+                    long now = System.currentTimeMillis();
+                    if (autoExportReplayOpenedAtMs == 0L) {
+                        autoExportReplayOpenedAtMs = now;
+                        return;
+                    }
+                    if (now - autoExportReplayOpenedAtMs < 1500L) return;
+
+                    String err = executeAutoExportOnOpenReplay(job);
+                    if (!err.isEmpty()) {
+                        System.err.println("[mcsm-link] Auto-export error for " + job.outputPath + ": " + err);
+                    }
+                    activeAutoExport = null;
+                    autoExportSwitchRequested = false;
+                    autoExportReplayOpenedAtMs = 0L;
+                } catch (Throwable t) {
+                    System.err.println("[mcsm-link] Auto-export runner failed: " + t);
+                    activeAutoExport = null;
+                } finally {
+                    autoExportTickBusy.set(false);
+                }
+            });
+        } catch (Throwable t) {
+            autoExportTickBusy.set(false);
+        }
+    }
+
+    private static String executeAutoExportOnOpenReplay(AutoExportJob job) {
+        WorldCaptionManager.ensureReplayLoaded();
+        SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+        int[] fbRange = FlashbackBridge.exportRange();
+        int sTick = job.startTick >= 0 ? job.startTick : fbRange[0];
+        int eTick = job.endTick > sTick ? job.endTick : fbRange[1];
+        Path outPath = Path.of(job.outputPath);
+        String jobName = outPath.getFileName().toString().replaceAll("\\.[^.]+$", "");
+
+        String err = job.queueOnly
+                ? FlashbackBridge.enqueueDirectExport(jobName, outPath,
+                        job.width, job.height, sTick, eTick,
+                        job.fps, job.bitrateMbps, job.useMaxBitrate,
+                        job.container, job.codec, job.audioCodec,
+                        job.recordAudio, job.stereoAudio,
+                        job.noGui, job.ssaa, job.resetRng)
+                : FlashbackBridge.startDirectExport(jobName, outPath,
+                        job.width, job.height, sTick, eTick,
+                        job.fps, job.bitrateMbps, job.useMaxBitrate,
+                        job.container, job.codec, job.audioCodec,
+                        job.recordAudio, job.stereoAudio,
+                        job.noGui, job.ssaa, job.resetRng);
+        if (err.isEmpty() && !job.queueOnly) {
+            McsmPanel.registerExternalPendingExport(doc, outPath, sTick, eTick, job.autoHandoff, job.autoMarkExported);
+        }
+        return err;
     }
 
     private static void openReplayPathOnClient(Path replayPath) throws Exception {

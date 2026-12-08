@@ -3306,8 +3306,26 @@ public final class McsmPanel {
             pendingExportPath = outPath;
             pendingExportMarkSidecar = cfg.auto_mark_exported;
             sawExportRunning = false;
-            exportStatusMsg = "Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...";
+        exportStatusMsg = "Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...";
         }
+    }
+
+    /** Called by {@link McsmLink} when an export is triggered remotely from MCSM Desktop's Flashback Studio. */
+    static void registerExternalPendingExport(SidecarData.PanelDoc doc, java.nio.file.Path outPath,
+                                              int startTick, int endTick,
+                                              boolean autoHandoff, boolean autoMark) {
+        if (autoHandoff && doc != null) {
+            SidecarData.MusicConfig[] songOut = new SidecarData.MusicConfig[1];
+            double[] hInfo = computeSongHandoffAtTick(doc, startTick, endTick, songOut);
+            if (songOut[0] != null && hInfo != null) {
+                MusicHandoff.save(songOut[0], hInfo[0], doc.name);
+            }
+        }
+        pendingExportPath = outPath;
+        pendingExportMarkSidecar = autoMark;
+        sawExportRunning = false;
+        exportStatusIsError = false;
+        exportStatusMsg = "Exporting " + outPath.getFileName() + " (launched from MCSM Studio)...";
     }
 
     private static void triggerMcsmUndo() {
