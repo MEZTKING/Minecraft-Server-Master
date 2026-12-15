@@ -784,6 +784,14 @@ def cmd_library(args) -> int:
         print(f"\nDone: {len(r['imported'])} imported, {len(r['skipped'])} already there, "
               f"{len(r['failed'])} failed" + "".join(f"\n  failed: {f['path']}: {f['error']}" for f in r["failed"]))
         return 1 if r["failed"] else 0
+    if args.action == "intake":
+        if len(args.paths) != 1:
+            print("give your originals vault folder (e.g. 'F:\\Game Backup\\Minecraft Divers')", file=sys.stderr)
+            return 2
+        r = lib.intake_vault(args.paths[0], library, note=getattr(args, "note", "") or "", progress=say)
+        print(f"\nDone: {len(r['organized'])} backup(s) organized, {len(r['recordings'])} recording(s) sorted, "
+              f"{len(r['failed'])} failed.", flush=True)
+        return 1 if r["failed"] else 0
     if args.action == "tidy":
         if len(args.paths) != 1:
             print("give the one folder that holds your backups", file=sys.stderr)
@@ -1494,16 +1502,17 @@ def build_parser() -> argparse.ArgumentParser:
                        description="One folder per world; each backup in a dated folder; every recording stored "
                                    "once. Give a library world folder as SERVER to any command to load all of it.")
     p.add_argument("action", choices=["list", "import", "scan", "import-all", "add-recordings", "add-projects",
-                                      "projects", "tidy"])
+                                      "projects", "tidy", "intake"])
     p.add_argument("paths", nargs="*", help="import: backup folders, .zip or .tgz files; scan / import-all: "
-                                            "a folder full of backups (any host); add-recordings: recording "
-                                            "files or folders")
+                                            "a folder full of backups (any host); intake: originals vault folder; "
+                                            "add-recordings: recording files or folders")
     p.add_argument("--library", metavar="DIR", help="library folder (default Documents/mcsm-library)")
     p.add_argument("--mode", choices=["auto", "link", "copy", "move"], default="auto",
                    help="auto (default): hard links on the same drive (no extra space), else copy "
                         "(import-all: copy, so originals are only read); move: move the files in")
     p.add_argument("--world", help="world folder name in the library (default: from the backup's level name)")
-    p.add_argument("--force", action="store_true", help="import even if a backup from the same time is there")
+    p.add_argument("--force", action="store_true", help="import even if a backup from the same time is already there")
+    p.add_argument("--note", default="", help="intake: optional short label/note for the dated backup folder")
     p.add_argument("--apply", action="store_true",
                    help="tidy: really move the files (without it, tidy only shows the plan)")
     p.add_argument("--rename", action="store_true", help="tidy: also put the date in front of backup folder names")

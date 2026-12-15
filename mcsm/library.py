@@ -100,6 +100,62 @@ def remember_library(library: str) -> None:
         pass
 
 
+def default_originals_dir(library: str | None = None) -> str:
+    """The original backups vault folder (auto-detected beside *library*, or remembered in settings)."""
+    # 1) If a specific library was passed, check for an organized sibling vault folder right beside it first
+    lib_dir = library or default_library_dir()
+    parent = os.path.dirname(os.path.abspath(lib_dir))
+    if os.path.isdir(parent):
+        try:
+            for name in sorted(os.listdir(parent)):
+                cand = os.path.join(parent, name)
+                if os.path.normcase(cand) == os.path.normcase(os.path.abspath(lib_dir)) or not os.path.isdir(cand):
+                    continue
+                if any(os.path.isdir(os.path.join(cand, sub)) for sub in os.listdir(cand)
+                       if re.match(r"^\d{2}\s*-\s*Server Backups\s*\(\d{4}\)$", sub)):
+                    return cand
+        except OSError:
+            pass
+    try:
+        from .updater import load_settings
+        chosen = load_settings().get("originals_vault")
+        if chosen and os.path.isdir(chosen):
+            return chosen
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def remember_originals_dir(vault: str) -> None:
+    try:
+        from .updater import load_settings, save_settings
+        s = load_settings()
+        if s.get("originals_vault") != vault:
+            s["originals_vault"] = vault
+            save_settings(s)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def auto_organize_enabled() -> bool:
+    try:
+        from .updater import load_settings
+        return bool(load_settings().get("auto_organize_originals", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def remember_auto_organize(enabled: bool) -> None:
+    try:
+        from .updater import load_settings, save_settings
+        s = load_settings()
+        if bool(s.get("auto_organize_originals", True)) != bool(enabled):
+            s["auto_organize_originals"] = bool(enabled)
+            save_settings(s)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def ensure_library(library: str) -> str:
     library = os.path.abspath(library)
     os.makedirs(library, exist_ok=True)
@@ -1469,3 +1525,384 @@ def human_bytes(n: int | float | None) -> str:
             return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} TB"
+
+
+# --- auto-organizing original backups vault (dated + [MC ver] + README index) --------
+
+VAULT_INDEX_FILE = "README - Backup Index & Notes.txt"
+_VAULT_SECTION_RE = re.compile(r"^\d{2}\s*-\s*")
+_VAULT_YEAR_RE = re.compile(r"^(\d{2})\s*-\s*Server Backups\s*\((\d{4})\)$", re.IGNORECASE)
+_ORGANIZED_BACKUP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\[MC\s+[^\]]+\]")
+_CRYPTIC_NAME_RE = re.compile(r"^[A-Za-z0-9+/=_-]{8,24}$")
+
+
+def _vault_year_folder(vault_dir: str, year: int) -> str:
+    """Choose the year section folder inside *vault_dir* (matches existing ``01/02 - Server Backups (YYYY)``)."""
+    existing: dict[int, str] = {}
+    if os.path.isdir(vault_dir):
+        for name in os.listdir(vault_dir):
+            m = _VAULT_YEAR_RE.match(name)
+            if m and os.path.isdir(os.path.join(vault_dir, name)):
+                existing[int(m.group(2))] = name
+    if year in existing:
+        return existing[year]
+    if year <= 2025:
+        return f"01 - Server Backups ({year})"
+    return f"02 - Server Backups ({year})"
+
+
+def _clean_backup_label(source_path: str, dt: datetime, note: str = "") -> str:
+    """Human-readable short folder tag like ``Dec28_2026`` or user's custom note."""
+    if note and note.strip():
+        return _safe(note.strip()).replace(" ", "_")
+    base = os.path.basename(os.path.normpath(source_path))
+    stem = _stem(base) if os.path.isfile(source_path) else base
+    # Strip generic PebbleHost / random base64 / raw timestamp names -> crisp MonDD_YYYY label
+    low = stem.lower()
+    is_generic = (
+        low in ("home", "download", "backup", "server", "world", "archive")
+        or low.startswith("archive-")
+        or (bool(_CRYPTIC_NAME_RE.match(stem)) and not re.search(r"(202\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|exp|pre|post|update)", low))
+    )
+    if is_generic:
+        return dt.strftime("%b%d_%Y")
+    clean = re.sub(r"^\d{4}-\d{2}-\d{2}\s*(?:\[MC\s+[^\]]+\]\s*)?", "", stem).strip(" _-")
+    return _safe(clean).replace(" ", "_") if clean else dt.strftime("%b%d_%Y")
+
+
+def _log_vault_move(vault_dir: str, src: str, dst: str) -> str:
+    """Append a single reversible move to ``<vault_dir>/mcsm-tidy-undo.json`` before executing it."""
+    log_path = os.path.join(vault_dir, TIDY_UNDO)
+    log = _read_json(log_path) or {"runs": []}
+    log.setdefault("runs", []).append({
+        "time": datetime.now(timezone.utc).isoformat(),
+        "moves": [{"from": src, "to": dst}],
+    })
+    _write_json(log_path, log)
+    return log_path
+
+
+def _find_vault_duplicate_archive(vault_dir: str, file_path: str) -> str | None:
+    """Return path to an existing byte-identical archive already stored in any Server Backups folder."""
+    if not os.path.isfile(file_path):
+        return None
+    try:
+        want_size = os.path.getsize(file_path)
+        want_fp = _fingerprint(file_path)
+    except OSError:
+        return None
+    norm_src = os.path.normcase(os.path.abspath(file_path))
+    for name in sorted(os.listdir(vault_dir)) if os.path.isdir(vault_dir) else []:
+        if not _VAULT_YEAR_RE.match(name):
+            continue
+        sec = os.path.join(vault_dir, name)
+        for cur, _dirs, files in os.walk(sec):
+            for f in files:
+                cand = os.path.join(cur, f)
+                if os.path.normcase(os.path.abspath(cand)) == norm_src:
+                    continue
+                try:
+                    if os.path.getsize(cand) == want_size and _fingerprint(cand) == want_fp:
+                        return cand
+                except OSError:
+                    continue
+    return None
+
+
+def organize_original(source_path: str, vault_dir: str, import_result: dict | None = None,
+                      note: str = "", library_dir: str | None = None,
+                      progress: Callable[[str], None] | None = None) -> dict:
+    """Sort an original server backup into ``<vault_dir>/<NN - Server Backups (YYYY)>/YYYY-MM-DD [MC ver] Note/``.
+
+    * Never deletes anything.
+    * Same-drive originals are moved instantly and logged in ``mcsm-tidy-undo.json`` (undoable).
+    * Cross-drive originals (e.g. ``C:\\Downloads`` -> ``F:\\``) are safely copied into the vault.
+    * Byte-identical duplicates already in the vault go into ``_duplicates (check, then delete)\\``.
+    * Updates ``mcsm-backup.json``'s ``source`` pointer and refreshes ``README - Backup Index & Notes.txt``.
+    """
+    say = progress or (lambda msg: None)
+    src = os.path.abspath(source_path)
+    vault = os.path.abspath(vault_dir)
+    if not os.path.exists(src):
+        raise FileNotFoundError(f"source not found: {src}")
+    os.makedirs(vault, exist_ok=True)
+
+    # Check if already neatly placed in <vault>/<NN - Server Backups (YYYY)>/YYYY-MM-DD [MC ...]
+    try:
+        rel = os.path.relpath(src, vault)
+    except ValueError:
+        rel = ""
+    parts = rel.split(os.sep) if rel and not rel.startswith("..") else []
+    if len(parts) >= 2 and _VAULT_YEAR_RE.match(parts[0]) and _ORGANIZED_BACKUP_RE.match(parts[1]):
+        say(f"Already organized in vault: {rel}")
+        refresh_vault_index(vault, library_dir)
+        return {"action": "already_organized", "source": src, "dest": src}
+
+    # Check if it's an exact duplicate of an archive already stored in the vault
+    dup_of = _find_vault_duplicate_archive(vault, src)
+    if dup_of:
+        dup_dst = os.path.join(vault, DUPLICATES_DIR, os.path.basename(src))
+        k = 2
+        stem_d, ext_d = os.path.splitext(dup_dst)
+        while os.path.exists(dup_dst):
+            dup_dst = f"{stem_d} ({k}){ext_d}"
+            k += 1
+        os.makedirs(os.path.dirname(dup_dst), exist_ok=True)
+        if _same_drive(src, vault):
+            _log_vault_move(vault, src, dup_dst)
+            os.replace(src, dup_dst)
+            act = "moved_duplicate"
+        else:
+            shutil.copy2(src, dup_dst + ".part")
+            os.replace(dup_dst + ".part", dup_dst)
+            act = "copied_duplicate"
+        say(f"Duplicate of {os.path.relpath(dup_of, vault)} -> {os.path.relpath(dup_dst, vault)}")
+        refresh_vault_index(vault, library_dir)
+        return {"action": act, "source": src, "dest": dup_dst, "duplicate_of": dup_of}
+
+    # Extract snapshot date & MC version from import_result (or fallback to file mtime)
+    res = import_result or {}
+    snap_ms = res.get("snapshot_ms")
+    if snap_ms:
+        dt = datetime.fromtimestamp(snap_ms / 1000.0)
+    else:
+        dt = datetime.fromtimestamp(os.path.getmtime(src))
+    mc_ver = str(res.get("version") or "").strip()
+    if not mc_ver and res.get("backup") and os.path.isfile(os.path.join(res["backup"], BACKUP_MARKER)):
+        mc_ver = str(_read_json(os.path.join(res["backup"], BACKUP_MARKER)).get("version") or "").strip()
+    mc_tag = f"[MC {mc_ver}]" if mc_ver else "[MC unknown]"
+
+    year_dir = _vault_year_folder(vault, dt.year)
+    label = _clean_backup_label(src, dt, note)
+    folder_name = f"{dt.strftime('%Y-%m-%d')} {mc_tag} {label}"
+    target_folder = os.path.join(vault, year_dir, folder_name)
+    k = 2
+    while os.path.exists(target_folder) and (
+        os.path.isdir(src) or os.path.exists(os.path.join(target_folder, os.path.basename(src)))
+    ):
+        target_folder = os.path.join(vault, year_dir, f"{folder_name}_{k}")
+        k += 1
+
+    if os.path.isdir(src):
+        dst = target_folder
+    else:
+        os.makedirs(target_folder, exist_ok=True)
+        dst = os.path.join(target_folder, os.path.basename(src))
+
+    if _same_drive(src, vault):
+        _log_vault_move(vault, src, dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+        act = "moved"
+    else:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(src):
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst + ".part")
+            os.replace(dst + ".part", dst)
+        act = "copied"
+
+    # Update mcsm-backup.json source pointer so future scans recognize the organized path immediately
+    bdir = res.get("backup")
+    if bdir and os.path.isfile(os.path.join(bdir, BACKUP_MARKER)):
+        bm = _read_json(os.path.join(bdir, BACKUP_MARKER))
+        bm["source"] = os.path.abspath(dst)
+        if os.path.isfile(dst):
+            bm.update(_source_sig(dst))
+        _write_json(os.path.join(bdir, BACKUP_MARKER), bm)
+
+    say(f"Organized original ({act}): {os.path.relpath(dst, vault)}")
+    refresh_vault_index(vault, library_dir)
+    return {"action": act, "source": src, "dest": dst, "folder": target_folder}
+
+
+def find_dropped_items(vault_dir: str) -> dict:
+    """Inspect top level of *vault_dir* for newly dropped loose backups or recordings."""
+    from .replays import _zip_kind
+    vault = os.path.abspath(vault_dir)
+    backups, recordings = [], []
+    if not os.path.isdir(vault):
+        return {"backups": backups, "recordings": recordings}
+    for name in sorted(os.listdir(vault)):
+        low = name.lower()
+        if (name.startswith(".") or _VAULT_SECTION_RE.match(name)
+                or name == DUPLICATES_DIR or low == TIDY_UNDO.lower()
+                or low.startswith("readme")):
+            continue
+        full = os.path.join(vault, name)
+        if os.path.isdir(full):
+            if _is_flashback_dir(full) or _is_replaymod_dir(full):
+                recordings.append(full)
+            else:
+                try:
+                    locate(full)
+                    backups.append(full)
+                except ValueError:
+                    pass
+        else:
+            if low.endswith(".mcpr"):
+                recordings.append(full)
+            elif low.endswith(".zip"):
+                if _zip_kind(full):
+                    recordings.append(full)
+                else:
+                    backups.append(full)
+            elif low.endswith((".tgz", ".tar.gz", ".tar")):
+                backups.append(full)
+    return {"backups": backups, "recordings": recordings}
+
+
+def intake_vault(vault_dir: str, library_dir: str | None = None, note: str = "",
+                 progress: Callable[[str], None] | None = None) -> dict:
+    """Import and auto-organize any newly dropped backups or recordings at the top level of *vault_dir*.
+
+    Safe & reversible: imports into *library_dir* (never altering originals), files each dropped
+    backup into ``01/02 - Server Backups (YYYY)/YYYY-MM-DD [MC ver] Note/`` (or ``_duplicates``),
+    logs every move in ``mcsm-tidy-undo.json``, and refreshes ``README - Backup Index & Notes.txt``.
+    """
+    say = progress or (lambda msg: None)
+    vault = os.path.abspath(vault_dir)
+    lib = ensure_library(library_dir or default_library_dir())
+    dropped = find_dropped_items(vault)
+    organized, failed, rec_moved = [], [], []
+
+    for i, src in enumerate(dropped["backups"], 1):
+        say(f"[{i}/{len(dropped['backups'])}] Processing dropped backup: {os.path.basename(src)}")
+        try:
+            imp = import_backup(src, lib, mode="copy", world=None, progress=say)
+            org = organize_original(src, vault, imp, note=note, library_dir=lib, progress=say)
+            organized.append({"import": imp, "organize": org})
+        except Exception as exc:  # noqa: BLE001
+            say(f"  could not process {os.path.basename(src)}: {exc}")
+            failed.append({"path": src, "error": str(exc)})
+
+    if dropped["recordings"]:
+        worlds = list_worlds(lib, count_recordings=False)
+        target_world = worlds[0]["path"] if len(worlds) == 1 else None
+        if target_world:
+            st = add_recordings(dropped["recordings"], target_world, mode="copy", progress=say)
+            say(f"Dropped recordings: {st['added']} new, {st['known']} already in library")
+        day = datetime.now().strftime("%Y-%m-%d")
+        rec_dest_dir = os.path.join(vault, "03 - Recordings Archive", f"{day} Dropped_Recordings")
+        os.makedirs(rec_dest_dir, exist_ok=True)
+        for rp in dropped["recordings"]:
+            dst = os.path.join(rec_dest_dir, os.path.basename(rp))
+            k = 2
+            stem_r, ext_r = os.path.splitext(dst)
+            while os.path.exists(dst):
+                dst = f"{stem_r} ({k}){ext_r}"
+                k += 1
+            _log_vault_move(vault, rp, dst)
+            os.replace(rp, dst)
+            rec_moved.append({"from": rp, "to": dst})
+            say(f"Organized dropped recording: {os.path.relpath(dst, vault)}")
+
+    if organized or rec_moved:
+        refresh_vault_index(vault, lib)
+    return {"organized": organized, "recordings": rec_moved, "failed": failed}
+
+
+def refresh_vault_index(vault_dir: str, library_dir: str | None = None) -> str:
+    """Update the Backup Index section inside ``<vault_dir>/README - Backup Index & Notes.txt``."""
+    vault = os.path.abspath(vault_dir)
+    readme = os.path.join(vault, VAULT_INDEX_FILE)
+    lib_dir = library_dir or default_library_dir()
+
+    def _entry_bytes(p: str) -> int:
+        if os.path.isfile(p):
+            try:
+                return os.path.getsize(p)
+            except OSError:
+                return 0
+        total = 0
+        for r, _ds, fs in os.walk(p):
+            for f in fs:
+                try:
+                    total += os.path.getsize(os.path.join(r, f))
+                except OSError:
+                    pass
+        return total
+
+    # Map normalized source path -> library backup metadata for cross-reference notes
+    by_src: dict[str, dict] = {}
+    if lib_dir and os.path.isdir(lib_dir):
+        for w in list_worlds(lib_dir, count_recordings=False):
+            for b in w["backups"]:
+                if b.get("source"):
+                    by_src[os.path.normcase(os.path.abspath(b["source"]))] = b
+                    by_src[os.path.normcase(os.path.dirname(os.path.abspath(b["source"])))] = b
+
+    # Preserve sections 1-3 of existing README if present, otherwise generate a clean header
+    marker = "4. COMPLETE CHRONOLOGICAL BACKUP INDEX"
+    header = ""
+    if os.path.isfile(readme):
+        try:
+            with open(readme, encoding="utf-8", errors="replace") as fh:
+                old = fh.read()
+            idx = old.find(marker)
+            if idx > 0:
+                header = old[:idx].rstrip() + "\n\n"
+                header = re.sub(r"(Last Updated\s*:\s*)\d{4}-\d{2}-\d{2}",
+                                r"\g<1>" + datetime.now().strftime("%Y-%m-%d"), header, count=1)
+        except OSError:
+            header = ""
+    if not header:
+        header = (
+            "================================================================================\n"
+            f"  {os.path.basename(vault).upper()} — BACKUP INDEX & NOTES\n"
+            f"  Originals    : {vault}\n"
+            f"  MCSM Library : {lib_dir}\n"
+            f"  Last Updated : {datetime.now().strftime('%Y-%m-%d')}\n"
+            "================================================================================\n\n"
+        )
+
+    out = [marker, "-" * 80]
+    sections = sorted(
+        [n for n in os.listdir(vault) if os.path.isdir(os.path.join(vault, n)) and _VAULT_SECTION_RE.match(n)],
+        key=lambda s: s.lower(),
+    )
+    for sec in sections:
+        sec_path = os.path.join(vault, sec)
+        out.append(f"\n  {sec}  [{human_bytes(_entry_bytes(sec_path))}]")
+        for item in sorted(os.listdir(sec_path), key=lambda s: s.lower()):
+            ip = os.path.join(sec_path, item)
+            sz = human_bytes(_entry_bytes(ip))
+            meta = by_src.get(os.path.normcase(os.path.abspath(ip)))
+            if not meta and os.path.isdir(ip):
+                for sub in os.listdir(ip):
+                    meta = by_src.get(os.path.normcase(os.path.abspath(os.path.join(ip, sub))))
+                    if meta:
+                        break
+            note_bits = []
+            if meta:
+                if meta.get("recordings_new"):
+                    note_bits.append(f"+{meta['recordings_new']} recs")
+                note_bits.append(f"Lib: {meta['name']}")
+            suffix = f" | {' | '.join(note_bits)}" if note_bits else ""
+            out.append(f"    {item:<46} {sz:>9}{suffix}")
+
+    dup_path = os.path.join(vault, DUPLICATES_DIR)
+    if os.path.isdir(dup_path):
+        out.append(f"\n  {DUPLICATES_DIR}  [{human_bytes(_entry_bytes(dup_path))} — SAFE TO DELETE AFTER CHECKING]")
+        for item in sorted(os.listdir(dup_path), key=lambda s: s.lower()):
+            ip = os.path.join(dup_path, item)
+            out.append(f"    {item:<46} {human_bytes(_entry_bytes(ip)):>9}")
+
+    out += [
+        "",
+        "",
+        "5. HOW TO UNDO ANY FOLDER TIDY MOVE",
+        "-" * 80,
+        f"  Every move performed in this folder is recorded in: {TIDY_UNDO}",
+        "  To revert the latest tidy step:",
+        "    • Use MCSM Desktop -> Library tab -> Undo tidy, OR",
+        f'    • Run: mcsm library tidy "{vault}" --undo',
+        "",
+    ]
+
+    tmp = readme + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(header + "\n".join(out))
+    os.replace(tmp, readme)
+    return readme

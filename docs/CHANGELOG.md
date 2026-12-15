@@ -26,6 +26,16 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Automatic Originals Vault Organizer & 1-Click `Sort dropped backups` (`mcsm/library.py`, `mcsm/gui.py`, `mcsm/cli.py`)**:
+    - Added an **`Originals vault:`** field (auto-detects `Minecraft Divers` beside `mcsm-library`, persisted in settings)
+      and **`Auto-organize originals`** checkbox in the **Library** tab, plus a 1-click **`Sort dropped backups`** button
+      (and `mcsm library intake <vault> [--note "..."]` CLI command).
+    - Dropping any new PebbleHost `.tgz`/`.zip`/server backup (or loose recording) at the top of your originals folder
+      and clicking **`Sort dropped backups`** (or importing with **`Auto-organize originals`** enabled) automatically
+      imports only new changes/recordings into `mcsm-library`, files the original into
+      `01/02 - Server Backups (YYYY)\YYYY-MM-DD [MC ver] Note\` (or `_duplicates (check, then delete)\` if identical),
+      logs every move in `mcsm-tidy-undo.json` (100% undoable, never deletes), updates `mcsm-backup.json`'s source path,
+      and refreshes `README - Backup Index & Notes.txt` automatically.
   - **`Same track` Option When Re-Attaching Split Audio (`mcsm-link 0.8.14`)**:
     - Added a **`Same track`** checkbox (enabled by default) right beside **`Re-attach rest @ ...`** in both **Music &
       Beats** and Flashback's timeline right-click **MCSM Audio Tools** popup (`McsmPanel`, `UiTooltips`). When ticked,

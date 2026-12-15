@@ -76,6 +76,12 @@ BUTTON_TIPS = {
     "Tidy the original folder…": "Optional: move duplicate copies of backups aside (never deletes) and date folder "
                                  "names. Shows the plan and asks first; can be undone.",
     "Undo tidy…": "Put back everything the last tidy moved.",
+    "Auto-organize originals": "After importing any backup file or folder, automatically file the original into "
+                               "Originals vault\\02 - Server Backups (YYYY)\\YYYY-MM-DD [MC ver] Note\\, log the move "
+                               "for Undo tidy, and update README - Backup Index & Notes.txt.",
+    "Sort dropped backups": "Scan your Originals vault folder for any newly dropped .tgz/.zip/server backups (or loose "
+                            "recordings), import them into the library, sort originals into dated [MC ver] folders "
+                            "(duplicates -> _duplicates), and update README - Backup Index & Notes.txt.",
     "Create report and open it…": "Make the statistics web page (play time, deaths, chat, advancements...) and open it.",
     "Show summary": "Print a quick overview of the loaded server in the log below.",
     "Show changes": "List what changed between backups: Minecraft version, mods, plugins and datapacks.",
@@ -921,7 +927,7 @@ class App(ttk.Frame):
         from . import library as lib
         f = ttk.Frame(nb, padding=12)
         f.columnconfigure(1, weight=1)
-        f.rowconfigure(4, weight=1)
+        f.rowconfigure(5, weight=1)
         ttk.Label(f, text="Keep all your backups and recordings in one place: one folder per world, each backup "
                           "in a dated folder, every recording stored once. Files that didn't change between "
                           "backups are stored once too. Then load a whole world with one click. "
@@ -936,15 +942,30 @@ class App(ttk.Frame):
         lb.grid(row=1, column=2, sticky="w", pady=(8, 3))
         ttk.Button(lb, text="Browse…", command=lambda: (self._pick_dir(self.lib_dir_var), self._lib_refresh())).pack(side="left")
         ttk.Button(lb, text="Open", command=lambda: os.path.isdir(self.lib_dir_var.get()) and open_path(self.lib_dir_var.get())).pack(side="left", padx=(4, 0))
+
+        ttk.Label(f, text="Originals vault:").grid(row=2, column=0, sticky="w", pady=(2, 3))
+        self.lib_vault_var = tk.StringVar(value=lib.default_originals_dir(self.lib_dir_var.get()))
+        self.lib_vault_var.trace_add("write", lambda *_: os.path.isdir(self.lib_vault_var.get())
+                                     and lib.remember_originals_dir(self.lib_vault_var.get()))
+        ttk.Entry(f, textvariable=self.lib_vault_var).grid(row=2, column=1, sticky="ew", padx=4, pady=(2, 3))
+        vb = ttk.Frame(f)
+        vb.grid(row=2, column=2, sticky="w", pady=(2, 3))
+        ttk.Button(vb, text="Browse…", command=lambda: self._pick_dir(self.lib_vault_var)).pack(side="left")
+        ttk.Button(vb, text="Open", command=lambda: os.path.isdir(self.lib_vault_var.get()) and open_path(self.lib_vault_var.get())).pack(side="left", padx=(4, 0))
+        self.lib_auto_org_var = tk.BooleanVar(value=lib.auto_organize_enabled())
+        ttk.Checkbutton(vb, text="Auto-organize originals", variable=self.lib_auto_org_var,
+                        command=lambda: lib.remember_auto_organize(self.lib_auto_org_var.get())).pack(side="left", padx=(8, 0))
+
         modes = ttk.Frame(f)
-        modes.grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
+        modes.grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
         ttk.Label(modes, text="Adding files:").pack(side="left")
         self.lib_mode_var = tk.StringVar(value="auto")
         for value, text in (("auto", "Link (no extra space; copy if on another drive)"), ("copy", "Copy"),
                             ("move", "Move (originals go into the library)")):
             ttk.Radiobutton(modes, text=text, value=value, variable=self.lib_mode_var).pack(side="left", padx=(6, 0))
         btns = ttk.Frame(f)
-        btns.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 6))
+        btns.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 6))
+        ttk.Button(btns, text="Sort dropped backups", command=self._lib_intake_vault).pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="Import a whole folder of backups…", command=self._lib_import_all).pack(side="left", padx=(0, 4))
         ttk.Button(btns, text="Import backup folder…", command=lambda: self._lib_import(folder=True)).pack(side="left")
         ttk.Button(btns, text="Import backup file (.zip / .tgz)…", command=lambda: self._lib_import(folder=False)).pack(side="left", padx=4)
@@ -958,11 +979,11 @@ class App(ttk.Frame):
             tree.heading(c, text=t)
             tree.column(c, width=w, anchor="w")
         tree.column("#0", width=220)
-        tree.grid(row=4, column=0, columnspan=3, sticky="nsew")
+        tree.grid(row=5, column=0, columnspan=3, sticky="nsew")
         tree.bind("<Double-1>", lambda _e: self._lib_load())
         self.lib_tree = tree
         bottom = ttk.Frame(f)
-        bottom.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        bottom.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Button(bottom, text="Load this world (all its backups and recordings)", command=self._lib_load).pack(side="left")
         ttk.Button(bottom, text="Watch the server story", command=self._lib_story).pack(side="left", padx=4)
         ttk.Button(bottom, text="Refresh", command=self._lib_refresh).pack(side="left", padx=4)
@@ -1053,10 +1074,66 @@ class App(ttk.Frame):
 
         self._run("Scanning for backups", scan, confirm)
 
+    def _lib_intake_vault(self) -> None:
+        """Scan Originals vault for newly dropped server backups/recordings, import & auto-organize them."""
+        from tkinter import simpledialog
+        from . import library as lib
+        vault = self.lib_vault_var.get().strip()
+        if not vault or not os.path.isdir(vault):
+            vault = filedialog.askdirectory(title="Choose your Originals vault folder (e.g. Minecraft Divers)")
+            if not vault:
+                return
+            self.lib_vault_var.set(vault)
+            lib.remember_originals_dir(vault)
+        library = self.lib_dir_var.get()
+        dropped = lib.find_dropped_items(vault)
+        nb, nr = len(dropped["backups"]), len(dropped["recordings"])
+        if not nb and not nr:
+            messagebox.showinfo(
+                APP_NAME,
+                f"No new dropped backups or recordings found at the top level of:\n{vault}\n\n"
+                "Drop any new PebbleHost .tgz / .zip / server folder right into that folder, "
+                "then click 'Sort dropped backups' again!")
+            return
+        preview = "\n".join(f"  • {os.path.basename(p)}" for p in (dropped["backups"] + dropped["recordings"])[:12])
+        if nb + nr > 12:
+            preview += f"\n  … and {nb + nr - 12} more"
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"Found {nb} dropped backup(s) and {nr} loose recording(s) in:\n{vault}\n\n"
+            f"{preview}\n\n"
+            "MCSM will:\n"
+            "  1. Import them into your library (deduplicated, nothing deleted)\n"
+            "  2. Sort each original into 01/02 - Server Backups (YYYY)\\YYYY-MM-DD [MC ver] Note\\\n"
+            "     (exact duplicates go to _duplicates)\n"
+            "  3. Update README - Backup Index & Notes.txt & mcsm-tidy-undo.json\n\n"
+            "Proceed now?"):
+            return
+        note = ""
+        if nb == 1:
+            asked = simpledialog.askstring(
+                APP_NAME,
+                f"Optional short note/label for {os.path.basename(dropped['backups'][0])}\n"
+                "(e.g. Post_EXP3 or Pre_Update — leave blank to auto-name from date):",
+                parent=self.root)
+            if asked is None:
+                return
+            note = asked.strip()
+
+        def work(_):
+            r = lib.intake_vault(vault, library, note=note, progress=print)
+            print(f"Sort dropped complete: {len(r['organized'])} backup(s) organized, "
+                  f"{len(r['recordings'])} recording(s) sorted, {len(r['failed'])} failed.")
+
+        self._run("Importing & organizing dropped backups", work, lambda _r: self._lib_refresh())
+
     def _lib_tidy(self) -> None:
         """Optional: move duplicate copies aside (and date folder names) in the ORIGINAL folder."""
         from . import library as lib
-        top = filedialog.askdirectory(title="Choose the folder that holds your original backups")
+        init_dir = self.lib_vault_var.get().strip()
+        top = filedialog.askdirectory(
+            title="Choose the folder that holds your original backups",
+            initialdir=init_dir if init_dir and os.path.isdir(init_dir) else None)
         if not top:
             return
         rename = messagebox.askyesno(APP_NAME, "Also put the date in front of backup folder names "
@@ -1090,7 +1167,10 @@ class App(ttk.Frame):
 
     def _lib_tidy_undo(self) -> None:
         from . import library as lib
-        top = filedialog.askdirectory(title="Choose the folder you tidied")
+        init_dir = self.lib_vault_var.get().strip()
+        top = filedialog.askdirectory(
+            title="Choose the folder you tidied",
+            initialdir=init_dir if init_dir and os.path.isdir(init_dir) else None)
         if not top:
             return
         if not messagebox.askyesno(APP_NAME, "Put back everything the last tidy moved in this folder?"):
@@ -1098,6 +1178,7 @@ class App(ttk.Frame):
         self._run("Undoing the tidy", lambda _d: print(f"{lib.tidy_undo(top, print)['put_back']} items put back"))
 
     def _lib_import(self, folder: bool) -> None:
+        from tkinter import simpledialog
         from . import library as lib
         if folder:
             p = filedialog.askdirectory(title="Choose a backup folder to import")
@@ -1109,6 +1190,18 @@ class App(ttk.Frame):
         if not paths:
             return
         library, mode = self.lib_dir_var.get(), self.lib_mode_var.get()
+        vault = self.lib_vault_var.get().strip()
+        do_org = bool(self.lib_auto_org_var.get() and vault and os.path.isdir(vault) and mode != "move")
+        note = ""
+        if do_org and len(paths) == 1:
+            asked = simpledialog.askstring(
+                APP_NAME,
+                f"Optional short note for {os.path.basename(paths[0])}\n"
+                "(used in the dated vault folder name, e.g. Post_EXP3 — leave blank for auto-date):",
+                parent=self.root)
+            if asked is None:
+                return
+            note = asked.strip()
         if mode == "move" and not messagebox.askyesno(
                 APP_NAME, "Move the backup's files into the library? They will no longer be in their "
                           "current folder.", default="no"):
@@ -1121,6 +1214,8 @@ class App(ttk.Frame):
                     print(f"Imported into {r['backup']}: {r['files']:,} files, {lib.human_bytes(r['bytes'])}; "
                           f"{r['deduplicated']:,} shared with other backups; recordings: {r['recordings_new']} "
                           f"new, {r['recordings_known']} already there")
+                if do_org:
+                    lib.organize_original(p, vault, r, note=note, library_dir=library, progress=print)
 
         self._run("Importing into the library", work, lambda _r: self._lib_refresh())
 

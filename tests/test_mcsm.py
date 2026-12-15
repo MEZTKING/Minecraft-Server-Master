@@ -7858,3 +7858,78 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["MCSM_EXPORT_CONFIG"] = old_e
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_originals_vault_intake_and_auto_organize(self):
+        import tarfile
+        from mcsm import library as lib
+        tmp = tempfile.mkdtemp()
+        try:
+            vault = os.path.join(tmp, "Minecraft Divers")
+            lib_dir = os.path.join(tmp, "mcsm-library")
+            os.makedirs(os.path.join(vault, "02 - Server Backups (2026)"), exist_ok=True)
+            os.makedirs(lib_dir, exist_ok=True)
+
+            # Build a realistic tiny PebbleHost-style .tgz server backup dropped at vault root
+            stage = os.path.join(tmp, "stage")
+            srv = os.path.join(stage, "home", "servers", "abc")
+            os.makedirs(os.path.join(srv, "Main_world", "region"), exist_ok=True)
+            os.makedirs(os.path.join(srv, "logs"), exist_ok=True)
+            with open(os.path.join(srv, "server.properties"), "w", encoding="utf-8") as fh:
+                fh.write("level-name=Main_world\n")
+            with open(os.path.join(srv, "eula.txt"), "w", encoding="utf-8") as fh:
+                fh.write("eula=true\n")
+            with open(os.path.join(srv, "logs", "latest.log"), "w", encoding="utf-8") as fh:
+                fh.write("[12:00:00] [Server thread/INFO]: Starting minecraft server version 26.3\n")
+            # Minimal valid gzipped NBT level.dat (LevelName + RandomSeed + LastPlayed + Version.Name = 26.3)
+            import gzip, struct
+            def _nbt_str(name, val):
+                nb, vb = name.encode(), val.encode()
+                return b"\x08" + struct.pack(">H", len(nb)) + nb + struct.pack(">H", len(vb)) + vb
+            def _nbt_long(name, val):
+                nb = name.encode()
+                return b"\x04" + struct.pack(">H", len(nb)) + nb + struct.pack(">q", val)
+            dec10_ms = int(datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            ver_tag = b"\x0a" + struct.pack(">H", 7) + b"Version" + _nbt_str("Name", "26.3") + b"\x00"
+            inner = _nbt_str("LevelName", "Main_world") + _nbt_long("RandomSeed", -42) + _nbt_long("LastPlayed", dec10_ms) + ver_tag + b"\x00"
+            data_tag = b"\x0a" + struct.pack(">H", 4) + b"Data" + inner
+            root_tag = b"\x0a" + struct.pack(">H", 0) + data_tag + b"\x00"
+            level_dat = os.path.join(srv, "Main_world", "level.dat")
+            with gzip.open(level_dat, "wb") as gz:
+                gz.write(root_tag)
+            os.utime(level_dat, (dec10_ms / 1000.0, dec10_ms / 1000.0))
+            os.utime(os.path.join(srv, "logs", "latest.log"), (dec10_ms / 1000.0, dec10_ms / 1000.0))
+
+            dropped_tgz = os.path.join(vault, "MDVhYjFjMzgz.tgz")
+            with tarfile.open(dropped_tgz, "w:gz") as tf:
+                tf.add(os.path.join(stage, "home"), arcname="home")
+
+            # Verify default_originals_dir auto-detects vault sibling of mcsm-library
+            self.assertEqual(os.path.normcase(lib.default_originals_dir(lib_dir)), os.path.normcase(vault))
+
+            # 1) Intake drops it into 02 - Server Backups (2026)/2026-12-10 [MC 26.3] End_of_Year/
+            res = lib.intake_vault(vault, lib_dir, note="End of Year")
+            self.assertEqual(len(res["organized"]), 1)
+            self.assertEqual(len(res["failed"]), 0)
+            dest = res["organized"][0]["organize"]["dest"]
+            self.assertTrue(os.path.isfile(dest))
+            self.assertIn("02 - Server Backups (2026)", dest)
+            self.assertIn("2026-12-10 [MC 26.3] End_of_Year", dest)
+            self.assertFalse(os.path.exists(dropped_tgz))
+            readme = os.path.join(vault, lib.VAULT_INDEX_FILE)
+            self.assertTrue(os.path.isfile(readme))
+            with open(readme, encoding="utf-8") as fh:
+                self.assertIn("2026-12-10 [MC 26.3] End_of_Year", fh.read())
+
+            # 2) Dropping a byte-identical copy routes safely to _duplicates (check, then delete)\
+            dup_tgz = os.path.join(vault, "copy_again.tgz")
+            shutil.copy2(dest, dup_tgz)
+            res2 = lib.intake_vault(vault, lib_dir)
+            self.assertEqual(res2["organized"][0]["organize"]["action"], "moved_duplicate")
+            self.assertIn(lib.DUPLICATES_DIR, res2["organized"][0]["organize"]["dest"])
+
+            # 3) Undo tidy puts copy_again.tgz back cleanly
+            u = lib.tidy_undo(vault)
+            self.assertEqual(u["put_back"], 1)
+            self.assertTrue(os.path.isfile(dup_tgz))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
