@@ -8453,6 +8453,19 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             reloaded = fbpanel.read_music_handoff()
             self.assertIsNotNone(reloaded)
             self.assertAlmostEqual(reloaded["next_offset_sec"], 105.1, places=2)
+
+            # Verify the actual Song Parts Tk dialog opens cleanly in Light Mode (no missing palette keys!)
+            import tkinter as tk
+            from mcsm import gui
+            r_tk = tk.Tk()
+            r_tk.withdraw()
+            try:
+                app = gui.App(r_tk)
+                app.fb_panel_rows = rows
+                app._vid_song_parts_dialog()
+                r_tk.update_idletasks()
+            finally:
+                r_tk.destroy()
         finally:
             if old_local is None:
                 os.environ.pop("LOCALAPPDATA", None)

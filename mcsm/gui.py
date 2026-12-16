@@ -226,6 +226,7 @@ _LIGHT = {
     "bg": "#f0f0f0",
     "surface": "#f6f7f9",
     "field": "#ffffff",
+    "border": "#d0d7de",
     "fg": "#1f2328",
     "muted": "gray",
     "year_bg": "#e6eef8",
@@ -3317,7 +3318,8 @@ class App(ttk.Frame):
 
         # Row 1: Visual Horizontal Song Timeline Bar (Canvas)
         cv_bg = "#131720" if _DARK_ACTIVE else "#f4f6fa"
-        cv = tk.Canvas(win, height=112, bg=cv_bg, highlightthickness=1, highlightbackground=pal["border"], cursor="hand2")
+        cv_border = pal.get("border", "#30363d" if _DARK_ACTIVE else "#d0d7de")
+        cv = tk.Canvas(win, height=112, bg=cv_bg, highlightthickness=1, highlightbackground=cv_border, cursor="hand2")
         cv.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
         # Row 2: Chronological Song Parts Table
@@ -3395,7 +3397,7 @@ class App(ttk.Frame):
 
             # Axis & 30s ticks
             axis_y = h - 20
-            cv.create_line(pad_l, axis_y, w - pad_r, axis_y, fill=pal["border"], width=2)
+            cv.create_line(pad_l, axis_y, w - pad_r, axis_y, fill=cv_border, width=2)
             step = 30 if dur <= 360 else 60
             t = 0
             while t <= dur + 0.1:
