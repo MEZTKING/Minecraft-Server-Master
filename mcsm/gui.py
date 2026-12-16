@@ -149,6 +149,16 @@ BUTTON_TIPS = {
     "Clear #": "Remove the saved sequence number from the selected recording.",
     "Send sequence → Montage": "Send all sequenced Flashback recordings (#01, #02, …) in exact saved order into the active Montage project.",
     "Sync Sequence": "Pull all Flashback recordings with a saved sequence # (#01, #02, …) into this montage in exact playback order, auto-linking any exported .mp4 clips.",
+    "Volume Equaliser…": "Open the visual Volume Equaliser & Loudness Matcher to compare how loud the music is across every recording/clip (dBFS meter bars) and equalize them to one balanced level.",
+    "Background (-24 dB)": "Set target loudness to -24 dB (soft background music underneath voices and game sounds).",
+    "Balanced (-18 dB) ★": "Set target loudness to -18 dB (recommended consistent montage music level across clips).",
+    "Loud (-14 dB)": "Set target loudness to -14 dB (punchy, prominent music for hype/action edits).",
+    "Equalise all to target": "Automatically adjust every listed clip/recording's volume so they all play at the exact same target loudness (without clipping).",
+    "Equalise selected": "Automatically adjust the selected clip/recording's volume so it matches the target loudness (without clipping).",
+    "Apply to clip": "Save this clip's new Volume, 3-band EQ (Bass/Mid/Treble), and Normalize settings and update its Flashback timeline audio track.",
+    "Reset EQ": "Reset Bass, Mid, and Treble back to flat 0.0 dB for the selected clip.",
+    "Re-scan loudness": "Re-measure actual RMS & Peak dBFS from the audio/video files on disk.",
+    "Close": "Close this dialog.",
     "Remove": "Remove the selected clip from this montage project (the file on disk is untouched).",
     "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
     "Render Final Montage (.mp4)…": "Render all exported clips into one seamless MP4 with transitions and continuous chapter songs.",
@@ -1710,6 +1720,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Volume Equaliser…", command=self._vid_equaliser_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Sync events", command=self._vid_sync_panel).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Install add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 4))
@@ -1758,21 +1769,22 @@ class App(ttk.Frame):
         tbl_frame.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
-        cols = ("seq", "date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "song_part", "counts", "note")
+        cols = ("seq", "date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "loudness", "song_part", "counts", "note")
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
             ("seq", "#", 44, "center"),
-            ("date", "Date", 110, "w"),
-            ("instance", "Instance", 92, "w"),
+            ("date", "Date", 108, "w"),
+            ("instance", "Instance", 90, "w"),
             ("type", "Type", 62, "w"),
-            ("progress", "Status", 66, "w"),
-            ("replay", "Replay", 215, "w"),
-            ("keyframes", "Keyframes", 125, "w"),
+            ("progress", "Status", 64, "w"),
+            ("replay", "Replay", 205, "w"),
+            ("keyframes", "Keyframes", 120, "w"),
             ("export", "Export", 50, "e"),
-            ("song", "Song", 135, "w"),
-            ("song_part", "Song Part / Continued From", 200, "w"),
-            ("counts", "Caps/Evs", 56, "e"),
-            ("note", "Notes", 110, "w"),
+            ("song", "Song", 130, "w"),
+            ("loudness", "Loudness", 92, "e"),
+            ("song_part", "Song Part / Continued From", 190, "w"),
+            ("counts", "Caps/Evs", 54, "e"),
+            ("note", "Notes", 105, "w"),
         ):
             self.fb_panel_tree.heading(cid, text=heading)
             self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "song", "song_part", "note")))
@@ -2308,7 +2320,7 @@ class App(ttk.Frame):
                 seq_s = f", {seq_n} in sequence" if seq_n else ""
                 hdr_txt = f"━━ {y_grp}  ({len(grp_rows)} replay{'s' if len(grp_rows) != 1 else ''}, {copies_n} safe cop{'ies' if copies_n != 1 else 'y'}{seq_s}) ━━"
                 tree.insert("", "end", iid=f"__year__|{y_grp}",
-                            values=("", f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", "", ""),
+                            values=("", f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", "", "", ""),
                             tags=("year_hdr",))
                 for r in grp_rows:
                     iid = _insert_row(r)
@@ -2347,6 +2359,7 @@ class App(ttk.Frame):
             r.get("keyframes_short") or "—",
             r.get("export_label") or "—",
             r["music_name"] or "—",
+            r.get("loudness_label") or "—",
             r.get("song_part_label") or "—",
             f"{r['captions']}/{r['events']}",
             note_one_line or "—",
@@ -2595,6 +2608,12 @@ class App(ttk.Frame):
         if slist:
             prefix = "↪ " if pick.get("is_continued") else ""
             line3 = f"Songs ({len(slist)}): {prefix}" + "  •  ".join(slist)
+            loud_lbl = pick.get("loudness_label") or ""
+            if loud_lbl and loud_lbl != "—":
+                pk_s = f", Peak {pick['out_peak_db']:.1f} dB" if pick.get("out_peak_db") is not None else ""
+                eq_b, eq_m, eq_t = pick.get("eq_bass", 0.0), pick.get("eq_mid", 0.0), pick.get("eq_treble", 0.0)
+                eq_s = f" | EQ B{eq_b:+.0f}/M{eq_m:+.0f}/T{eq_t:+.0f}" if any(abs(x) > 0.05 for x in (eq_b, eq_m, eq_t)) else ""
+                line3 += f"   |   Level: {loud_lbl}{pk_s}{eq_s}"
             if pick.get("continued_from"):
                 line3 += f"  •  continued from '{pick['continued_from']}'"
             elif pick.get("is_continued"):
@@ -2702,6 +2721,7 @@ class App(ttk.Frame):
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
+        menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
         from . import fbpanel as _fbp_h
         handoff = _fbp_h.read_music_handoff()
         if handoff:
@@ -2749,6 +2769,308 @@ class App(ttk.Frame):
         folder = cfg.get("active_folder") or os.path.join(mo.default_videos_dir(), "2025 Montage Clips")
         os.makedirs(folder, exist_ok=True)
         open_path(folder)
+
+    def _vid_equaliser_dialog(self) -> None:
+        """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""
+        from . import fbpanel
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        rows = [
+            r for r in self.fb_panel_rows
+            if r.get("has_music") and (yr == "All years" or (r.get("year") or "") == yr)
+        ]
+        if not rows:
+            rows = [r for r in self.fb_panel_rows if r.get("has_music")]
+        if not rows:
+            messagebox.showinfo(
+                APP_NAME,
+                "No Flashback recordings have music attached yet.\n\n"
+                "Attach a song in Flashback Studio (or inside Flashback -> MCSM -> Music & Beats), "
+                "then open Volume Equaliser to compare & balance loudness across clips!",
+            )
+            return
+
+        rows.sort(key=lambda r: (
+            0 if int(r.get("seq_order") or 0) > 0 else 1,
+            int(r.get("seq_order") or 0),
+            r.get("sort_ts") or 0.0,
+            (r.get("name") or "").lower(),
+        ))
+
+        # Ensure every song has measured source RMS/Peak dB (ffmpeg fallback if WAV missing)
+        items: list[dict] = []
+        for r in rows:
+            doc = fbpanel.read_panel(r["flashback"], r["uuid"])
+            songs = [s for s in (doc.get("songs") or []) if isinstance(s, dict)]
+            mus = songs[0] if songs else (doc.get("music") if isinstance(doc.get("music"), dict) else None)
+            info = fbpanel.song_loudness_info(mus, allow_ffmpeg=True)
+            items.append({"row": r, "info": info})
+
+        win = tk.Toplevel(self.root)
+        win.title("Volume Equaliser & Loudness Matcher — Flashback Recordings")
+        win.transient(self.root)
+        win.minsize(820, 560)
+        win.geometry("920x620")
+        self._style_toplevel(win)
+
+        pal = _DARK if getattr(self, "dark_mode", False) else _LIGHT
+        body = ttk.Frame(win, padding=10)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1)
+
+        # Row 0: Target loudness bar
+        top = ttk.LabelFrame(body, text="Target Loudness (compare & match music volume across all clips)", padding=(8, 6))
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        target_var = tk.DoubleVar(value=-18.0)
+
+        def _set_target(val: float):
+            target_var.set(round(val, 1))
+            _redraw_meters()
+
+        ttk.Button(top, text="Background (-24 dB)", command=lambda: _set_target(-24.0)).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Balanced (-18 dB) ★", command=lambda: _set_target(-18.0)).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Loud (-14 dB)", command=lambda: _set_target(-14.0)).pack(side="left", padx=(0, 10))
+        ttk.Label(top, text="Target dB:").pack(side="left", padx=(0, 4))
+        tsb = ttk.Spinbox(top, from_=-32.0, to=-8.0, increment=1.0, textvariable=target_var, width=6,
+                          command=lambda: _redraw_meters())
+        tsb.pack(side="left", padx=(0, 10))
+        tsb.bind("<Return>", lambda _e: _redraw_meters())
+        ttk.Button(top, text="Equalise selected", command=lambda: _equalise_items([sel_idx[0]])).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Equalise all to target", command=lambda: _equalise_items(list(range(len(items))))).pack(side="left")
+
+        # Row 1: Scrollable Visual Loudness Meter Canvas
+        mframe = ttk.LabelFrame(body, text="Music Loudness Across Clips (click a clip row to edit its Volume & 3-Band EQ)", padding=(6, 4))
+        mframe.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        mframe.columnconfigure(0, weight=1)
+        mframe.rowconfigure(0, weight=1)
+
+        canvas = tk.Canvas(mframe, background=pal["field"], highlightthickness=1,
+                           highlightbackground=pal["border"], height=260)
+        csb = ttk.Scrollbar(mframe, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=csb.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        csb.grid(row=0, column=1, sticky="ns")
+
+        # Row 2: Selected clip Volume & 3-Band EQ controls
+        ed = ttk.LabelFrame(body, text="Selected Clip Volume & 3-Band Tone Equaliser", padding=(8, 6))
+        ed.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        ed.columnconfigure(1, weight=1)
+
+        sel_idx = [0]
+        cur_pick = self._vid_selected_panel()
+        if cur_pick:
+            for idx_i, it in enumerate(items):
+                if it["row"]["uuid"] == cur_pick["uuid"] and it["row"]["flashback"] == cur_pick["flashback"]:
+                    sel_idx[0] = idx_i
+                    break
+
+        sel_lbl_var = tk.StringVar(value="")
+        ttk.Label(ed, textvariable=sel_lbl_var, font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+
+        vol_pct_var = tk.DoubleVar(value=55.0)
+        bass_var = tk.DoubleVar(value=0.0)
+        mid_var = tk.DoubleVar(value=0.0)
+        treble_var = tk.DoubleVar(value=0.0)
+        norm_var = tk.BooleanVar(value=False)
+        vol_readout_var = tk.StringVar(value="")
+
+        def _preview_selected(*_args):
+            if not (0 <= sel_idx[0] < len(items)):
+                return
+            it = items[sel_idx[0]]
+            info = it["info"]
+            pct = max(0.0, min(100.0, float(vol_pct_var.get())))
+            gain = fbpanel.slider_pct_to_gain(pct)
+            norm = bool(norm_var.get())
+            src_rms = info.get("src_rms_db")
+            src_pk = info.get("src_peak_db")
+            if gain <= 0.0005:
+                out_rms = out_pk = None
+                vol_readout_var.set("0% (Muted)")
+            elif src_rms is not None and src_pk is not None:
+                import math as _m
+                ndb = min(12.0, (20.0 * _m.log10(0.92)) - src_pk) if (norm and src_pk > -60.0) else 0.0
+                vdb = 20.0 * _m.log10(gain)
+                out_rms = round(src_rms + ndb + vdb, 1)
+                out_pk = round(min(0.0, src_pk + ndb + vdb), 1)
+                vol_readout_var.set(f"{pct:.0f}%  →  Avg {out_rms:.1f} dB | Peak {out_pk:.1f} dB")
+            else:
+                import math as _m
+                out_rms = out_pk = None
+                vol_readout_var.set(f"{pct:.0f}% ({20.0 * _m.log10(gain):+.0f} dB)")
+            info["vol_pct"] = pct
+            info["volume"] = gain
+            info["out_rms_db"] = out_rms
+            info["out_peak_db"] = out_pk
+            info["normalize"] = norm
+            info["eq_bass"] = round(float(bass_var.get()), 1)
+            info["eq_mid"] = round(float(mid_var.get()), 1)
+            info["eq_treble"] = round(float(treble_var.get()), 1)
+            _redraw_meters()
+
+        ttk.Label(ed, text="Volume (%):").grid(row=1, column=0, sticky="w", padx=(0, 6))
+        ttk.Scale(ed, from_=0.0, to=100.0, variable=vol_pct_var, command=_preview_selected).grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        ttk.Label(ed, textvariable=vol_readout_var, width=32).grid(row=1, column=2, sticky="w", padx=(0, 8))
+        ttk.Checkbutton(ed, text="Normalize peaks", variable=norm_var, command=_preview_selected).grid(row=1, column=3, sticky="w")
+
+        eq_row = ttk.Frame(ed)
+        eq_row.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 4))
+        for ei, (elbl, evar) in enumerate((("Bass (dB):", bass_var), ("Mid (dB):", mid_var), ("Treble (dB):", treble_var))):
+            ttk.Label(eq_row, text=elbl).pack(side="left", padx=(0 if ei == 0 else 10, 4))
+            ttk.Spinbox(eq_row, from_=-12.0, to=12.0, increment=0.5, textvariable=evar, width=5,
+                        command=_preview_selected).pack(side="left")
+        ttk.Button(eq_row, text="Reset EQ", command=lambda: (bass_var.set(0.0), mid_var.set(0.0), treble_var.set(0.0), _preview_selected())).pack(side="left", padx=(12, 6))
+        ttk.Button(eq_row, text="Apply to clip", command=lambda: _apply_selected()).pack(side="left")
+
+        status_var = tk.StringVar(value="Green = matched to target (±2.5 dB)  |  Blue = quieter than target  |  Orange/Red = louder or near clipping")
+        bot = ttk.Frame(body)
+        bot.grid(row=3, column=0, sticky="ew")
+        ttk.Label(bot, textvariable=status_var, foreground=pal["muted"]).pack(side="left", fill="x", expand=True)
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
+
+        ROW_H = 34
+        TOP_PAD = 24
+
+        def _load_editor_for(idx: int):
+            if not (0 <= idx < len(items)):
+                return
+            sel_idx[0] = idx
+            r = items[idx]["row"]
+            info = items[idx]["info"]
+            seq_s = f"{r['seq_label']}  " if int(r.get("seq_order") or 0) > 0 else ""
+            sel_lbl_var.set(f"{seq_s}{r['name']}   —   {r.get('music_name') or 'Song'}")
+            vol_pct_var.set(float(info.get("vol_pct") or 0.0))
+            bass_var.set(float(info.get("eq_bass") or 0.0))
+            mid_var.set(float(info.get("eq_mid") or 0.0))
+            treble_var.set(float(info.get("eq_treble") or 0.0))
+            norm_var.set(bool(info.get("normalize", False)))
+            _preview_selected()
+
+        def _db_to_x(db: float, x0: float, x1: float) -> float:
+            frac = max(0.0, min(1.0, (db - (-48.0)) / 48.0))
+            return x0 + frac * (x1 - x0)
+
+        def _redraw_meters(*_args):
+            canvas.delete("all")
+            w = max(760, canvas.winfo_width() or 860)
+            total_h = TOP_PAD + len(items) * ROW_H + 12
+            canvas.configure(scrollregion=(0, 0, w, total_h))
+
+            x_lbl = 10
+            x_bar0 = 290
+            x_bar1 = max(x_bar0 + 220, w - 210)
+            x_val = x_bar1 + 10
+            tgt = float(target_var.get())
+
+            # Scale header (-48 dB .. 0 dB)
+            for db_tick in (-48, -36, -24, -18, -14, -6, 0):
+                xt = _db_to_x(db_tick, x_bar0, x_bar1)
+                canvas.create_text(xt, 11, text=f"{db_tick}", fill=pal["muted"], font=("Segoe UI", 8))
+                canvas.create_line(xt, TOP_PAD - 2, xt, total_h - 6, fill=pal["border"], dash=(2, 3))
+
+            for idx, it in enumerate(items):
+                r = it["row"]
+                info = it["info"]
+                y0 = TOP_PAD + idx * ROW_H
+                y1 = y0 + ROW_H - 2
+                ym = (y0 + y1) / 2.0
+                if idx == sel_idx[0]:
+                    canvas.create_rectangle(2, y0, w - 4, y1, fill=pal["hover"], outline=pal["accent"], width=1)
+                seq_s = f"{r['seq_label']} " if int(r.get("seq_order") or 0) > 0 else "   "
+                title = (r.get("name") or "")[:32]
+                song_s = (r.get("music_name") or "")[:22]
+                canvas.create_text(x_lbl, y0 + 10, text=f"{seq_s}{title}", anchor="w",
+                                   fill=pal["fg"], font=("Segoe UI", 8, "bold"))
+                canvas.create_text(x_lbl + 22, y0 + 23, text=song_s, anchor="w",
+                                   fill=pal["muted"], font=("Segoe UI", 7))
+
+                # Bar track background
+                canvas.create_rectangle(x_bar0, y0 + 7, x_bar1, y1 - 7, fill=pal["surface"], outline=pal["border"])
+                out_rms = info.get("out_rms_db")
+                out_pk = info.get("out_peak_db")
+                pct = float(info.get("vol_pct") or 0.0)
+                if out_rms is not None:
+                    diff = out_rms - tgt
+                    if (out_pk is not None and out_pk > -1.0) or diff > 3.0:
+                        col = pal["err"]
+                        tag = f"+{diff:.1f} dB loud" if diff > 0 else "CLIP"
+                    elif diff < -3.0:
+                        col = pal["accent"]
+                        tag = f"{diff:.1f} dB quiet"
+                    else:
+                        col = pal["ok"]
+                        tag = "Balanced ✓"
+                    bx = _db_to_x(out_rms, x_bar0, x_bar1)
+                    canvas.create_rectangle(x_bar0 + 1, y0 + 8, max(x_bar0 + 3, bx), y1 - 8, fill=col, outline="")
+                    if out_pk is not None:
+                        px = _db_to_x(out_pk, x_bar0, x_bar1)
+                        canvas.create_line(px, y0 + 5, px, y1 - 5, fill="#ffcc44", width=2)
+                    canvas.create_text(x_val, ym, text=f"{out_rms:.1f} dB ({pct:.0f}%)  {tag}",
+                                       anchor="w", fill=col, font=("Segoe UI", 8, "bold"))
+                else:
+                    lbl_m = "Muted (0%)" if pct <= 0.5 else f"{pct:.0f}% (no PCM)"
+                    canvas.create_text(x_val, ym, text=lbl_m, anchor="w", fill=pal["muted"], font=("Segoe UI", 8))
+
+            # Target vertical dashed line across all rows
+            xtgt = _db_to_x(tgt, x_bar0, x_bar1)
+            canvas.create_line(xtgt, TOP_PAD - 4, xtgt, total_h - 4, fill="#ffcc44", width=2, dash=(4, 2))
+            canvas.create_text(xtgt, 11, text=f"Target {tgt:.0f}", fill="#ffcc44", font=("Segoe UI", 8, "bold"))
+
+        def _on_canvas_click(ev):
+            cy = canvas.canvasy(ev.y)
+            idx = int((cy - TOP_PAD) // ROW_H)
+            if 0 <= idx < len(items):
+                _load_editor_for(idx)
+
+        canvas.bind("<Button-1>", _on_canvas_click)
+        canvas.bind("<Configure>", _redraw_meters)
+
+        def _apply_selected():
+            if not (0 <= sel_idx[0] < len(items)):
+                return
+            it = items[sel_idx[0]]
+            r = it["row"]
+            gain = fbpanel.slider_pct_to_gain(vol_pct_var.get())
+            try:
+                updated = fbpanel.apply_song_equalizer(
+                    r["flashback"], r["uuid"],
+                    volume=gain,
+                    bass=float(bass_var.get()),
+                    mid=float(mid_var.get()),
+                    treble=float(treble_var.get()),
+                    normalize=bool(norm_var.get()),
+                )
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+                return
+            it["info"] = updated
+            self._vid_refresh_panels()
+            _redraw_meters()
+            status_var.set(f"Applied Volume & EQ to '{r['name']}' → {updated['loudness_label']}.")
+
+        def _equalise_items(indices: list[int]):
+            tgt = float(target_var.get())
+            ok_n = 0
+            skip_n = 0
+            for idx in indices:
+                if not (0 <= idx < len(items)):
+                    continue
+                it = items[idx]
+                r = it["row"]
+                try:
+                    updated = fbpanel.apply_song_equalizer(r["flashback"], r["uuid"], target_db=tgt)
+                    it["info"] = updated
+                    ok_n += 1
+                except Exception:
+                    skip_n += 1
+            self._vid_refresh_panels()
+            _load_editor_for(sel_idx[0])
+            msg = f"Equalised {ok_n} recording(s) to {tgt:.1f} dB!"
+            if skip_n:
+                msg += f" ({skip_n} could not be measured)"
+            status_var.set(msg)
+
+        _load_editor_for(sel_idx[0])
 
     def _vid_selected_panels(self) -> list[dict]:
         tree = getattr(self, "fb_panel_tree", None)
@@ -4534,6 +4856,7 @@ class App(ttk.Frame):
         ttk.Label(sact, text="Continuous Chapter Songs (span across clips seamlessly):",
                   font=("", 9, "bold")).pack(side="left", padx=(0, 8))
         ttk.Button(sact, text="+ Add chapter song…", command=self._mon_add_song).pack(side="left", padx=(0, 4))
+        ttk.Button(sact, text="Volume Equaliser…", command=self._mon_equaliser_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(sact, text="Remove song", command=self._mon_remove_song).pack(side="left")
 
         # Row 5: Chapter songs table
@@ -4944,6 +5267,118 @@ class App(ttk.Frame):
         self.mon_current["songs"] = [s for s in self.mon_current["songs"] if s["id"] != sid]
         mo.save_project(self.mon_current)
         self._mon_render_tables()
+
+    def _mon_equaliser_dialog(self) -> None:
+        """Visual Volume Equaliser & Loudness Matcher for Montage exported clips & chapter songs."""
+        from . import fbpanel, montage as mo
+        proj = self.mon_current
+        if not proj:
+            return
+        entries: list[dict] = []
+        for si, s in enumerate(proj.get("songs") or [], 1):
+            fp = s.get("file") or ""
+            if fp and os.path.isfile(fp):
+                meas = fbpanel.measure_media_loudness(fp, offset=float(s.get("offset") or 0.0))
+                entries.append({"kind": "song", "obj": s, "label": f"♪ Song {si}: {s.get('name') or os.path.basename(fp)}",
+                                "vol_key": "volume", "meas": meas})
+        for ci, c in enumerate(proj.get("clips") or [], 1):
+            vp = c.get("video_path") or ""
+            if vp and os.path.isfile(vp):
+                meas = fbpanel.measure_media_loudness(vp)
+                entries.append({"kind": "clip", "obj": c, "label": f"#{ci:02d} {c.get('title') or os.path.basename(vp)}",
+                                "vol_key": "game_volume", "meas": meas})
+        if not entries:
+            messagebox.showinfo(APP_NAME, "Add exported .mp4 clips or chapter songs to this Montage first.")
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Volume Equaliser — {proj['name']}")
+        win.transient(self.root)
+        win.minsize(780, 480)
+        win.geometry("860x520")
+        self._style_toplevel(win)
+        pal = _DARK if getattr(self, "dark_mode", False) else _LIGHT
+
+        body = ttk.Frame(win, padding=10)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1)
+
+        top = ttk.LabelFrame(body, text="Target Loudness across Montage clips & chapter songs", padding=(8, 6))
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        target_var = tk.DoubleVar(value=-18.0)
+
+        def _set_t(v: float):
+            target_var.set(v)
+            _draw()
+
+        ttk.Button(top, text="Background (-24 dB)", command=lambda: _set_t(-24.0)).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Balanced (-18 dB) ★", command=lambda: _set_t(-18.0)).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Loud (-14 dB)", command=lambda: _set_t(-14.0)).pack(side="left", padx=(0, 10))
+        ttk.Label(top, text="Target dB:").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(top, from_=-32.0, to=-8.0, increment=1.0, textvariable=target_var, width=6,
+                    command=lambda: _draw()).pack(side="left", padx=(0, 10))
+        ttk.Button(top, text="Equalise all to target", command=lambda: _equalise_all()).pack(side="left")
+
+        canvas = tk.Canvas(body, background=pal["field"], highlightthickness=1, highlightbackground=pal["border"])
+        canvas.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+
+        status_var = tk.StringVar(value="Comparing measured audio loudness across every clip and chapter song in this montage.")
+        bot = ttk.Frame(body)
+        bot.grid(row=2, column=0, sticky="ew")
+        ttk.Label(bot, textvariable=status_var, foreground=pal["muted"]).pack(side="left", fill="x", expand=True)
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
+
+        def _draw(*_args):
+            import math as _m
+            canvas.delete("all")
+            w = max(740, canvas.winfo_width() or 820)
+            row_h, top_p = 32, 24
+            x0, x1 = 290, max(510, w - 210)
+            tgt = float(target_var.get())
+            def _dx(db): return x0 + max(0.0, min(1.0, (db + 48.0) / 48.0)) * (x1 - x0)
+            for dt in (-48, -36, -24, -18, -14, -6, 0):
+                xt = _dx(dt)
+                canvas.create_text(xt, 11, text=str(dt), fill=pal["muted"], font=("Segoe UI", 8))
+                canvas.create_line(xt, top_p, xt, top_p + len(entries) * row_h, fill=pal["border"], dash=(2, 3))
+            for i, e in enumerate(entries):
+                y0 = top_p + i * row_h
+                y1 = y0 + row_h - 4
+                ym = (y0 + y1) / 2.0
+                canvas.create_text(10, ym, text=e["label"][:38], anchor="w", fill=pal["fg"], font=("Segoe UI", 8, "bold"))
+                canvas.create_rectangle(x0, y0 + 5, x1, y1 - 5, fill=pal["surface"], outline=pal["border"])
+                vol = float(e["obj"].get(e["vol_key"], 1.0))
+                meas = e["meas"]
+                if meas and vol > 0.001:
+                    out_rms = round(meas["rms_db"] + 20.0 * _m.log10(vol), 1)
+                    out_pk = round(min(0.0, meas["peak_db"] + 20.0 * _m.log10(vol)), 1)
+                    diff = out_rms - tgt
+                    col = pal["err"] if (out_pk > -1.0 or diff > 3.0) else (pal["accent"] if diff < -3.0 else pal["ok"])
+                    canvas.create_rectangle(x0 + 1, y0 + 6, max(x0 + 3, _dx(out_rms)), y1 - 6, fill=col, outline="")
+                    canvas.create_text(x1 + 10, ym, text=f"{out_rms:.1f} dB (vol {int(round(vol * 100))}%)",
+                                       anchor="w", fill=col, font=("Segoe UI", 8, "bold"))
+                else:
+                    canvas.create_text(x1 + 10, ym, text="Muted / silent", anchor="w", fill=pal["muted"], font=("Segoe UI", 8))
+            xt = _dx(tgt)
+            canvas.create_line(xt, top_p - 4, xt, top_p + len(entries) * row_h + 4, fill="#ffcc44", width=2, dash=(4, 2))
+
+        def _equalise_all():
+            tgt = float(target_var.get())
+            n = 0
+            for e in entries:
+                meas = e["meas"]
+                if not meas:
+                    continue
+                gain = fbpanel.recommended_gain_for_target(meas["rms_db"], meas["peak_db"], tgt)
+                e["obj"][e["vol_key"]] = round(min(2.0, gain), 3)
+                n += 1
+            mo.save_project(proj)
+            self._mon_render_tables()
+            _draw()
+            status_var.set(f"Equalised {n} item(s) in '{proj['name']}' to {tgt:.1f} dB!")
+
+        canvas.bind("<Configure>", _draw)
+        _draw()
 
     def _mon_render(self) -> None:
         from . import montage as mo

@@ -8015,3 +8015,63 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["MCSM_MONTAGES_DIR"] = old_m
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_volume_equalizer_and_loudness_matching(self):
+        import math, wave, struct as st_mod, zipfile
+        from mcsm import fbpanel
+        tmp = tempfile.mkdtemp()
+        try:
+            def _make_wav(path, amp: float):
+                sr = 22050
+                frames = sr  # 1 second
+                with wave.open(path, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    data = bytearray()
+                    for i in range(frames):
+                        s = int(max(-32767, min(32767, round(amp * 32767.0 * math.sin(2.0 * math.pi * 440.0 * i / sr)))))
+                        data += st_mod.pack("<h", s)
+                    wf.writeframes(bytes(data))
+
+            loud_wav = os.path.join(tmp, "loud.wav")
+            quiet_wav = os.path.join(tmp, "quiet.wav")
+            _make_wav(loud_wav, 0.85)   # ~ -4.4 dBFS RMS
+            _make_wav(quiet_wav, 0.12)  # ~ -21.4 dBFS RMS
+
+            m_loud = fbpanel.measure_wav_loudness(loud_wav)
+            m_quiet = fbpanel.measure_wav_loudness(quiet_wav)
+            self.assertIsNotNone(m_loud)
+            self.assertIsNotNone(m_quiet)
+            self.assertGreater(m_loud["rms_db"], m_quiet["rms_db"] + 12.0)
+
+            fb = os.path.join(tmp, "flashback")
+            os.makedirs(os.path.join(fb, "replays"), exist_ok=True)
+            for fn, uid, nm, wav_p in (
+                ("2025-11-11 15.19 — Loud (mcsm edit).zip", "ul", "Loud Clip", loud_wav),
+                ("2025-11-12 16.00 — Quiet (mcsm edit).zip", "uq", "Quiet Clip", quiet_wav),
+            ):
+                with zipfile.ZipFile(os.path.join(fb, "replays", fn), "w") as z:
+                    z.writestr("metadata.json", json.dumps({"uuid": uid, "name": nm, "total_ticks": 2000}))
+                fbpanel.save_panel(fb, uid, {
+                    "name": nm, "copy": True,
+                    "songs": [{"id": "s1", "name": os.path.basename(wav_p), "file": wav_p, "wav": wav_p, "volume": 0.5}],
+                })
+
+            # Equalise both clips to -18.0 dB target!
+            res_l = fbpanel.apply_song_equalizer(fb, "ul", target_db=-18.0, bass=2.5, mid=-1.0, treble=1.5, sync_timeline=False)
+            res_q = fbpanel.apply_song_equalizer(fb, "uq", target_db=-18.0, sync_timeline=False)
+            self.assertAlmostEqual(res_l["out_rms_db"], -18.0, delta=0.6)
+            self.assertAlmostEqual(res_q["out_rms_db"], -18.0, delta=0.6)
+            self.assertLessEqual(res_l["out_peak_db"], -0.9)
+            self.assertLessEqual(res_q["out_peak_db"], -0.9)
+            self.assertEqual((res_l["eq_bass"], res_l["eq_mid"], res_l["eq_treble"]), (2.5, -1.0, 1.5))
+
+            # Verify list_panels exposes loudness_label & EQ fields cleanly
+            rows = fbpanel.list_panels([{"path": fb, "name": "Flashback 1.21.10", "mc": "1.21.10"}])
+            by_u = {r["uuid"]: r for r in rows}
+            self.assertIn("-18.0 dB", by_u["ul"]["loudness_label"])
+            self.assertIn("-18.0 dB", by_u["uq"]["loudness_label"])
+            self.assertEqual(by_u["ul"]["eq_bass"], 2.5)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

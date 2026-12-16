@@ -1450,6 +1450,41 @@ public final class McsmPanel {
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("100%")) { setVolumeNow(doc, m, onTimeline, primaryTick, 100.0f); }
 
+        // Live Loudness Meter (VU bar) & 1-click Loudness Equaliser
+        AudioProcessor.LoudnessProfile lp = AudioProcessor.getOrMeasureLoudnessAsync(m);
+        if (lp != null) {
+            double[] ld = AudioProcessor.effectiveLoudness(lp, m, clipRelSec);
+            double liveDb = ld[0], avgDb = ld[1], peakDb = ld[2];
+            double showDb = liveDb > -79.0 ? liveDb : avgDb;
+            float frac = m.volume <= 0.0005 ? 0.0f : (float) Math.max(0.0, Math.min(1.0, (showDb + 48.0) / 48.0));
+            float mr, mg, mb;
+            if (m.volume <= 0.0005) { mr = 0.50f; mg = 0.55f; mb = 0.62f; }
+            else if (peakDb > -1.0 || avgDb > -11.0) { mr = 0.95f; mg = 0.35f; mb = 0.30f; }
+            else if (avgDb > -14.5) { mr = 0.96f; mg = 0.78f; mb = 0.28f; }
+            else if (avgDb < -25.0) { mr = 0.40f; mg = 0.72f; mb = 0.96f; }
+            else { mr = 0.35f; mg = 0.85f; mb = 0.48f; }
+            String meterOverlay = m.volume <= 0.0005
+                    ? "Muted"
+                    : String.format(Locale.ROOT, "Now %.1f dB | Avg %.1f dB | Peak %.1f dB",
+                            liveDb > -79.0 ? liveDb : avgDb, avgDb, peakDb);
+            ImGuiBridge.progressBar(frac, -1.0f, 16.0f, meterOverlay, mr, mg, mb);
+            ImGuiBridge.text("Equalise:");
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("BG -24dB")) {
+                equaliseVolumeToTarget(doc, m, lp, onTimeline, primaryTick, -24.0);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Balanced -18dB")) {
+                equaliseVolumeToTarget(doc, m, lp, onTimeline, primaryTick, -18.0);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Loud -14dB")) {
+                equaliseVolumeToTarget(doc, m, lp, onTimeline, primaryTick, -14.0);
+            }
+        } else {
+            ImGuiBridge.textColored(0.65f, 0.70f, 0.78f, 1.0f, "Loudness meter: analyzing audio...");
+        }
+
         float[] pan = {(float) m.pan};
         if (ImGuiBridge.sliderFloat("Pan (L -1 .. +1 R)", pan, -1.0f, 1.0f)) {
             WorldCaptionManager.pushUndo("Change pan");
@@ -1513,18 +1548,25 @@ public final class McsmPanel {
 
         // EQ, Speed & FX
         ImGuiBridge.separator();
-        ImGuiBridge.text("EQ, Speed & Effects:");
+        ImGuiBridge.text("3-Band Tone EQ, Speed & Effects:");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Flat EQ")) {
+            WorldCaptionManager.pushUndo("Reset EQ");
+            m.bass = 0.0; m.mid = 0.0; m.treble = 0.0;
+            WorldCaptionManager.markDirty();
+            scheduleAutoApply(m.id);
+        }
         float[] bass = {(float) m.bass};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Bass", bass, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.bass = Math.round(bass[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Bass", bass, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.bass = Math.round(bass[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
         ImGuiBridge.sameLine();
         float[] mid = {(float) m.mid};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Mid", mid, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.mid = Math.round(mid[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Mid", mid, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.mid = Math.round(mid[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
         ImGuiBridge.sameLine();
         float[] treble = {(float) m.treble};
         ImGuiBridge.setNextItemWidth(85f);
-        if (ImGuiBridge.sliderFloat("Treble", treble, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.treble = Math.round(treble[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.sliderFloat("Treble", treble, -12.0f, 12.0f)) { WorldCaptionManager.pushUndo("Change EQ"); m.treble = Math.round(treble[0] * 2.0) / 2.0; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
 
         float[] spd = {(float) m.speed};
         ImGuiBridge.setNextItemWidth(120f);
@@ -2265,6 +2307,23 @@ public final class McsmPanel {
         }
     }
 
+    private static void equaliseVolumeToTarget(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
+                                               AudioProcessor.LoudnessProfile lp,
+                                               boolean onTimeline, int primaryTick, double targetDb) {
+        if (lp == null) return;
+        WorldCaptionManager.pushUndo(String.format(Locale.ROOT, "Equalise to %.0f dB", targetDb));
+        m.measured_rms_db = lp.srcRmsDb;
+        m.measured_peak_db = lp.srcPeakDb;
+        m.volume = AudioProcessor.recommendedGainForTarget(lp, m, targetDb);
+        WorldCaptionManager.markDirty();
+        pendingAutoApplyAtMs = 0L;
+        timelineAudioMsg = String.format(Locale.ROOT, "Equalised to %.0f dB (Vol %.0f%%)", targetDb, gainToSliderPct(m.volume));
+        if (!audioRendering && FlashbackBridge.isTimelineAudioSupported()) {
+            if (onTimeline) renderAndPlaceOnTimeline(doc, m, 0, true, true);
+            else renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
+        }
+    }
+
     private static void applyPreset(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
                                     boolean onTimeline, int primaryTick,
                                     double vol, double fin, double fout,
@@ -2434,6 +2493,13 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("75%")) setVolumeNow(doc, m, true, clipStartTick, 75f);
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("100%")) setVolumeNow(doc, m, true, clipStartTick, 100f);
+            AudioProcessor.LoudnessProfile popLp = AudioProcessor.getOrMeasureLoudnessAsync(m);
+            if (popLp != null) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Match -18dB")) {
+                    equaliseVolumeToTarget(doc, m, popLp, true, clipStartTick, -18.0);
+                }
+            }
 
             // 4) Quick Fades & Ducking (auto-applies live)
             ImGuiBridge.textColored(1.0f, 0.86f, 0.40f, 1.0f, String.format(Locale.ROOT, "Fades (In %.1fs / Out %.1fs):", m.fade_in, m.fade_out));

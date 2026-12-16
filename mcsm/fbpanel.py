@@ -21,12 +21,15 @@ and music you already created in Flashback.
 
 from __future__ import annotations
 
+import array
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 import uuid as uuid_mod
 import wave
 import zipfile
@@ -250,6 +253,7 @@ def build_music_entry(song_path: str, flashback_dir: str, *, bpm: float | None =
     except Exception:
         timeline_file = wav_path if os.path.isfile(wav_path) else src
 
+    wav_info = measure_wav_loudness(wav_path, offset=float(offset)) if os.path.isfile(wav_path) else None
     return {
         "id": uuid_mod.uuid4().hex[:8],
         "track_name": "mcsm music",
@@ -265,9 +269,320 @@ def build_music_entry(song_path: str, flashback_dir: str, *, bpm: float | None =
         "until": None if until is None else round(float(until), 3),
         "duration": None if dur is None else round(float(dur), 3),
         "volume": round(max(0.0, min(2.0, float(volume))), 3),
+        "measured_rms_db": wav_info["rms_db"] if wav_info else None,
+        "measured_peak_db": wav_info["peak_db"] if wav_info else None,
         "added_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "beats": beats,
     }
+
+
+# ---------------------------------------------------------------------------
+# Loudness Metering & Cross-Clip Volume Equaliser (pure Python + ffmpeg fallback)
+# ---------------------------------------------------------------------------
+
+LOUDNESS_TARGETS = (
+    ("Background (-24 dB)", -24.0),
+    ("Balanced (-18 dB)", -18.0),
+    ("Loud / Punchy (-14 dB)", -14.0),
+)
+
+_LOUDNESS_CACHE: dict[tuple, dict | None] = {}
+_RE_MEAN_VOL = re.compile(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB")
+_RE_MAX_VOL = re.compile(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB")
+
+
+def gain_to_slider_pct(gain: float) -> float:
+    """Perceptual audio taper matching in-game mcsm-link (``gain = (pct/100)^2.5``)."""
+    g = max(0.0, min(1.0, float(gain or 0.0)))
+    return round((g ** (1.0 / 2.5)) * 100.0 * 2.0) / 2.0
+
+
+def slider_pct_to_gain(pct: float) -> float:
+    """Inverse of :func:`gain_to_slider_pct`."""
+    p = max(0.0, min(100.0, float(pct or 0.0))) / 100.0
+    if p <= 0.001:
+        return 0.0
+    return round(p ** 2.5, 4)
+
+
+def measure_wav_loudness(wav_path: str, *, offset: float = 0.0, clip_length: float = 0.0,
+                         speed: float = 1.0) -> dict | None:
+    """Fast pure-Python RMS & Peak dBFS measurement for a 16-bit PCM WAV segment (cached)."""
+    if not wav_path or not os.path.isfile(wav_path):
+        return None
+    try:
+        st = os.stat(wav_path)
+    except OSError:
+        return None
+    key = ("wav", os.path.abspath(wav_path).lower(), st.st_size, int(st.st_mtime),
+           round(max(0.0, float(offset or 0.0)), 1), round(max(0.0, float(clip_length or 0.0)), 1))
+    if key in _LOUDNESS_CACHE:
+        return _LOUDNESS_CACHE[key]
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            if wf.getcomptype() != "NONE" or wf.getsampwidth() != 2:
+                _LOUDNESS_CACHE[key] = None
+                return None
+            nch = max(1, wf.getnchannels())
+            sr = max(1, wf.getframerate())
+            total = wf.getnframes()
+            start_f = max(0, min(total, int(round(max(0.0, float(offset or 0.0)) * sr))))
+            if clip_length and float(clip_length) > 0.05:
+                want_f = max(1, int(round(float(clip_length) * sr * max(0.5, float(speed or 1.0)))))
+                count_f = min(total - start_f, want_f)
+            else:
+                count_f = total - start_f
+            if count_f <= 0:
+                _LOUDNESS_CACHE[key] = None
+                return None
+            wf.setpos(start_f)
+            # Stride reads across ~32 windows for long songs so even a 10-min WAV measures in <10ms
+            sum_sq = 0.0
+            peak = 0
+            n_samples = 0
+            chunk_frames = 4096
+            if count_f <= 200_000:
+                rem = count_f
+                while rem > 0:
+                    raw = wf.readframes(min(chunk_frames, rem))
+                    if not raw:
+                        break
+                    samples = array.array("h")
+                    samples.frombytes(raw)
+                    if sys.byteorder == "big":
+                        samples.byteswap()
+                    for s in samples:
+                        a = -s if s < 0 else s
+                        if a > peak:
+                            peak = a
+                        sum_sq += s * s
+                    n_samples += len(samples)
+                    rem -= len(raw) // (nch * 2)
+            else:
+                windows = 32
+                win_frames = min(4096, count_f // windows)
+                step = max(win_frames, (count_f - win_frames) // max(1, windows - 1))
+                for w in range(windows):
+                    pos = start_f + w * step
+                    if pos >= total:
+                        break
+                    wf.setpos(pos)
+                    raw = wf.readframes(min(win_frames, total - pos))
+                    if not raw:
+                        break
+                    samples = array.array("h")
+                    samples.frombytes(raw)
+                    if sys.byteorder == "big":
+                        samples.byteswap()
+                    for s in samples:
+                        a = -s if s < 0 else s
+                        if a > peak:
+                            peak = a
+                        sum_sq += s * s
+                    n_samples += len(samples)
+        if n_samples <= 0:
+            res = None
+        else:
+            rms = math.sqrt(sum_sq / n_samples) / 32768.0
+            pk = peak / 32768.0
+            rms_db = round(max(-80.0, 20.0 * math.log10(max(rms, 1e-4))), 1)
+            peak_db = round(max(-80.0, 20.0 * math.log10(max(pk, 1e-4))), 1)
+            res = {"rms_db": rms_db, "peak_db": peak_db}
+    except (wave.Error, EOFError, OSError, ValueError):
+        res = None
+    _LOUDNESS_CACHE[key] = res
+    return res
+
+
+def measure_media_loudness(path: str, *, offset: float = 0.0, clip_length: float = 0.0) -> dict | None:
+    """Measure average (RMS) & Peak dBFS of any audio or video file (WAV in pure Python, else ffmpeg)."""
+    if not path or not os.path.isfile(path):
+        return None
+    if path.lower().endswith(".wav"):
+        r = measure_wav_loudness(path, offset=offset, clip_length=clip_length)
+        if r is not None:
+            return r
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = ("ff", os.path.abspath(path).lower(), st.st_size, int(st.st_mtime),
+           round(max(0.0, float(offset or 0.0)), 1), round(max(0.0, float(clip_length or 0.0)), 1))
+    if key in _LOUDNESS_CACHE:
+        return _LOUDNESS_CACHE[key]
+    from . import videotext as vt
+    ff = vt.find_tool("ffmpeg") or shutil.which("ffmpeg")
+    if not ff:
+        _LOUDNESS_CACHE[key] = None
+        return None
+    cmd = [ff, "-hide_banner", "-nostats"]
+    if offset and float(offset) > 0.05:
+        cmd += ["-ss", f"{float(offset):.2f}"]
+    if clip_length and float(clip_length) > 0.05:
+        cmd += ["-t", f"{float(clip_length):.2f}"]
+    cmd += ["-i", os.path.abspath(path), "-vn", "-af", "volumedetect", "-f", "null", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        stderr = proc.stderr or ""
+        mm = _RE_MEAN_VOL.search(stderr)
+        mp = _RE_MAX_VOL.search(stderr)
+        if mm:
+            res = {
+                "rms_db": round(float(mm.group(1)), 1),
+                "peak_db": round(float(mp.group(1)), 1) if mp else 0.0,
+            }
+        else:
+            res = None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        res = None
+    _LOUDNESS_CACHE[key] = res
+    return res
+
+
+def recommended_gain_for_target(src_rms_db: float, src_peak_db: float, target_rms_db: float = -18.0, *,
+                                normalize: bool = False, max_peak_db: float = -1.0) -> float:
+    """Compute linear ``volume`` gain so output average loudness hits *target_rms_db* without clipping."""
+    norm_db = 0.0
+    if normalize and src_peak_db > -60.0:
+        norm_db = min(12.0, (20.0 * math.log10(0.92)) - src_peak_db)
+    base_rms = src_rms_db + norm_db
+    base_peak = src_peak_db + norm_db
+    needed_db = float(target_rms_db) - base_rms
+    if base_peak + needed_db > max_peak_db:
+        needed_db = max_peak_db - base_peak
+    gain = 10.0 ** (needed_db / 20.0)
+    return round(max(0.01, min(2.0, gain)), 4)
+
+
+def song_loudness_info(song: dict | None, *, allow_ffmpeg: bool = False) -> dict:
+    """Compute effective output loudness (dBFS), slider %, and EQ summary for a sidecar song dict."""
+    empty = {
+        "has_song": False,
+        "volume": 0.0,
+        "vol_pct": 0.0,
+        "src_rms_db": None,
+        "src_peak_db": None,
+        "out_rms_db": None,
+        "out_peak_db": None,
+        "eq_bass": 0.0,
+        "eq_mid": 0.0,
+        "eq_treble": 0.0,
+        "normalize": False,
+        "loudness_label": "—",
+    }
+    if not isinstance(song, dict) or not (song.get("file") or song.get("wav") or song.get("name")):
+        return empty
+    vol = max(0.0, min(3.0, float(song.get("volume") if song.get("volume") is not None else 1.0)))
+    pct = gain_to_slider_pct(min(1.0, vol))
+    norm = bool(song.get("normalize", False))
+    bass = float(song.get("bass") or 0.0)
+    mid = float(song.get("mid") or 0.0)
+    treble = float(song.get("treble") or 0.0)
+
+    src_rms = song.get("measured_rms_db")
+    src_peak = song.get("measured_peak_db")
+    if not isinstance(src_rms, (int, float)) or not isinstance(src_peak, (int, float)):
+        off = float(song.get("offset") or 0.0)
+        clen = float(song.get("clip_length") or 0.0)
+        spd = float(song.get("speed") or 1.0)
+        wav = str(song.get("wav") or "")
+        meas = measure_wav_loudness(wav, offset=off, clip_length=clen, speed=spd) if wav else None
+        if meas is None and allow_ffmpeg:
+            fp = str(song.get("file") or wav)
+            meas = measure_media_loudness(fp, offset=off, clip_length=clen)
+        if meas is not None:
+            src_rms, src_peak = meas["rms_db"], meas["peak_db"]
+        else:
+            src_rms = src_peak = None
+    else:
+        src_rms, src_peak = float(src_rms), float(src_peak)
+
+    if vol <= 0.0005:
+        out_rms = out_peak = None
+        lbl = "Muted (0%)"
+    elif src_rms is not None and src_peak is not None:
+        norm_db = min(12.0, (20.0 * math.log10(0.92)) - src_peak) if (norm and src_peak > -60.0) else 0.0
+        vol_db = 20.0 * math.log10(vol)
+        out_rms = round(src_rms + norm_db + vol_db, 1)
+        out_peak = round(min(0.0, src_peak + norm_db + vol_db), 1)
+        lbl = f"{out_rms:.1f} dB ({int(round(pct))}%)"
+    else:
+        vol_db = 20.0 * math.log10(vol)
+        out_rms = None
+        out_peak = None
+        lbl = f"{int(round(pct))}% ({vol_db:+.0f} dB)"
+
+    return {
+        "has_song": True,
+        "volume": vol,
+        "vol_pct": pct,
+        "src_rms_db": src_rms,
+        "src_peak_db": src_peak,
+        "out_rms_db": out_rms,
+        "out_peak_db": out_peak,
+        "eq_bass": bass,
+        "eq_mid": mid,
+        "eq_treble": treble,
+        "normalize": norm,
+        "loudness_label": lbl,
+    }
+
+
+def apply_song_equalizer(flashback_dir: str, uid: str, *, volume: float | None = None,
+                         bass: float | None = None, mid: float | None = None, treble: float | None = None,
+                         normalize: bool | None = None, target_db: float | None = None,
+                         sync_timeline: bool = True) -> dict:
+    """Update a replay's music volume / 3-band EQ / target loudness in its sidecar & Flashback timeline."""
+    doc = read_panel(flashback_dir, uid)
+    songs = [s for s in (doc.get("songs") or []) if isinstance(s, dict)]
+    mus = songs[0] if songs else (doc.get("music") if isinstance(doc.get("music"), dict) else None)
+    if mus is None:
+        raise ValueError("This replay has no song attached.")
+
+    # Ensure we have source loudness if targeting a dB level
+    info = song_loudness_info(mus, allow_ffmpeg=True)
+    if info["src_rms_db"] is not None:
+        mus["measured_rms_db"] = info["src_rms_db"]
+        mus["measured_peak_db"] = info["src_peak_db"]
+
+    if normalize is not None:
+        mus["normalize"] = bool(normalize)
+    if bass is not None:
+        mus["bass"] = round(max(-12.0, min(12.0, float(bass))), 1)
+    if mid is not None:
+        mus["mid"] = round(max(-12.0, min(12.0, float(mid))), 1)
+    if treble is not None:
+        mus["treble"] = round(max(-12.0, min(12.0, float(treble))), 1)
+
+    if target_db is not None:
+        if info["src_rms_db"] is None or info["src_peak_db"] is None:
+            raise ValueError(f"Could not measure audio loudness for '{mus.get('name') or 'song'}'.")
+        mus["volume"] = recommended_gain_for_target(
+            info["src_rms_db"], info["src_peak_db"], float(target_db),
+            normalize=bool(mus.get("normalize", False)),
+        )
+    elif volume is not None:
+        mus["volume"] = round(max(0.0, min(2.0, float(volume))), 4)
+
+    # Re-render Flashback timeline audio file if an edit exists so changes apply immediately!
+    src_file = str(mus.get("wav") or mus.get("file") or "")
+    if sync_timeline and src_file and os.path.isfile(src_file):
+        from . import videomusic as vm
+        audio_dir = os.path.join(fbm.mcsm_dir(flashback_dir), "audio")
+        try:
+            mus["timeline_file"] = vm.song_copy(src_file, float(mus.get("offset") or 0.0), audio_dir, mus)
+            _sync_edit_audio_track(flashback_dir, uid, mus["timeline_file"], float(mus.get("start") or 0.0))
+        except Exception:
+            pass
+
+    doc["music"] = mus
+    if songs:
+        songs[0] = mus
+        doc["songs"] = songs
+    else:
+        doc["songs"] = [mus]
+    save_panel(flashback_dir, uid, doc)
+    return song_loudness_info(mus, allow_ffmpeg=False)
 
 
 def _fmt_ticks(ticks: int | None) -> str:
@@ -695,6 +1010,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
             note_txt = str(doc.get("note") or "").strip()
             status_txt = str(doc.get("status") or "").strip()
             exported_file = str(doc.get("exported_file") or "").strip()
+            loud = song_loudness_info(mus, allow_ffmpeg=False)
             try:
                 seq_ord = max(0, min(999, int(doc.get("seq_order") or 0)))
             except (TypeError, ValueError):
@@ -714,6 +1030,17 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "copy": bool(reg.get(uid) or doc.get("copy")),
                 "has_music": bool(mus),
                 "music_name": mname,
+                "loudness_label": loud["loudness_label"],
+                "out_rms_db": loud["out_rms_db"],
+                "out_peak_db": loud["out_peak_db"],
+                "src_rms_db": loud["src_rms_db"],
+                "src_peak_db": loud["src_peak_db"],
+                "vol_pct": loud["vol_pct"],
+                "song_volume": loud["volume"],
+                "eq_bass": loud["eq_bass"],
+                "eq_mid": loud["eq_mid"],
+                "eq_treble": loud["eq_treble"],
+                "song_normalize": loud["normalize"],
                 "song_key": s_key,
                 "song_start_sec": s_start,
                 "song_end_sec": s_end,

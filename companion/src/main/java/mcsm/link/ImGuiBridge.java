@@ -53,6 +53,9 @@ public final class ImGuiBridge {
     private static Method mInputText;
     private static Method mInputTextMultiline;
     private static Method mSelectable;
+    private static Method mProgressBar;
+    private static Method mPushStyleColor;
+    private static Method mPopStyleColor;
     private static Method mPushIDInt;
     private static Method mPopID;
     private static Method mGetIO;
@@ -115,6 +118,11 @@ public final class ImGuiBridge {
                 mInputText = cImGui.getMethod("inputText", String.class, cImString);
                 mInputTextMultiline = cImGui.getMethod("inputTextMultiline", String.class, cImString, float.class, float.class);
                 mSelectable = cImGui.getMethod("selectable", String.class, boolean.class);
+                try {
+                    mProgressBar = cImGui.getMethod("progressBar", float.class, float.class, float.class, String.class);
+                    mPushStyleColor = cImGui.getMethod("pushStyleColor", int.class, float.class, float.class, float.class, float.class);
+                    mPopStyleColor = cImGui.getMethod("popStyleColor");
+                } catch (Throwable ignored) {}
                 mPushIDInt = cImGui.getMethod("pushID", int.class);
                 mPopID = cImGui.getMethod("popID");
                 try {
@@ -243,6 +251,36 @@ public final class ImGuiBridge {
     public static boolean inputText(String label, Object imStr) { return callBool(mInputText, label, imStr); }
     public static boolean inputTextMultiline(String label, Object imStr, float w, float h) { return callBool(mInputTextMultiline, label, imStr, w, h); }
     public static boolean selectable(String label, boolean selected) { return callBool(mSelectable, label, selected); }
+
+    /** Renders a coloured horizontal level/progress bar (e.g. live audio loudness VU meter). */
+    public static void progressBar(float fraction, float width, float height, String overlay, float r, float g, float b) {
+        float f = Math.max(0.0f, Math.min(1.0f, fraction));
+        String ov = overlay == null ? "" : overlay;
+        if (mProgressBar != null) {
+            boolean pushed = false;
+            try {
+                if (mPushStyleColor != null && mPopStyleColor != null) {
+                    // ImGuiCol_PlotHistogram = 42 in Dear ImGui 1.89+
+                    mPushStyleColor.invoke(null, 42, r, g, b, 1.0f);
+                    pushed = true;
+                }
+                mProgressBar.invoke(null, f, width, height, ov);
+            } catch (Throwable ignored) {
+                textColored(r, g, b, 1.0f, ov);
+            } finally {
+                if (pushed) {
+                    try { mPopStyleColor.invoke(null); } catch (Throwable ignored) {}
+                }
+            }
+            return;
+        }
+        int filled = Math.round(f * 18.0f);
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < 18; i++) sb.append(i < filled ? '|' : '.');
+        sb.append("] ").append(ov);
+        textColored(r, g, b, 1.0f, sb.toString());
+    }
+
     public static void pushID(int id) { callVoid(mPushIDInt, id); }
     public static void popID() { callVoid(mPopID); }
 

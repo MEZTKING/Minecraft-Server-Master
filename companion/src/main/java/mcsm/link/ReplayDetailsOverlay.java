@@ -81,6 +81,7 @@ public final class ReplayDetailsOverlay {
         public String songName = "";
         public String songPart = "";
         public String songFull = "";
+        public String loudnessLabel = "";
         public boolean isContinued = false;
         public String continuedFrom = "";
 
@@ -177,7 +178,8 @@ public final class ReplayDetailsOverlay {
                 out.append(styled("\nExport: " + info.exportRange, 0xD8E2F0));
             }
             if (!info.songFull.isEmpty()) {
-                out.append(styled("\nSong: " + info.songFull, 0xFFD966));
+                String ld = info.loudnessLabel.isEmpty() ? "" : (" (" + info.loudnessLabel + ")");
+                out.append(styled("\nSong: " + info.songFull + ld, 0xFFD966));
             }
             if (!info.continuedFrom.isEmpty()) {
                 out.append(styled("\nContinued from: " + shortReplayName(info.continuedFrom, 34), 0x88DDFF));
@@ -252,7 +254,8 @@ public final class ReplayDetailsOverlay {
                 }
                 if (!info.songFull.isEmpty()) {
                     String prefix = info.isContinued ? "\u21AA " : "";
-                    addWrapped(lines, font, "Song: " + prefix + info.songFull, maxW, 0xFFFFD966);
+                    String ld = info.loudnessLabel.isEmpty() ? "" : (" (" + info.loudnessLabel + ")");
+                    addWrapped(lines, font, "Song: " + prefix + info.songFull + ld, maxW, 0xFFFFD966);
                 }
                 if (!info.continuedFrom.isEmpty()) {
                     addWrapped(lines, font, "From: " + shortReplayName(info.continuedFrom, 32), maxW, 0xFF88DDFF);
@@ -455,6 +458,19 @@ public final class ReplayDetailsOverlay {
             String durStr = (primarySong.duration != null && primarySong.duration > 0)
                     ? (" / " + fmtSongSec(primarySong.duration)) : "";
             info.songFull = shortSongTitle(info.songName, 26) + " [" + info.songPart + durStr + "]";
+            if (primarySong.volume <= 0.0005) {
+                info.loudnessLabel = "Muted";
+            } else if (primarySong.measured_rms_db != null) {
+                double normDb = 0.0;
+                if (primarySong.normalize && primarySong.measured_peak_db != null && primarySong.measured_peak_db > -60.0) {
+                    normDb = Math.min(12.0, (20.0 * Math.log10(0.92)) - primarySong.measured_peak_db);
+                }
+                double outDb = primarySong.measured_rms_db + normDb + 20.0 * Math.log10(primarySong.volume);
+                info.loudnessLabel = String.format(Locale.ROOT, "%.0f dB", outDb);
+            } else {
+                long pct = Math.round(Math.pow(Math.max(0.0, Math.min(1.0, primarySong.volume)), 1.0 / 2.5) * 100.0);
+                info.loudnessLabel = pct + "%";
+            }
         }
 
         return info;

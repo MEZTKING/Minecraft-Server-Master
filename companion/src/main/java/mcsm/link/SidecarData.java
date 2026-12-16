@@ -242,6 +242,8 @@ public final class SidecarData {
         public String muffle = "off";     // off, light, heavy
         public double reverb = 0.0;       // 0.0 .. 1.0
         public boolean normalize = false;
+        public Double measured_rms_db = null;
+        public Double measured_peak_db = null;
         public String added_at = "";
         public double last_split_sec = -1.0; // remembered non-destructive split/cut point in song seconds
         public int last_split_tick = -1;     // remembered timeline tick of last split/cut

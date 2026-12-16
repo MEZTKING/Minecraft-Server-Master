@@ -69,6 +69,11 @@ public final class UiTooltips {
         EXACT.put("50%", "Set song volume to 50% (comfortable montage level) and update the timeline immediately.");
         EXACT.put("75%", "Set song volume to 75% (prominent music) and update the timeline immediately.");
         EXACT.put("100%", "Set song volume to 100% (full original loudness) and update the timeline immediately.");
+        EXACT.put("BG -24dB", "Auto-match this song's actual loudness to -24 dB (soft background music level across clips) without clipping.");
+        EXACT.put("Balanced -18dB", "Auto-match this song's actual loudness to -18 dB (recommended consistent montage music level across all clips) without clipping.");
+        EXACT.put("Loud -14dB", "Auto-match this song's actual loudness to -14 dB (punchy hype/action loudness) without clipping.");
+        EXACT.put("Match -18dB", "Auto-match this song's actual loudness to -18 dB (consistent balanced loudness across clips) and update timeline immediately.");
+        EXACT.put("Flat EQ", "Reset Bass, Mid, and Treble 3-band EQ sliders back to 0.0 dB and update the timeline.");
         EXACT.put("Smooth", "Use an S-curve cosine fade for the smoothest volume fade-in/out.");
         EXACT.put("Linear", "Use a straight-line linear volume fade-in/out.");
         EXACT.put("Exp", "Use an exponential fade curve (stays louder longer, then drops quickly).");

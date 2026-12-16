@@ -10,6 +10,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -39,6 +44,8 @@ public final class AudioProcessor {
         double durationSec = 0.0;
         double bpm = 120.0;
         double firstBeat = 0.0;
+        double srcRmsDb = -16.0;
+        double srcPeakDb = -1.0;
         try (AudioInputStream raw = AudioSystem.getAudioInputStream(wavPath.toFile())) {
             AudioFormat base = raw.getFormat();
             AudioFormat pcmFmt = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED, base.getSampleRate(),
@@ -52,6 +59,9 @@ public final class AudioProcessor {
                 double[] detected = detectTempoSimple(bytes, ch, sr);
                 bpm = detected[0];
                 firstBeat = detected[1];
+                double[] ld = measurePcmRmsPeak(bytes, ch);
+                srcRmsDb = ld[0];
+                srcPeakDb = ld[1];
             }
         }
 
@@ -69,6 +79,8 @@ public final class AudioProcessor {
         // Start newly added songs at a comfortable montage level (~55% on perceptual bar = ~0.22 gain / -13 dB)
         // instead of ear-blasting full-scale 0 dBFS mastered loudness.
         cfg.volume = 0.22;
+        cfg.measured_rms_db = srcRmsDb;
+        cfg.measured_peak_db = srcPeakDb;
         cfg.added_at = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
         rebuildBeats(cfg);
         return cfg;
@@ -371,6 +383,29 @@ public final class AudioProcessor {
             applyStereoReverb(ch, sampleRate, (float) Math.min(1.0, m.reverb));
         }
 
+        // Measure pre-volume source RMS & Peak dBFS so MCSM Desktop & In-Game Equaliser know true loudness
+        {
+            double sSum = 0.0;
+            float sPk = 0.0001f;
+            int step = Math.max(1, outFrames / 200000);
+            long cnt = 0L;
+            for (int c = 0; c < 2; c++) {
+                float[] buf = ch[c];
+                for (int i = 0; i < outFrames; i += step) {
+                    float v = buf[i];
+                    float a = Math.abs(v);
+                    if (a > sPk) sPk = a;
+                    sSum += (double) v * (double) v;
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                double rms = Math.sqrt(sSum / cnt);
+                m.measured_rms_db = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(rms, 1e-4))) * 10.0) / 10.0;
+                m.measured_peak_db = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(sPk, 1e-4))) * 10.0) / 10.0;
+            }
+        }
+
         // Optional normalization
         float normGain = 1.0f;
         if (m.normalize) {
@@ -590,5 +625,205 @@ public final class AudioProcessor {
                 buf[i] = (float) y0;
             }
         }
+    }
+
+    // --- Live Loudness Metering & Equalisation --------------------------------------------------------
+
+    public static final class LoudnessProfile {
+        public final double srcRmsDb;
+        public final double srcPeakDb;
+        public final float[] envDb;      // source RMS dBFS every envStepSec seconds
+        public final double envStepSec;
+        public final double clipDurSec;
+
+        public LoudnessProfile(double srcRmsDb, double srcPeakDb, float[] envDb, double envStepSec, double clipDurSec) {
+            this.srcRmsDb = srcRmsDb;
+            this.srcPeakDb = srcPeakDb;
+            this.envDb = envDb;
+            this.envStepSec = envStepSec;
+            this.clipDurSec = clipDurSec;
+        }
+    }
+
+    private static final Map<String, LoudnessProfile> LOUDNESS_CACHE = new ConcurrentHashMap<>();
+    private static final Set<String> LOUDNESS_IN_FLIGHT = ConcurrentHashMap.newKeySet();
+    private static final ExecutorService LOUDNESS_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mcsm-loudness");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static double[] measurePcmRmsPeak(byte[] pcm, int ch) {
+        int totalSamples = pcm.length / 2;
+        if (totalSamples <= 0) return new double[]{-60.0, -60.0};
+        int step = Math.max(1, totalSamples / 300000);
+        double sumSq = 0.0;
+        int peak = 0;
+        long cnt = 0L;
+        for (int i = 0; i < totalSamples; i += step) {
+            int s = readShort(pcm, i * 2);
+            int a = Math.abs(s);
+            if (a > peak) peak = a;
+            double f = s / 32768.0;
+            sumSq += f * f;
+            cnt++;
+        }
+        double rms = Math.sqrt(sumSq / Math.max(1L, cnt));
+        double pk = peak / 32768.0;
+        double rmsDb = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(rms, 1e-4))) * 10.0) / 10.0;
+        double pkDb = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(pk, 1e-4))) * 10.0) / 10.0;
+        return new double[]{rmsDb, pkDb};
+    }
+
+    /**
+     * Non-blocking cached loudness & 100ms VU envelope analyzer for a song segment.
+     * Returns immediately with cached profile, or schedules a fast background read on first call.
+     */
+    public static LoudnessProfile getOrMeasureLoudnessAsync(SidecarData.MusicConfig m) {
+        if (m == null) return null;
+        String srcPath = m.playablePath();
+        if (srcPath == null || srcPath.isBlank()) return null;
+        long offQ = Math.round(Math.max(0.0, m.offset) * 10.0);
+        long lenQ = Math.round(Math.max(0.0, m.clip_length) * 10.0);
+        long spdQ = Math.round(Math.max(0.5, m.speed) * 20.0);
+        String key = srcPath + "|" + offQ + "|" + lenQ + "|" + spdQ;
+        LoudnessProfile cached = LOUDNESS_CACHE.get(key);
+        if (cached != null) return cached;
+        if (LOUDNESS_IN_FLIGHT.add(key)) {
+            final double fOff = Math.max(0.0, m.offset);
+            final double fLen = Math.max(0.0, m.clip_length);
+            final double fSpd = Math.max(0.5, m.speed);
+            LOUDNESS_EXEC.submit(() -> {
+                try {
+                    LoudnessProfile p = computeLoudnessProfile(Path.of(srcPath), fOff, fLen, fSpd);
+                    if (p != null) {
+                        LOUDNESS_CACHE.put(key, p);
+                        if (m.measured_rms_db == null) m.measured_rms_db = p.srcRmsDb;
+                        if (m.measured_peak_db == null) m.measured_peak_db = p.srcPeakDb;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    LOUDNESS_IN_FLIGHT.remove(key);
+                }
+            });
+        }
+        return null;
+    }
+
+    private static LoudnessProfile computeLoudnessProfile(Path wavPath, double offsetSec, double clipLenSec, double speed) {
+        if (wavPath == null || !Files.isRegularFile(wavPath)) return null;
+        try (AudioInputStream raw = AudioSystem.getAudioInputStream(wavPath.toFile())) {
+            AudioFormat base = raw.getFormat();
+            AudioFormat pcmFmt = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED, base.getSampleRate(),
+                    16, base.getChannels(), base.getChannels() * 2, base.getSampleRate(), false);
+            byte[] bytes;
+            try (AudioInputStream dec = AudioSystem.getAudioInputStream(pcmFmt, raw)) {
+                bytes = dec.readAllBytes();
+            }
+            int ch = Math.max(1, pcmFmt.getChannels());
+            float sr = Math.max(1f, pcmFmt.getSampleRate());
+            int frameBytes = ch * 2;
+            int totalFrames = bytes.length / frameBytes;
+            int startFrame = Math.max(0, Math.min(totalFrames, (int) Math.round(offsetSec * sr)));
+            int avail = totalFrames - startFrame;
+            if (avail <= 0) return null;
+            int segFrames = clipLenSec > 0.05
+                    ? Math.min(avail, Math.max(1, (int) Math.round(clipLenSec * sr * speed)))
+                    : avail;
+
+            double stepSec = 0.1; // 100ms bins for smooth live VU metering
+            int binFrames = Math.max(1, (int) Math.round(stepSec * sr * speed));
+            int nBins = Math.max(1, (segFrames + binFrames - 1) / binFrames);
+            float[] envDb = new float[nBins];
+            double totalSumSq = 0.0;
+            long totalCnt = 0L;
+            int globalPeak = 0;
+
+            for (int b = 0; b < nBins; b++) {
+                int f0 = startFrame + b * binFrames;
+                int f1 = Math.min(startFrame + segFrames, f0 + binFrames);
+                int stride = Math.max(1, (f1 - f0) / 160);
+                double binSq = 0.0;
+                int binCnt = 0;
+                for (int f = f0; f < f1; f += stride) {
+                    int off = f * frameBytes;
+                    int sL = readShort(bytes, off);
+                    int sR = ch >= 2 ? readShort(bytes, off + 2) : sL;
+                    int a = Math.max(Math.abs(sL), Math.abs(sR));
+                    if (a > globalPeak) globalPeak = a;
+                    double l = sL / 32768.0, r = sR / 32768.0;
+                    double e = 0.5 * (l * l + r * r);
+                    binSq += e;
+                    totalSumSq += e;
+                    binCnt++;
+                    totalCnt++;
+                }
+                double bRms = Math.sqrt(binSq / Math.max(1, binCnt));
+                envDb[b] = (float) Math.max(-80.0, 20.0 * Math.log10(Math.max(bRms, 1e-4)));
+            }
+            double srcRms = Math.sqrt(totalSumSq / Math.max(1L, totalCnt));
+            double srcPk = globalPeak / 32768.0;
+            double srcRmsDb = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(srcRms, 1e-4))) * 10.0) / 10.0;
+            double srcPkDb = Math.round(Math.max(-80.0, 20.0 * Math.log10(Math.max(srcPk, 1e-4))) * 10.0) / 10.0;
+            double clipDur = segFrames / (sr * speed);
+            return new LoudnessProfile(srcRmsDb, srcPkDb, envDb, stepSec, clipDur);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Computes live output loudness at {@code clipRelSec}, average output dBFS, and peak output dBFS
+     * accounting for volume, peak normalize, fade-in/out, and ducking regions.
+     */
+    public static double[] effectiveLoudness(LoudnessProfile p, SidecarData.MusicConfig m, double clipRelSec) {
+        if (p == null || m == null || m.volume <= 0.0005) {
+            return new double[]{-80.0, -80.0, -80.0};
+        }
+        double normDb = 0.0;
+        if (m.normalize && p.srcPeakDb > -60.0) {
+            normDb = Math.min(12.0, (20.0 * Math.log10(0.92)) - p.srcPeakDb);
+        }
+        double gainDb = 20.0 * Math.log10(Math.max(1e-4, m.volume)) + normDb;
+        double avgDb = Math.max(-80.0, Math.min(0.0, p.srcRmsDb + gainDb));
+        double peakDb = Math.max(-80.0, Math.min(0.0, p.srcPeakDb + gainDb));
+
+        double liveDb = -80.0;
+        if (p.envDb != null && p.envDb.length > 0 && clipRelSec >= 0.0) {
+            double t = m.loop && p.clipDurSec > 0.1 ? (clipRelSec % p.clipDurSec) : clipRelSec;
+            int bin = (int) Math.floor(t / Math.max(0.01, p.envStepSec));
+            if (bin >= 0 && bin < p.envDb.length) {
+                float env = 1.0f;
+                if (m.fade_in > 0.01 && clipRelSec < m.fade_in) {
+                    env *= fadeShape((float) (clipRelSec / m.fade_in), m.fade_curve);
+                }
+                if (m.fade_out > 0.01 && p.clipDurSec > 0.1 && clipRelSec > p.clipDurSec - m.fade_out) {
+                    env *= fadeShape((float) Math.max(0.0, (p.clipDurSec - clipRelSec) / m.fade_out), m.fade_curve);
+                }
+                if (m.ducks != null && !m.ducks.isEmpty()) {
+                    env *= duckGainAt(m.ducks, clipRelSec);
+                }
+                double envDb = env <= 1e-4f ? -80.0 : (20.0 * Math.log10(env));
+                liveDb = Math.max(-80.0, Math.min(0.0, p.envDb[bin] + gainDb + envDb));
+            }
+        }
+        return new double[]{liveDb, avgDb, peakDb};
+    }
+
+    /** Computes exact linear volume gain so output RMS hits {@code targetRmsDb} without clipping above -1 dBFS. */
+    public static double recommendedGainForTarget(LoudnessProfile p, SidecarData.MusicConfig m, double targetRmsDb) {
+        if (p == null) return 0.22;
+        double normDb = 0.0;
+        if (m != null && m.normalize && p.srcPeakDb > -60.0) {
+            normDb = Math.min(12.0, (20.0 * Math.log10(0.92)) - p.srcPeakDb);
+        }
+        double baseRms = p.srcRmsDb + normDb;
+        double basePeak = p.srcPeakDb + normDb;
+        double neededDb = targetRmsDb - baseRms;
+        if (basePeak + neededDb > -1.0) {
+            neededDb = -1.0 - basePeak;
+        }
+        double gain = Math.pow(10.0, neededDb / 20.0);
+        return Math.round(Math.max(0.01, Math.min(1.0, gain)) * 10000.0) / 10000.0;
     }
 }
