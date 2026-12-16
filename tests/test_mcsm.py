@@ -8322,5 +8322,12 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             cat_gif, _ = dt_mod.classify_message({"channel": "general", "content": "", "attachments": [{"name": "image0.gif", "kind": "image"}]})
             cat_f2, _ = dt_mod.classify_message({"channel": "general", "content": "", "attachments": [{"name": "2026-04-27_12.03.12.png", "kind": "image"}]})
             self.assertEqual((cat_gif, cat_f2), ("meme_gif", "highlight"))
+
+            # Snapshot backup paths (<world>/backups/<snap>) must resolve up to <world>!
+            with open(os.path.join(world_dir, "mcsm-world.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            snap_dir = os.path.join(world_dir, "backups", "2026-12-14 08-18")
+            os.makedirs(snap_dir, exist_ok=True)
+            self.assertEqual(os.path.normcase(dt_mod.resolve_world_dir(snap_dir)), os.path.normcase(os.path.abspath(world_dir)))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

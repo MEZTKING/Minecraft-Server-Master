@@ -220,8 +220,18 @@ def _safe_name(text: str, max_len: int = 80) -> str:
     return (cleaned[:max_len] or "item")
 
 
+def resolve_world_dir(world_dir: str) -> str:
+    """Resolve a merged library backup snapshot (``<world>/backups/<snapshot>``) up to ``<world>``."""
+    p = os.path.abspath(world_dir)
+    parent = os.path.dirname(p)
+    grand = os.path.dirname(parent)
+    if os.path.basename(parent).lower() == "backups" and os.path.isfile(os.path.join(grand, "mcsm-world.json")):
+        return grand
+    return p
+
+
 def discord_dir(world_dir: str) -> str:
-    return os.path.join(os.path.abspath(world_dir), "discord")
+    return os.path.join(resolve_world_dir(world_dir), "discord")
 
 
 def media_dir(world_dir: str) -> str:
@@ -806,6 +816,13 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     background: #090b10; cursor: pointer; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center;
   }
   .thumb img, .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .vid-badge {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    width: 100%; height: 100%; background: radial-gradient(circle at center, #222b3e, #0d1119); color: #e6edf7;
+  }
+  .thumb .vid-play { font-size: 30px; line-height: 1; opacity: .9; }
+  .load-more-wrap { text-align: center; margin: 18px 0 32px; }
+  .load-more-btn { padding: 10px 22px; font-size: 14px; font-weight: 600; background: var(--accent); border-color: var(--accent); color: #fff; }
   .thumb .cap {
     position: absolute; bottom: 0; left: 0; right: 0; padding: 4px 7px; font-size: 11px;
     background: linear-gradient(transparent, rgba(0,0,0,.78)); color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -885,9 +902,17 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
 
 <script>
 const DATA = __MCSM_DATA_JSON__;
-const state = { cat: "CURATED", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, gapOnly: false, nearOnly: false, showServer: true, q: "" };
+const state = { cat: "CURATED", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, gapOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
 let galleryItems = [];
+let currentDays = [];
+let currentByDay = new Map();
+let currentSvByDay = new Map();
 let lbIdx = 0;
+
+window.onerror = function(msg, src, line) {
+  const root = document.getElementById("root");
+  if (root) root.innerHTML = `<div class="empty"><h3>Timeline render error</h3><p>${esc(msg)} (line ${line})</p></div>`;
+};
 
 function esc(s) {
   return String(s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -917,15 +942,15 @@ function initFilters() {
   const fa = document.getElementById("f-author");
   fa.innerHTML = `<option value="ALL">All authors (${authors.length})</option>` + authors.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
 
-  document.getElementById("f-cat").onchange = e => { state.cat = e.target.value; render(); };
-  fy.onchange = e => { state.year = e.target.value; render(); };
-  fc.onchange = e => { state.chan = e.target.value; render(); };
-  fa.onchange = e => { state.author = e.target.value; render(); };
-  document.getElementById("f-sort").onchange = e => { state.sort = e.target.value; render(); };
-  document.getElementById("f-q").oninput = e => { state.q = e.target.value.trim().toLowerCase(); render(); };
-  document.getElementById("b-img").onclick = e => { state.imgOnly = !state.imgOnly; e.target.classList.toggle("active", state.imgOnly); render(); };
-  document.getElementById("b-gap").onclick = e => { state.gapOnly = !state.gapOnly; e.target.classList.toggle("active", state.gapOnly); render(); };
-  document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; e.target.classList.toggle("active", state.nearOnly); render(); };
+  document.getElementById("f-cat").onchange = e => { state.cat = e.target.value; state.limit = 25; render(); };
+  fy.onchange = e => { state.year = e.target.value; state.limit = 25; render(); };
+  fc.onchange = e => { state.chan = e.target.value; state.limit = 25; render(); };
+  fa.onchange = e => { state.author = e.target.value; state.limit = 25; render(); };
+  document.getElementById("f-sort").onchange = e => { state.sort = e.target.value; state.limit = 25; render(); };
+  document.getElementById("f-q").oninput = e => { state.q = e.target.value.trim().toLowerCase(); state.limit = 25; render(); };
+  document.getElementById("b-img").onclick = e => { state.imgOnly = !state.imgOnly; state.limit = 25; e.target.classList.toggle("active", state.imgOnly); render(); };
+  document.getElementById("b-gap").onclick = e => { state.gapOnly = !state.gapOnly; state.limit = 25; e.target.classList.toggle("active", state.gapOnly); render(); };
+  document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; state.limit = 25; e.target.classList.toggle("active", state.nearOnly); render(); };
   document.getElementById("b-sv").onclick = e => { state.showServer = !state.showServer; e.target.classList.toggle("active", state.showServer); render(); };
   document.getElementById("b-theme").onclick = e => {
     const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -989,22 +1014,35 @@ function render() {
   ).join("");
   mm.querySelectorAll(".mm-pill").forEach(el => {
     el.onclick = () => {
+      const idx = currentDays.indexOf(el.dataset.day);
+      if (idx >= state.limit) {
+        state.limit = idx + 15;
+        renderDays();
+      }
       const target = document.getElementById("day-" + el.dataset.day);
       if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
     };
   });
 
+  currentDays = days;
+  currentByDay = byDay;
+  currentSvByDay = svByDay;
+  renderDays();
+}
+
+function renderDays() {
   const root = document.getElementById("root");
   galleryItems = [];
-  if (!days.length) {
+  if (!currentDays.length) {
     root.innerHTML = `<div class="empty"><h3>No Discord messages match these filters yet</h3><p>Import a Discord export JSON or screenshot folder in MCSM (Extra / Niche → Import Discord…) to populate your timeline.</p></div>`;
     return;
   }
 
-  root.innerHTML = days.map(day => {
-    const list = byDay.get(day).sort((a, b) => state.sort === "asc" ? a.ts_ms - b.ts_ms : b.ts_ms - a.ts_ms);
+  const visibleDays = currentDays.slice(0, state.limit);
+  const cardsHtml = visibleDays.map(day => {
+    const list = currentByDay.get(day).sort((a, b) => state.sort === "asc" ? a.ts_ms - b.ts_ms : b.ts_ms - a.ts_ms);
     const cov = DATA.day_coverage[day] || { flashback: 0, replaymod: 0, broken: 0, mc: [], gap: true };
-    const sv = svByDay.get(day) || [];
+    const sv = currentSvByDay.get(day) || [];
     const badges = [];
     if (cov.mc && cov.mc.length) badges.push(`<span class="badge mc">MC ${esc(cov.mc.join(", "))}</span>`);
     if (cov.flashback > 0) badges.push(`<span class="badge fb">Flashback (${cov.flashback})</span>`);
@@ -1017,9 +1055,9 @@ function render() {
         const gIdx = galleryItems.length;
         galleryItems.push({ src, kind: a.kind, name: a.name, author: m.author, channel: m.channel, day, ts_ms: m.ts_ms, content: m.content, nearby: m.nearby || [] });
         if (a.kind === "video") {
-          return `<div class="thumb" onclick="openLb(${gIdx})"><video src="${esc(src)}" muted preload="metadata"></video><div class="cap">▶ ${esc(a.name)}</div></div>`;
+          return `<div class="thumb" onclick="openLb(${gIdx})"><div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
         }
-        return `<div class="thumb" onclick="openLb(${gIdx})"><img src="${esc(src)}" loading="lazy" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
+        return `<div class="thumb" onclick="openLb(${gIdx})"><img src="${esc(src)}" loading="lazy" decoding="async" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
       }).join("");
       const nearHtml = (state.showServer && m.nearby && m.nearby.length)
         ? `<div class="nearby">${m.nearby.map(n => `<span>⛏ ${esc(n.title)}</span>`).join("")}</div>` : "";
@@ -1043,6 +1081,17 @@ function render() {
       <div class="day-body ${showSvCol ? "" : "single"}"><div class="msg-list">${msgHtml}</div>${svHtml}</div>
     </section>`;
   }).join("");
+
+  const rem = currentDays.length - visibleDays.length;
+  const moreHtml = rem > 0
+    ? `<div class="load-more-wrap"><button class="load-more-btn" onclick="loadMoreDays()">Load more days (${rem} remaining — showing ${visibleDays.length} of ${currentDays.length})</button></div>`
+    : "";
+  root.innerHTML = cardsHtml + moreHtml;
+}
+
+function loadMoreDays() {
+  state.limit += 25;
+  renderDays();
 }
 
 function openLb(idx) {

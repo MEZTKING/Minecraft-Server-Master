@@ -2072,17 +2072,18 @@ class App(ttk.Frame):
         self._vid_sync_kf_lyrics_dialog(pick)
 
     def _discord_world_dir(self) -> str | None:
-        if getattr(self, "data", None) is not None and getattr(self.data, "root", None):
-            if os.path.isdir(self.data.root):
-                return self.data.root
+        from . import discord_timeline as dt_mod
         p = self.server_var.get().strip() if hasattr(self, "server_var") else ""
         if p and os.path.isdir(p):
-            return p
+            return dt_mod.resolve_world_dir(p)
+        if getattr(self, "data", None) is not None and getattr(self.data, "root", None):
+            if os.path.isdir(self.data.root):
+                return dt_mod.resolve_world_dir(self.data.root)
         try:
             from . import library
             worlds = library.list_worlds(self.lib_dir_var.get().strip() or library.default_library_dir())
             if worlds:
-                return worlds[0]["path"]
+                return dt_mod.resolve_world_dir(worlds[0]["path"])
         except Exception:
             pass
         return None
@@ -2187,8 +2188,13 @@ class App(ttk.Frame):
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
         try:
+            import webbrowser
             html_path = dt_mod.build_timeline_html(wdir, getattr(self, "data", None), vault_backup_dir=vdir)
-            appwindow.open_page(Path(html_path).resolve().as_uri())
+            uri = Path(html_path).resolve().as_uri()
+            if appwindow.find_browser():
+                appwindow.open_page(uri)
+            else:
+                webbrowser.open(uri)
             self._discord_refresh_summary()
             msg = f"Opened Discord & Server Timeline ({html_path})."
             if hasattr(self, "niche_status_var"):
