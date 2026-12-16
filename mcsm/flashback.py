@@ -318,41 +318,14 @@ def write_replaymod_copy(src_mcpr: str, dst_mcpr: str, markers: list[dict] | Non
             })
         merged.sort(key=lambda m: int(m.get("realTimestamp", 0)) if isinstance(m, dict) else 0)
 
-        try:
-            # Fast path (40x faster on multi-hour 4+ GB .mcpr files!): when the source has no
-            # markers.json yet and we don't need to rewrite metaData.json, copy the zip raw and
-            # append markers.json directly without decompressing/recompressing recording.tmcpr!
-            can_fast_append = ("markers.json" not in names) and (not display_name or not meta)
-            if can_fast_append:
-                shutil.copy2(src_mcpr, part)
-                if merged:
-                    with zipfile.ZipFile(part, "a", allowZip64=True) as zout:
-                        zout.writestr("markers.json", json.dumps(merged, separators=(",", ":")).encode("utf-8"),
-                                      compress_type=zipfile.ZIP_DEFLATED)
-            else:
-                with zipfile.ZipFile(part, "w", allowZip64=True, compresslevel=1) as zout:
-                    for info in zin.infolist():
-                        if info.filename in ("markers.json", "metaData.json"):
-                            continue
-                        out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                        out_info.compress_type = info.compress_type
-                        with zin.open(info, "r") as rfh, zout.open(out_info, "w", force_zip64=True) as wfh:
-                            shutil.copyfileobj(rfh, wfh, 1024 * 1024)
-                    if meta:
-                        zout.writestr("metaData.json", json.dumps(meta, separators=(",", ":")).encode("utf-8"),
-                                      compress_type=zipfile.ZIP_DEFLATED)
-                    if merged:
-                        zout.writestr("markers.json", json.dumps(merged, separators=(",", ":")).encode("utf-8"),
-                                      compress_type=zipfile.ZIP_DEFLATED)
-            os.replace(part, dst_mcpr)
-        except Exception:
-            try:
-                if os.path.exists(part):
-                    os.remove(part)
-            except OSError:
-                pass
-            raise
+        updates: dict[str, bytes] = {}
+        if display_name and meta:
+            updates["metaData.json"] = json.dumps(meta, separators=(",", ":")).encode("utf-8")
+        if merged:
+            updates["markers.json"] = json.dumps(merged, separators=(",", ":")).encode("utf-8")
 
+    from . import ziputil
+    ziputil.update_zip_copy(src_mcpr, dst_mcpr, updates)
     return {"meta": meta, "marker_count": len(merged), "file": dst_mcpr}
 
 

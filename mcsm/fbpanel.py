@@ -1359,23 +1359,11 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
         dst_zip = os.path.join(rdir, f"{stem} (mcsm {label} {n}).zip")
         n += 1
 
-    # Stream-copy every entry in the replay zip, replacing only metadata.json with the new UUID & name
+    # Copy the replay zip via 7-Zip (when installed) or ZIP64 fallback, replacing only metadata.json
     orig_root_uid = src_meta.get("original_uuid_mcsm") or replay_uid
     new_meta = {**src_meta, "uuid": new_uid, "name": new_name, "original_uuid_mcsm": orig_root_uid}
-    part = dst_zip + ".part"
-    try:
-        with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(part, "w") as zout:
-            for info in zin.infolist():
-                if info.filename == "metadata.json":
-                    zout.writestr("metadata.json", json.dumps(new_meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
-                else:
-                    with zin.open(info, "r") as fh:
-                        zout.writestr(info, fh.read(), compress_type=info.compress_type)
-        os.replace(part, dst_zip)
-    except Exception:
-        if os.path.exists(part):
-            os.remove(part)
-        raise
+    from . import ziputil
+    ziputil.update_zip_copy(src_zip, dst_zip, {"metadata.json": json.dumps(new_meta, indent=2).encode("utf-8")})
 
     # Copy editor_states/<old>.json -> editor_states/<new>.json (unless clean_edit requested)
     est_dir = os.path.join(flashback_dir, "editor_states")
