@@ -8348,3 +8348,54 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 srv.stop()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_workspace_context_persistence(self):
+        import tkinter as tk
+        from mcsm import gui, updater
+
+        tmp = tempfile.mkdtemp()
+        old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            # 1) Open app, pick year 2025 + ReplayMod only + Sequence order + switch to Flashback Studio tab
+            r1 = tk.Tk()
+            r1.withdraw()
+            app1 = gui.App(r1)
+            app1.fm_year_var.set("2025")
+            app1.fm_fmt_var.set("ReplayMod only")
+            app1.fm_ord_var.set("ReplayMod first (Oldest)")
+            app1.vid_year_var.set("2025")
+            app1.vid_sort_var.set("Sequence order")
+            app1.nb.select(2)
+            app1._save_workspace_context()
+            r1.destroy()
+
+            saved = updater.load_settings()
+            self.assertTrue(saved.get("remember_context"))
+            self.assertEqual(saved["workspace_context"]["fm_year"], "2025")
+            self.assertEqual(saved["workspace_context"]["vid_year"], "2025")
+            self.assertEqual(saved["workspace_context"]["fm_fmt"], "ReplayMod only")
+            self.assertEqual(saved["workspace_context"]["active_tab"], 2)
+
+            # 2) Reopen app (simulating restart or app update) -> year 2025 & filters are restored!
+            r2 = tk.Tk()
+            r2.withdraw()
+            app2 = gui.App(r2)
+            self.assertEqual(app2.fm_year_var.get(), "2025")
+            self.assertEqual(app2.vid_year_var.get(), "2025")
+            self.assertEqual(app2.fm_fmt_var.get(), "ReplayMod only")
+            self.assertEqual(app2.vid_sort_var.get(), "Sequence order")
+            self.assertEqual(app2.nb.index(app2.nb.select()), 2)
+
+            # 3) Reset saved view clears back to defaults
+            app2._reset_workspace_context()
+            self.assertEqual(app2.fm_year_var.get(), "All years")
+            self.assertEqual(app2.vid_year_var.get(), "All years")
+            self.assertNotIn("workspace_context", updater.load_settings())
+            r2.destroy()
+        finally:
+            if old_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_appdata
+            shutil.rmtree(tmp, ignore_errors=True)

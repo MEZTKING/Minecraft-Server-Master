@@ -195,6 +195,7 @@ BUTTON_TIPS = {
     "Import screenshot folder…": "Import a folder of Discord exports or dated screenshots/clips into this world's Discord timeline archive.",
     "Open Discord Timeline": "Build and open the interactive Discord + Minecraft Server visual timeline (screenshots & messages synced side-by-side with server deaths, advancements & missing-footage gaps).",
     "Discord Timeline": "Open the interactive Discord Screenshots + Minecraft Server visual timeline in its own window.",
+    "Reset saved view": "Clear remembered year, filters, sort order, and active tab back to defaults.",
 }
 
 _DARK_ACTIVE = False
@@ -914,12 +915,15 @@ class App(ttk.Frame):
             return path
 
         def after(path):
+            self._save_workspace_context()
             updater.run_installer(path)
             self.root.after(500, self.root.event_generate, "<<mcsm-quit>>")
 
         self._run("Updating", work, after)
 
     def _build_tabs(self) -> None:
+        self._ctx_loading = True
+        self._saved_ctx: dict = {}
         nb = ttk.Notebook(self)
         nb.grid(row=1, column=0, sticky="nsew", pady=8)
         self.nb = nb
@@ -929,6 +933,135 @@ class App(ttk.Frame):
         nb.add(self._tab_montage(nb), text="Montage")
         nb.add(self._tab_tools(nb), text="Tools")
         nb.add(self._tab_extra_niche(nb), text="Extra / Niche")
+        self._apply_workspace_context()
+        self._ctx_loading = False
+        nb.bind("<<NotebookTabChanged>>", lambda _e: self._save_workspace_context())
+
+    def _apply_workspace_context(self) -> None:
+        """Restore remembered year, filters, sort order, and active tab from settings.json (if enabled)."""
+        from . import updater
+        s = updater.load_settings()
+        remember = bool(s.get("remember_context", True))
+        if hasattr(self, "remember_ctx_var"):
+            self.remember_ctx_var.set(remember)
+        ctx = s.get("workspace_context") if isinstance(s.get("workspace_context"), dict) else {}
+        self._saved_ctx = dict(ctx) if remember else {}
+        if not remember or not ctx:
+            return
+        if "vid_sync_year" in ctx and hasattr(self, "vid_sync_year_var"):
+            self.vid_sync_year_var.set(bool(ctx["vid_sync_year"]))
+        for key, attr in (
+            ("fm_year", "fm_year_var"),
+            ("fm_kind", "fm_kind_var"),
+            ("fm_tri", "fm_tri_var"),
+            ("fm_who", "fm_who_var"),
+            ("fm_ver", "fm_ver_var"),
+            ("fm_fmt", "fm_fmt_var"),
+            ("fm_ord", "fm_ord_var"),
+            ("vid_year", "vid_year_var"),
+            ("vid_type", "vid_type_var"),
+            ("vid_status", "vid_status_flt_var"),
+            ("vid_ver", "vid_ver_var"),
+            ("vid_sort", "vid_sort_var"),
+        ):
+            val = ctx.get(key)
+            if isinstance(val, str) and val and hasattr(self, attr):
+                getattr(self, attr).set(val)
+        if "fm_rec" in ctx and hasattr(self, "fm_rec_var"):
+            self.fm_rec_var.set(bool(ctx["fm_rec"]))
+        tab_idx = ctx.get("active_tab")
+        if isinstance(tab_idx, int) and hasattr(self, "nb") and 0 <= tab_idx < len(self.nb.tabs()):
+            try:
+                self.nb.select(tab_idx)
+            except Exception:
+                pass
+
+    def _save_workspace_context(self) -> None:
+        """Persist current year, filters, sort order & active tab so they survive restarts & app updates."""
+        if getattr(self, "_ctx_loading", False):
+            return
+        if not (hasattr(self, "remember_ctx_var") and self.remember_ctx_var.get()):
+            return
+        try:
+            active_tab = self.nb.index(self.nb.select()) if hasattr(self, "nb") and self.nb.select() else 0
+        except Exception:
+            active_tab = 0
+        ctx = {
+            "fm_year": self.fm_year_var.get() if hasattr(self, "fm_year_var") else "All years",
+            "fm_kind": self.fm_kind_var.get() if hasattr(self, "fm_kind_var") else "All kinds",
+            "fm_tri": self.fm_tri_var.get() if hasattr(self, "fm_tri_var") else "Active (no skip)",
+            "fm_who": self.fm_who_var.get() if hasattr(self, "fm_who_var") else "Everyone",
+            "fm_ver": self.fm_ver_var.get() if hasattr(self, "fm_ver_var") else "Any MC",
+            "fm_fmt": self.fm_fmt_var.get() if hasattr(self, "fm_fmt_var") else "All formats",
+            "fm_ord": self.fm_ord_var.get() if hasattr(self, "fm_ord_var") else "Oldest first",
+            "fm_rec": bool(self.fm_rec_var.get()) if hasattr(self, "fm_rec_var") else True,
+            "vid_year": self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years",
+            "vid_type": self.vid_type_var.get() if hasattr(self, "vid_type_var") else "All types",
+            "vid_status": self.vid_status_flt_var.get() if hasattr(self, "vid_status_flt_var") else "All statuses",
+            "vid_ver": self.vid_ver_var.get() if hasattr(self, "vid_ver_var") else "Any MC",
+            "vid_sort": self.vid_sort_var.get() if hasattr(self, "vid_sort_var") else "Recently edited",
+            "vid_sync_year": bool(self.vid_sync_year_var.get()) if hasattr(self, "vid_sync_year_var") else True,
+            "active_tab": active_tab,
+        }
+        self._saved_ctx = dict(ctx)
+        try:
+            from . import updater
+            s = updater.load_settings()
+            s["remember_context"] = True
+            s["workspace_context"] = ctx
+            updater.save_settings(s)
+        except OSError:
+            pass
+
+    def _on_toggle_remember_context(self) -> None:
+        from . import updater
+        on = bool(self.remember_ctx_var.get())
+        try:
+            s = updater.load_settings()
+            s["remember_context"] = on
+            if not on:
+                s.pop("workspace_context", None)
+                self._saved_ctx = {}
+            updater.save_settings(s)
+        except OSError:
+            pass
+        if on:
+            self._save_workspace_context()
+        if hasattr(self, "niche_status_var"):
+            self.niche_status_var.set(
+                "Workspace memory ON — your selected year, filters, sort & active tab are saved across restarts and updates."
+                if on else "Workspace memory OFF — MCSM will start with default filters next time."
+            )
+
+    def _reset_workspace_context(self) -> None:
+        from . import updater
+        self._ctx_loading = True
+        try:
+            self._saved_ctx = {}
+            for attr, val in (
+                ("fm_year_var", "All years"), ("fm_kind_var", "All kinds"), ("fm_tri_var", "Active (no skip)"),
+                ("fm_who_var", "Everyone"), ("fm_ver_var", "Any MC"), ("fm_fmt_var", "All formats"),
+                ("fm_ord_var", "Oldest first"), ("vid_year_var", "All years"), ("vid_type_var", "All types"),
+                ("vid_status_flt_var", "All statuses"), ("vid_ver_var", "Any MC"), ("vid_sort_var", "Recently edited"),
+            ):
+                if hasattr(self, attr):
+                    getattr(self, attr).set(val)
+            if hasattr(self, "fm_rec_var"):
+                self.fm_rec_var.set(True)
+            if hasattr(self, "vid_sync_year_var"):
+                self.vid_sync_year_var.set(True)
+            try:
+                s = updater.load_settings()
+                s.pop("workspace_context", None)
+                updater.save_settings(s)
+            except OSError:
+                pass
+        finally:
+            self._ctx_loading = False
+        self._fm_apply_filter()
+        self._vid_apply_filter()
+        if hasattr(self, "niche_status_var"):
+            self.niche_status_var.set("Cleared saved view — all year, format, and sort filters reset to defaults.")
 
     def _tab_tools(self, nb) -> ttk.Frame:
         """Secondary utilities grouped cleanly under one Tools tab so the main workflow stays 4 steps."""
@@ -1771,7 +1904,7 @@ class App(ttk.Frame):
 
         self.vid_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_on_year_changed())
         for cb in (self.vid_type_cb, self.vid_status_flt_cb, self.vid_ver_cb, self.vid_sort_cb):
-            cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_apply_filter())
+            cb.bind("<<ComboboxSelected>>", lambda _e: (self._vid_apply_filter(), self._save_workspace_context()))
         self.vid_search_var.trace_add("write", lambda *_: self._vid_apply_filter())
 
         tbl_frame = ttk.Frame(f)
@@ -1952,6 +2085,18 @@ class App(ttk.Frame):
             variable=self.app_window_var,
             command=lambda: appwindow.set_enabled(self.app_window_var.get()),
         ).pack(anchor="w")
+
+        from . import updater
+        ctx_row = ttk.Frame(c4)
+        ctx_row.pack(fill="x", pady=(4, 0))
+        self.remember_ctx_var = tk.BooleanVar(value=bool(updater.load_settings().get("remember_context", True)))
+        ttk.Checkbutton(
+            ctx_row,
+            text="Remember workspace context (selected year, filters, sort & active tab) across restarts & app updates",
+            variable=self.remember_ctx_var,
+            command=self._on_toggle_remember_context,
+        ).pack(side="left", padx=(0, 10))
+        ttk.Button(ctx_row, text="Reset saved view", command=self._reset_workspace_context).pack(side="left")
 
         # Card 5: Discord Screenshots & Server Timeline
         c5 = ttk.LabelFrame(f, text="5. Discord Screenshots & Server Timeline (bridges missing-footage gaps)", padding=(10, 8))
@@ -2542,8 +2687,13 @@ class App(ttk.Frame):
         years = sorted({r["year"] for r in rows if r.get("year")}, reverse=True)
         if hasattr(self, "vid_year_cb"):
             self.vid_year_cb.configure(values=["All years", *years])
-            if self.vid_year_var.get() not in ["All years", *years]:
-                self.vid_year_var.set("All years")
+            want_yr = self.vid_year_var.get()
+            saved_yr = (getattr(self, "_saved_ctx", None) or {}).get("vid_year")
+            if want_yr not in ["All years", *years]:
+                want_yr = saved_yr if saved_yr in ["All years", *years] else "All years"
+                self.vid_year_var.set(want_yr)
+            elif want_yr == "All years" and saved_yr in years and getattr(self, "_ctx_loading", False):
+                self.vid_year_var.set(saved_yr)
         vers = sorted({(r.get("mc") or r["instance"]) for r in rows if (r.get("mc") or r.get("instance"))}, reverse=True)
         if hasattr(self, "vid_ver_cb"):
             self.vid_ver_cb.configure(values=["Any MC", *vers])
@@ -2558,6 +2708,7 @@ class App(ttk.Frame):
             if fm_yr in vals and fm_yr != self.vid_year_var.get():
                 self.vid_year_var.set(fm_yr)
                 self._vid_apply_filter()
+        self._save_workspace_context()
 
     def _vid_on_year_changed(self) -> None:
         self._vid_apply_filter()
@@ -2567,6 +2718,7 @@ class App(ttk.Frame):
             if yr in fm_vals and self.fm_year_var.get() != yr:
                 self.fm_year_var.set(yr)
                 self._fm_apply_filter()
+        self._save_workspace_context()
 
     def _vid_apply_filter(self) -> None:
         """Filter, sort, and group Flashback Studio rows by Year / Type / Status / MC Ver / Search."""
@@ -4340,12 +4492,13 @@ class App(ttk.Frame):
         self.fm_ord_cb.pack(side="left", padx=(0, 3))
         s_ent = ttk.Entry(flt, textvariable=self.fm_search_var, width=14)
         s_ent.pack(side="left", padx=(0, 4), fill="x", expand=True)
-        ttk.Checkbutton(flt, text="Rec only", variable=self.fm_rec_var, command=self._fm_apply_filter).pack(side="left", padx=(0, 4))
+        ttk.Checkbutton(flt, text="Rec only", variable=self.fm_rec_var,
+                        command=lambda: (self._fm_apply_filter(), self._save_workspace_context())).pack(side="left", padx=(0, 4))
         ttk.Button(flt, text="Scan", command=self._fm_scan).pack(side="left")
 
         self.fm_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_on_year_changed())
         for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_fmt_cb, self.fm_ord_cb):
-            cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_apply_filter())
+            cb.bind("<<ComboboxSelected>>", lambda _e: (self._fm_apply_filter(), self._save_workspace_context()))
         self.fm_search_var.trace_add("write", lambda *_: self._fm_apply_filter())
 
         # Row 1: Native Interactive Visual Timeline Strip (click anywhere to jump!)
@@ -4452,12 +4605,17 @@ class App(ttk.Frame):
             self.fm_kept_ids = {h.get("moment") for h in hls if h.get("moment")}
             years = sorted({str(datetime.fromtimestamp(m["start"] / 1000).year) for m in moms if m.get("start")}, reverse=True)
             self.fm_year_cb.configure(values=["All years", *years])
+            saved_yr = (getattr(self, "_saved_ctx", None) or {}).get("fm_year")
             if self.fm_year_var.get() not in ["All years", *years]:
-                self.fm_year_var.set("All years")
+                self.fm_year_var.set(saved_yr if saved_yr in ["All years", *years] else "All years")
             players = sorted({p for m in moms for p in (m.get("players") or [])}, key=str.lower)
             self.fm_who_cb.configure(values=["Everyone", *players])
+            if self.fm_who_var.get() not in ["Everyone", *players]:
+                self.fm_who_var.set("Everyone")
             vers = sorted({m["mc"] for m in moms if m.get("mc")}, reverse=True)
             self.fm_ver_cb.configure(values=["Any MC", *vers])
+            if self.fm_ver_var.get() not in ["Any MC", *vers]:
+                self.fm_ver_var.set("Any MC")
             self._fm_apply_filter()
 
         self._run("Scanning moments…", work, after, quiet=True, exclusive=False)
@@ -4470,6 +4628,7 @@ class App(ttk.Frame):
             if yr in v_vals and self.vid_year_var.get() != yr:
                 self.vid_year_var.set(yr)
                 self._vid_apply_filter()
+        self._save_workspace_context()
 
     def _fm_apply_filter(self) -> None:
         from datetime import datetime
