@@ -2128,13 +2128,15 @@ class App(ttk.Frame):
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
 
-        def work(_data):
+        def work(data):
             added, media_n, total = 0, 0, 0
             for jp in paths:
                 res = dt_mod.import_discord_json(wdir, jp, download_remote=True, vault_backup_dir=vdir)
                 added += res["added"]
                 media_n += res["media_saved"]
                 total = res["total"]
+            if vdir:
+                dt_mod.organize_vault_folders(wdir, vdir, data=data)
             return {"added": added, "media": media_n, "total": total}
 
         def after(res):
@@ -2159,8 +2161,11 @@ class App(ttk.Frame):
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
 
-        def work(_data):
-            return dt_mod.import_screenshot_folder(wdir, folder, vault_backup_dir=vdir)
+        def work(data):
+            res = dt_mod.import_screenshot_folder(wdir, folder, vault_backup_dir=vdir)
+            if vdir:
+                dt_mod.organize_vault_folders(wdir, vdir, data=data)
+            return res
 
         def after(res):
             self._discord_refresh_summary()

@@ -8313,5 +8313,14 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertIn("Spooky Scary Skeleton", html_txt)
             self.assertIn("media/2026-04-27_1001_0_wither_skull.png", html_txt)
             self.assertTrue(os.path.isfile(os.path.join(vault_dir, "timeline.html")))
+
+            # Smart auto-categorisation + organised vault folders (including gap rescue folder!)
+            org = dt_mod.organize_vault_folders(world_dir, vault_dir, data=data)
+            self.assertEqual(org["block_and_highlights"], 1)
+            self.assertEqual(org["gap_rescues"], 1)
+            self.assertTrue(os.path.isdir(os.path.join(vault_dir, "03 - Missing-Footage Gap Rescues", "2026-04_to_05_ServerReplay_Bug")))
+            cat_gif, _ = dt_mod.classify_message({"channel": "general", "content": "", "attachments": [{"name": "image0.gif", "kind": "image"}]})
+            cat_f2, _ = dt_mod.classify_message({"channel": "general", "content": "", "attachments": [{"name": "2026-04-27_12.03.12.png", "kind": "image"}]})
+            self.assertEqual((cat_gif, cat_f2), ("meme_gif", "highlight"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

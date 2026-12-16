@@ -29,6 +29,182 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 
+_MC_F2_SHOT_RE = re.compile(r"^20\d{2}-\d{2}-\d{2}_\d{2}\.\d{2}\.\d{2}", re.IGNORECASE)
+_MC_KEYWORDS_RE = re.compile(
+    r"\b(minecraft|mc|server|world|base|build|builds|building|nether|end|dragon|wither|"
+    r"skeleton|fortress|village|villager|villagers|diamond|diamonds|netherite|elytra|"
+    r"farm|farms|xp|exp1|exp2|exp3|replay|replaymod|flashback|shader|shaders|mod|mods|"
+    r"seed|coords|portal|creeper|raid|mansion|trial|breeze|warden|ancient city|mob|mobs|"
+    r"beacon|enchant|enchanted|armor|armour|sword|pickaxe|biome|map art|litematica|"
+    r"died|death|deaths|advancement|advancements|achievement|spawn|chunk|chunks|"
+    r"redstone|copper|iron|gold|emerald|spawner|enderman|blaze|ghast|shulker|trident|"
+    r"mace|pebblehost|backup|main_world|divers|bedrock|obsidian|totem|stronghold|"
+    r"bastion|pillager|allay|sniffer|deep dark|amethyst|axolotl|camel|spear|nautilus|"
+    r"prism|fabric|sodium|iris|smp|afk|ender|chest|shulkers|beacon|mining|cave)\b",
+    re.IGNORECASE,
+)
+
+# Known missing-footage windows for Main_world (also dynamically complemented by day_cov["gap"])
+KNOWN_GAP_WINDOWS = [
+    ("2025-04-16", "2025-04-21", "2025-04_Early_World_Gap"),
+    ("2025-11-04", "2025-11-10", "2025-11_MC1.21.10_Gap"),
+    ("2026-04-20", "2026-05-20", "2026-04_to_05_ServerReplay_Bug"),
+    ("2026-06-17", "2026-07-03", "2026-06_to_07_MC26.2_Gap"),
+    ("2026-10-25", "2026-10-31", "2026-10_MC26.3_Gap"),
+]
+
+CATEGORY_LABELS = {
+    "highlight": "Minecraft & Highlights",
+    "video_clip": "Clips & Videos",
+    "general_image": "General Images",
+    "meme_gif": "Memes & GIFs",
+    "text_only": "Text Messages",
+}
+
+
+def gap_folder_for_day(day: str) -> str | None:
+    """Return the named missing-footage gap folder if *day* (YYYY-MM-DD) falls inside one."""
+    if not day or len(day) < 10:
+        return None
+    d = day[:10]
+    for a, b, label in KNOWN_GAP_WINDOWS:
+        if a <= d <= b:
+            return label
+    return None
+
+
+def classify_message(msg: dict, nearby_events: list[dict] | None = None) -> tuple[str, list[str]]:
+    """Classify a Discord message into a clean montage category + helpful tags.
+
+    Categories:
+      - ``highlight``: `#block-and-highlights` posts, Minecraft F2 screenshots (`YYYY-MM-DD_HH.MM.SS.png`),
+        or `#general` posts with Minecraft/server keywords.
+      - ``video_clip``: uploaded `.mp4/.mov/.webm/.mkv` clips from `#general`.
+      - ``general_image``: non-GIF images in `#general` (e.g. Ctrl+V `image.png` screenshots or photos).
+      - ``meme_gif``: `.gif` uploads in `#general` (reaction memes/GIFs).
+      - ``text_only``: messages without attachments.
+    """
+    ch = str(msg.get("channel") or "").lower().lstrip("#")
+    content = str(msg.get("content") or "")
+    atts = list(msg.get("attachments") or [])
+    tags: list[str] = []
+
+    if not atts:
+        if _MC_KEYWORDS_RE.search(content):
+            tags.append("mc-talk")
+        return "text_only", tags
+
+    names = [str(a.get("name") or "") for a in atts]
+    exts = [os.path.splitext(n)[1].lower() for n in names]
+    has_f2 = any(_MC_F2_SHOT_RE.match(n) for n in names)
+    has_video = any(a.get("kind") == "video" or ext in VIDEO_EXTS for a, ext in zip(atts, exts))
+    all_gifs = bool(exts) and all(ext == ".gif" for ext in exts)
+    has_mc_text = bool(_MC_KEYWORDS_RE.search(content))
+
+    if has_f2:
+        tags.append("mc-f2-screenshot")
+    if has_video:
+        tags.append("video")
+    if has_mc_text:
+        tags.append("mc-caption")
+    if nearby_events:
+        tags.append("near-server-event")
+
+    if ch in ("block-and-highlights", "screenshots", "highlights", "world-journal"):
+        tags.append("curated-channel")
+        return "highlight", tags
+    if has_f2 or (has_mc_text and not all_gifs):
+        return "highlight", tags
+    if all_gifs:
+        tags.append("gif")
+        return "meme_gif", tags
+    if has_video:
+        return "video_clip", tags
+    return "general_image", tags
+
+
+def _link_or_copy(src: str, dst: str) -> None:
+    if os.path.exists(dst):
+        return
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def organize_vault_folders(world_dir: str, vault_dir: str, data=None) -> dict:
+    """Create cleanly organised human-browsable folders inside *vault_dir* using NTFS hardlinks
+    (0 extra disk space on the same drive, copy fallback across drives) so every screenshot/clip
+    is easy to browse in Explorer and drop straight into DaVinci Resolve or MCSM Montage."""
+    doc = load_store(world_dir)
+    ctx = _server_timeline_context(data)
+    sv_events = ctx["events"]
+    day_cov = ctx["day_coverage"]
+    m_root = discord_dir(world_dir)
+
+    counts = {
+        "block_and_highlights": 0,
+        "general_minecraft": 0,
+        "gap_rescues": 0,
+        "general_other_media": 0,
+        "general_memes_gifs": 0,
+        "missing_local": 0,
+    }
+    os.makedirs(vault_dir, exist_ok=True)
+    # Mirror canonical messages.json & media/ so vault timeline.html works standalone too
+    if os.path.isfile(store_path(world_dir)):
+        shutil.copy2(store_path(world_dir), os.path.join(vault_dir, "messages.json"))
+    vault_media = os.path.join(vault_dir, "media")
+    os.makedirs(vault_media, exist_ok=True)
+
+    for msg in (doc.get("messages") or []):
+        ts = int(msg.get("ts_ms") or 0)
+        day = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d") if ts else "undated"
+        yr = day[:4] if day[:4].isdigit() else "undated"
+        ch = str(msg.get("channel") or "general").lower().lstrip("#")
+        nearby = [e for e in sv_events if abs(e["ts_ms"] - ts) <= 2 * 3600 * 1000][:3] if ts else []
+        cat, _tags = classify_message(msg, nearby)
+        gap_lbl = gap_folder_for_day(day)
+        cov = day_cov.get(day)
+        is_gap = bool(gap_lbl) or (cov is not None and bool(cov.get("gap")))
+
+        for a in (msg.get("attachments") or []):
+            rel = a.get("file")
+            if not rel:
+                counts["missing_local"] += 1
+                continue
+            src = os.path.join(m_root, rel.replace("/", os.sep))
+            if not os.path.isfile(src):
+                counts["missing_local"] += 1
+                continue
+            fname = os.path.basename(src)
+            # 1. Flat vault media mirror (for vault timeline.html)
+            _link_or_copy(src, os.path.join(vault_media, fname))
+
+            # 2. Primary organised category folder
+            if ch in ("block-and-highlights", "screenshots", "highlights", "world-journal"):
+                sub = os.path.join("01 - Block & Highlights (Minecraft)", yr)
+                counts["block_and_highlights"] += 1
+            elif cat == "highlight":
+                sub = os.path.join("02 - General - Minecraft Screenshots", yr)
+                counts["general_minecraft"] += 1
+            elif cat == "meme_gif":
+                sub = os.path.join("05 - General - Memes & GIFs", yr)
+                counts["general_memes_gifs"] += 1
+            else:
+                sub = os.path.join("04 - General - Other Images & Videos", yr)
+                counts["general_other_media"] += 1
+            _link_or_copy(src, os.path.join(vault_dir, sub, fname))
+
+            # 3. Also surface non-meme screenshots/clips from missing-footage gaps in a dedicated folder!
+            if is_gap and cat != "meme_gif":
+                g_sub = os.path.join("03 - Missing-Footage Gap Rescues", gap_lbl or f"{day[:7]}_Gap")
+                _link_or_copy(src, os.path.join(vault_dir, g_sub, fname))
+                counts["gap_rescues"] += 1
+
+    return counts
+
 _DATE_PATTERNS = [
     # 2025-05-03_18.22.10 or 2025-05-03--18-22-10 or 2025-05-03 18-22-10
     re.compile(r"(20\d{2})[-_.](\d{2})[-_.](\d{2})[T _-]+(\d{2})[-_.:](\d{2})(?:[-_.:](\d{2}))?"),
@@ -489,7 +665,7 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
     ctx = _server_timeline_context(data)
     msgs = list(doc.get("messages") or [])
 
-    # Annotate each Discord message with nearby server events (±2 hours) & day recording coverage
+    # Annotate each Discord message with category, nearby server events (±2 hours) & day recording coverage
     sv_events = ctx["events"]
     day_cov = ctx["day_coverage"]
     enriched_msgs = []
@@ -502,10 +678,17 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
             for e in sv_events
             if abs(e["ts_ms"] - ts) <= 2 * 3600 * 1000
         ][:6]
+        cat, tags = classify_message(msg, nearby)
+        gap_lbl = gap_folder_for_day(day)
+        is_gap = bool(gap_lbl) or bool(cov.get("gap"))
         enriched_msgs.append({
             **msg,
             "day": day,
-            "is_gap": bool(cov.get("gap")),
+            "category": cat,
+            "category_label": CATEGORY_LABELS.get(cat, cat),
+            "tags": tags,
+            "is_gap": is_gap,
+            "gap_label": gap_lbl or "",
             "day_cov": cov,
             "nearby": nearby,
         })
@@ -665,6 +848,14 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     <div class="pill-stats" id="stats"></div>
   </div>
   <div class="controls">
+    <select id="f-cat">
+      <option value="CURATED">Curated (No Memes/GIFs)</option>
+      <option value="highlight">🏆 Minecraft &amp; Highlights only</option>
+      <option value="video_clip">🎬 Clips &amp; Videos only</option>
+      <option value="general_image">🖼️ General Images only</option>
+      <option value="meme_gif">😂 Memes &amp; GIFs only</option>
+      <option value="ALL">All categories</option>
+    </select>
     <select id="f-year"></select>
     <select id="f-chan"></select>
     <select id="f-author"></select>
@@ -674,8 +865,9 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     </select>
     <button id="b-img" title="Show only Discord messages that contain screenshots or clips">Screenshots only</button>
     <button id="b-gap" title="Show only days where server footage is missing (bridged by Discord!)">Missing-footage gaps only</button>
+    <button id="b-near" title="Show only posts made within ±2 hours of a live Minecraft server event">Near server event</button>
     <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; events beside Discord posts">Show server events</button>
-    <input type="search" id="f-q" placeholder="Search Discord captions, authors, or server events…" />
+    <input type="search" id="f-q" placeholder="Search Discord captions, authors, filenames, or server events…" />
     <button id="b-theme" title="Toggle Dark / Light mode">☀ Light</button>
   </div>
   <div class="minimap" id="minimap"></div>
@@ -693,7 +885,7 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
 
 <script>
 const DATA = __MCSM_DATA_JSON__;
-const state = { year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, gapOnly: false, showServer: true, q: "" };
+const state = { cat: "CURATED", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, gapOnly: false, nearOnly: false, showServer: true, q: "" };
 let galleryItems = [];
 let lbIdx = 0;
 
@@ -725,6 +917,7 @@ function initFilters() {
   const fa = document.getElementById("f-author");
   fa.innerHTML = `<option value="ALL">All authors (${authors.length})</option>` + authors.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
 
+  document.getElementById("f-cat").onchange = e => { state.cat = e.target.value; render(); };
   fy.onchange = e => { state.year = e.target.value; render(); };
   fc.onchange = e => { state.chan = e.target.value; render(); };
   fa.onchange = e => { state.author = e.target.value; render(); };
@@ -732,6 +925,7 @@ function initFilters() {
   document.getElementById("f-q").oninput = e => { state.q = e.target.value.trim().toLowerCase(); render(); };
   document.getElementById("b-img").onclick = e => { state.imgOnly = !state.imgOnly; e.target.classList.toggle("active", state.imgOnly); render(); };
   document.getElementById("b-gap").onclick = e => { state.gapOnly = !state.gapOnly; e.target.classList.toggle("active", state.gapOnly); render(); };
+  document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; e.target.classList.toggle("active", state.nearOnly); render(); };
   document.getElementById("b-sv").onclick = e => { state.showServer = !state.showServer; e.target.classList.toggle("active", state.showServer); render(); };
   document.getElementById("b-theme").onclick = e => {
     const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -743,13 +937,16 @@ function initFilters() {
 function render() {
   const q = state.q;
   const msgs = DATA.messages.filter(m => {
+    if (state.cat === "CURATED" && m.category === "meme_gif") return false;
+    if (state.cat !== "ALL" && state.cat !== "CURATED" && m.category !== state.cat) return false;
     if (state.year !== "ALL" && !m.day.startsWith(state.year)) return false;
     if (state.chan !== "ALL" && m.channel !== state.chan) return false;
     if (state.author !== "ALL" && m.author !== state.author) return false;
     if (state.imgOnly && !(m.attachments && m.attachments.length)) return false;
     if (state.gapOnly && !m.is_gap) return false;
+    if (state.nearOnly && !(m.nearby && m.nearby.length)) return false;
     if (q) {
-      const hay = [m.content, m.author, m.channel, m.day, ...(m.attachments||[]).map(a=>a.name), ...(m.nearby||[]).map(n=>n.title)].join(" ").toLowerCase();
+      const hay = [m.content, m.author, m.channel, m.day, m.category_label, ...(m.attachments||[]).map(a=>a.name), ...(m.nearby||[]).map(n=>n.title)].join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -826,8 +1023,9 @@ function render() {
       }).join("");
       const nearHtml = (state.showServer && m.nearby && m.nearby.length)
         ? `<div class="nearby">${m.nearby.map(n => `<span>⛏ ${esc(n.title)}</span>`).join("")}</div>` : "";
+      const catPill = m.category_label ? `<span class="badge mc">${esc(m.category_label)}</span>` : "";
       return `<div class="msg">
-        <div class="msg-meta"><span class="author">${esc(m.author)}</span><span class="chan">#${esc(m.channel)}</span><span class="time">${fmtTime(m.ts_ms)}</span></div>
+        <div class="msg-meta"><span class="author">${esc(m.author)}</span><span class="chan">#${esc(m.channel)}</span>${catPill}<span class="time">${fmtTime(m.ts_ms)}</span></div>
         ${m.content ? `<div class="msg-text">${esc(m.content)}</div>` : ""}
         ${atts ? `<div class="gallery">${atts}</div>` : ""}
         ${nearHtml}
