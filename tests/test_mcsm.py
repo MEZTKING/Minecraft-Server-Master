@@ -8249,3 +8249,69 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["MCSM_REPLAYMOD_DIR"] = old_env
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_discord_timeline_import_and_html(self):
+        from datetime import datetime, timezone
+        from mcsm import discord_timeline as dt_mod, models as m
+
+        tmp = tempfile.mkdtemp()
+        try:
+            world_dir = os.path.join(tmp, "Main_world")
+            vault_dir = os.path.join(tmp, "VaultDiscord")
+            exp_dir = os.path.join(tmp, "discord_export")
+            os.makedirs(world_dir, exist_ok=True)
+            os.makedirs(exp_dir, exist_ok=True)
+
+            # Create a fake local screenshot and DiscordChatExporter-style JSON
+            shot = os.path.join(exp_dir, "wither_skull.png")
+            with open(shot, "wb") as fh:
+                fh.write(b"\x89PNG\r\n\x1a\nfake-image-bytes")
+
+            exp_json = os.path.join(exp_dir, "screenshots.json")
+            with open(exp_json, "w", encoding="utf-8") as fh:
+                json.dump({
+                    "channel": {"name": "screenshots"},
+                    "messages": [
+                        {
+                            "id": "1001",
+                            "timestamp": "2026-04-27T12:05:00+00:00",
+                            "author": {"name": "MEZTKING"},
+                            "content": "Got Spooky Scary Skeleton!",
+                            "attachments": [{"url": "wither_skull.png", "fileName": "wither_skull.png"}],
+                        },
+                        {
+                            "id": "1002",
+                            "timestamp": "2026-05-24T19:00:00+00:00",
+                            "author": {"nickname": "Estproguy"},
+                            "content": "Base tour night",
+                            "attachments": [],
+                        },
+                    ],
+                }, fh)
+
+            res = dt_mod.import_discord_json(world_dir, exp_json, download_remote=False, vault_backup_dir=vault_dir)
+            self.assertEqual((res["added"], res["total"], res["media_saved"]), (2, 2, 1))
+            # Re-importing same export deduplicates cleanly
+            res2 = dt_mod.import_discord_json(world_dir, exp_json, download_remote=False, vault_backup_dir=vault_dir)
+            self.assertEqual((res2["added"], res2["total"]), (0, 2))
+            self.assertEqual(dt_mod.summary(world_dir)["images"], 1)
+            self.assertTrue(os.path.isfile(os.path.join(vault_dir, "messages.json")))
+
+            # Build interactive HTML synced with a ServerData containing an advancement during a missing-footage gap
+            data = m.ServerData(root=world_dir)
+            data.world = {"level_name": "Main_world"}
+            data.players["mezt"] = m.PlayerProfile(uuid="u-1", name="MEZTKING", names_seen=["MEZTKING"])
+            data.events.append(m.Event(
+                time=datetime(2026, 4, 27, 12, 3, 12, tzinfo=timezone.utc),
+                type=m.EV_ADVANCEMENT, player="MEZTKING",
+                text="MEZTKING has made the advancement [Spooky Scary Skeleton]",
+            ))
+            html_path = dt_mod.build_timeline_html(world_dir, data, vault_backup_dir=vault_dir)
+            self.assertTrue(os.path.isfile(html_path))
+            html_txt = open(html_path, encoding="utf-8").read()
+            self.assertIn("Got Spooky Scary Skeleton!", html_txt)
+            self.assertIn("Spooky Scary Skeleton", html_txt)
+            self.assertIn("media/2026-04-27_1001_0_wither_skull.png", html_txt)
+            self.assertTrue(os.path.isfile(os.path.join(vault_dir, "timeline.html")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

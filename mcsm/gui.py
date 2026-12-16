@@ -190,6 +190,10 @@ BUTTON_TIPS = {
     "Guide & Hotkeys": "Open the built-in 4-step Montage Workflow guide, Flashback camera setup steps, and all hotkeys.",
     "🌙 Dark mode": "Switch Minecraft Server Master to Dark Mode (saved automatically for next launch).",
     "☀ Light mode": "Switch Minecraft Server Master back to Light Mode (saved automatically for next launch).",
+    "Import Discord JSON…": "Import a DiscordChatExporter or browser-captured Discord .json export and download/save all screenshots locally into this world's Discord timeline archive.",
+    "Import screenshot folder…": "Import a folder of Discord exports or dated screenshots/clips into this world's Discord timeline archive.",
+    "Open Discord Timeline": "Build and open the interactive Discord + Minecraft Server visual timeline (screenshots & messages synced side-by-side with server deaths, advancements & missing-footage gaps).",
+    "Discord Timeline": "Open the interactive Discord Screenshots + Minecraft Server visual timeline in its own window.",
 }
 
 _DARK_ACTIVE = False
@@ -1948,12 +1952,24 @@ class App(ttk.Frame):
             command=lambda: appwindow.set_enabled(self.app_window_var.get()),
         ).pack(anchor="w")
 
+        # Card 5: Discord Screenshots & Server Timeline
+        c5 = ttk.LabelFrame(f, text="5. Discord Screenshots & Server Timeline (bridges missing-footage gaps)", padding=(10, 8))
+        c5.grid(row=5, column=0, sticky="ew", pady=(0, 8))
+        r5 = ttk.Frame(c5)
+        r5.pack(fill="x")
+        ttk.Button(r5, text="Import Discord JSON…", command=self._discord_import_json).pack(side="left", padx=(0, 6))
+        ttk.Button(r5, text="Import screenshot folder…", command=self._discord_import_folder).pack(side="left", padx=(0, 6))
+        ttk.Button(r5, text="Open Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 12))
+        self.discord_summary_var = tk.StringVar(value="No Discord messages imported yet.")
+        ttk.Label(r5, textvariable=self.discord_summary_var, foreground="gray").pack(side="left", fill="x", expand=True)
+
         self.niche_status_var = tk.StringVar(
-            value="Tip: Pick a recording in Flashback Studio (or above) — then create Part 2/3 copies, equalise volume, or sync keyframes to lyrics."
+            value="Tip: Pick a recording in Flashback Studio (or above) — then create Part 2/3 copies, equalise volume, sync keyframes, or open your Discord Timeline."
         )
         ttk.Label(f, textvariable=self.niche_status_var, foreground="gray", wraplength=780, justify="left").grid(
-            row=5, column=0, sticky="w", pady=(4, 0)
+            row=6, column=0, sticky="w", pady=(4, 0)
         )
+        self.root.after(200, self._discord_refresh_summary)
         return f
 
     def _niche_sync_target_dropdown(self) -> None:
@@ -2054,6 +2070,127 @@ class App(ttk.Frame):
             )
             return
         self._vid_sync_kf_lyrics_dialog(pick)
+
+    def _discord_world_dir(self) -> str | None:
+        if getattr(self, "data", None) is not None and getattr(self.data, "root", None):
+            if os.path.isdir(self.data.root):
+                return self.data.root
+        p = self.server_var.get().strip() if hasattr(self, "server_var") else ""
+        if p and os.path.isdir(p):
+            return p
+        try:
+            from . import library
+            worlds = library.list_worlds(self.lib_dir_var.get().strip() or library.default_library_dir())
+            if worlds:
+                return worlds[0]["path"]
+        except Exception:
+            pass
+        return None
+
+    def _discord_vault_dir(self) -> str | None:
+        try:
+            orig = self.lib_orig_var.get().strip() if hasattr(self, "lib_orig_var") else ""
+            if orig and os.path.isdir(orig):
+                return os.path.join(orig, "05 - Discord Screenshots & Timeline")
+        except Exception:
+            pass
+        return None
+
+    def _discord_refresh_summary(self) -> None:
+        if not hasattr(self, "discord_summary_var"):
+            return
+        wdir = self._discord_world_dir()
+        if not wdir:
+            self.discord_summary_var.set("Load a library world to view or import Discord screenshots.")
+            return
+        from . import discord_timeline as dt_mod
+        s = dt_mod.summary(wdir)
+        if s["messages"] == 0:
+            self.discord_summary_var.set("No Discord messages imported yet for this world.")
+        else:
+            ch = f" across {len(s['channels'])} channel(s)" if s["channels"] else ""
+            self.discord_summary_var.set(
+                f"{s['messages']} message(s) · {s['images']} screenshot(s)"
+                + (f" · {s['videos']} clip(s)" if s["videos"] else "") + ch
+            )
+
+    def _discord_import_json(self) -> None:
+        wdir = self._discord_world_dir()
+        if not wdir:
+            messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
+            return
+        paths = filedialog.askopenfilenames(
+            title="Choose Discord export JSON file(s) (DiscordChatExporter or MCSM capture)",
+            filetypes=[("Discord JSON", "*.json"), ("All files", "*.*")],
+        )
+        if not paths:
+            return
+        from . import discord_timeline as dt_mod
+        vdir = self._discord_vault_dir()
+
+        def work(_data):
+            added, media_n, total = 0, 0, 0
+            for jp in paths:
+                res = dt_mod.import_discord_json(wdir, jp, download_remote=True, vault_backup_dir=vdir)
+                added += res["added"]
+                media_n += res["media_saved"]
+                total = res["total"]
+            return {"added": added, "media": media_n, "total": total}
+
+        def after(res):
+            self._discord_refresh_summary()
+            msg = f"Imported {res['added']} new Discord message(s) ({res['media']} local media file(s); {res['total']} total)."
+            if hasattr(self, "niche_status_var"):
+                self.niche_status_var.set(msg)
+            self.log(msg + "\n")
+            if messagebox.askyesno(APP_NAME, msg + "\n\nOpen the interactive Discord & Server Timeline now?"):
+                self._discord_open_timeline()
+
+        self._run("Importing Discord messages & saving screenshots locally…", work, after)
+
+    def _discord_import_folder(self) -> None:
+        wdir = self._discord_world_dir()
+        if not wdir:
+            messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
+            return
+        folder = filedialog.askdirectory(title="Choose folder of Discord JSON exports or dated screenshots")
+        if not folder:
+            return
+        from . import discord_timeline as dt_mod
+        vdir = self._discord_vault_dir()
+
+        def work(_data):
+            return dt_mod.import_screenshot_folder(wdir, folder, vault_backup_dir=vdir)
+
+        def after(res):
+            self._discord_refresh_summary()
+            msg = f"Imported {res['added']} new item(s) ({res['media_saved']} local media file(s); {res['total']} total)."
+            if hasattr(self, "niche_status_var"):
+                self.niche_status_var.set(msg)
+            self.log(msg + "\n")
+            if messagebox.askyesno(APP_NAME, msg + "\n\nOpen the interactive Discord & Server Timeline now?"):
+                self._discord_open_timeline()
+
+        self._run("Importing screenshots & Discord exports…", work, after)
+
+    def _discord_open_timeline(self) -> None:
+        wdir = self._discord_world_dir()
+        if not wdir:
+            messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
+            return
+        from pathlib import Path
+        from . import discord_timeline as dt_mod
+        vdir = self._discord_vault_dir()
+        try:
+            html_path = dt_mod.build_timeline_html(wdir, getattr(self, "data", None), vault_backup_dir=vdir)
+            appwindow.open_page(Path(html_path).resolve().as_uri())
+            self._discord_refresh_summary()
+            msg = f"Opened Discord & Server Timeline ({html_path})."
+            if hasattr(self, "niche_status_var"):
+                self.niche_status_var.set(msg)
+            self.log(msg + "\n")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not build Discord Timeline: {exc}")
 
     def _vid_join(self) -> None:
         """Join videos (a timelapse's parts, highlight clips) into one, with a transition at each cut and a song
@@ -4254,6 +4391,7 @@ class App(ttk.Frame):
         self.hist_open_btn.pack(side="left", padx=4)
         self.hist_stop_btn = ttk.Button(bbar, text="Stop", command=self._history_stop, state="disabled")
         self.hist_stop_btn.pack(side="left", padx=(0, 8))
+        ttk.Button(bbar, text="Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 8))
         self.hist_status_var = tk.StringVar(value="Keys in table: K = Keep, M = Maybe, S = Skip, Enter/Double-Click = Watch in Flashback.")
         ttk.Label(bbar, textvariable=self.hist_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
