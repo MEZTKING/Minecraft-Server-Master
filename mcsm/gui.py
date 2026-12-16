@@ -2184,19 +2184,27 @@ class App(ttk.Frame):
         if not wdir:
             messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
             return
-        from pathlib import Path
+        import webbrowser
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
         try:
-            import webbrowser
-            html_path = dt_mod.build_timeline_html(wdir, getattr(self, "data", None), vault_backup_dir=vdir)
-            uri = Path(html_path).resolve().as_uri()
-            if appwindow.find_browser():
-                appwindow.open_page(uri)
+            srv = getattr(self, "_discord_server", None)
+            if srv is not None and os.path.normcase(srv.world_dir) != os.path.normcase(dt_mod.resolve_world_dir(wdir)):
+                srv.stop()
+                srv = None
+            if srv is None:
+                srv = dt_mod.DiscordTimelineServer(wdir, getattr(self, "data", None), vault_backup_dir=vdir)
+                self._discord_server = srv
             else:
-                webbrowser.open(uri)
+                srv.data = getattr(self, "data", None)
+                srv.vault_backup_dir = vdir
+            url = srv.start()
+            if appwindow.find_browser():
+                appwindow.open_page(url)
+            else:
+                webbrowser.open(url)
             self._discord_refresh_summary()
-            msg = f"Opened Discord & Server Timeline ({html_path})."
+            msg = f"Opened live Discord & Server Timeline ({url}) — 1-click Flashback/ReplayMod launch active!"
             if hasattr(self, "niche_status_var"):
                 self.niche_status_var.set(msg)
             self.log(msg + "\n")

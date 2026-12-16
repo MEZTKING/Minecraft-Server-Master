@@ -17,12 +17,18 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import mimetypes
 import os
 import re
+import secrets
 import shutil
+import subprocess
+import sys
+import threading
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
@@ -317,7 +323,11 @@ def save_store(world_dir: str, doc: dict) -> str:
     os.makedirs(discord_dir(world_dir), exist_ok=True)
     msgs = sorted(doc.get("messages") or [], key=lambda x: (int(x.get("ts_ms") or 0), str(x.get("id") or "")))
     channels = sorted({str(m.get("channel") or "discord") for m in msgs if m.get("channel")})
-    out = {"version": 1, "channels": channels, "messages": msgs}
+    out: dict[str, Any] = {"version": 1, "channels": channels, "messages": msgs}
+    if doc.get("guild_id"):
+        out["guild_id"] = str(doc["guild_id"])
+    if isinstance(doc.get("channel_ids"), dict) and doc["channel_ids"]:
+        out["channel_ids"] = {str(k): str(v) for k, v in doc["channel_ids"].items()}
     p = store_path(world_dir)
     part = p + ".part"
     with open(part, "w", encoding="utf-8") as fh:
@@ -608,16 +618,27 @@ def import_screenshot_folder(world_dir: str, folder: str, *, channel: str = "scr
     )
 
 
-def _server_timeline_context(data) -> dict:
-    """Extract server moments/events & per-day recording coverage (for gap detection & side-by-side sync)."""
-    if data is None:
-        return {"events": [], "day_coverage": {}, "world_name": "Main_world"}
+_SNOWFLAKE_RE = re.compile(r"^\d{15,22}$")
+_ATT_CHAN_RE = re.compile(r"/attachments/(\d{15,22})/")
 
-    from . import moments as mo
+
+def _fmt_hms_ms(ms: int) -> str:
+    sec = max(0, int(ms) // 1000)
+    return f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+
+
+def _server_timeline_context(data) -> dict:
+    """Extract server moments/events, playable recordings & per-day recording coverage."""
+    if data is None:
+        return {"events": [], "day_coverage": {}, "day_recordings": {}, "all_recordings": [], "world_name": "Main_world"}
+
+    from . import cli, moments as mo
     world_name = (data.world or {}).get("level_name") or os.path.basename(os.path.abspath(data.root)) or "Main_world"
 
-    # Per-day playable recording coverage: day -> {"flashback": n, "replaymod": n, "broken": n, "mc": set}
+    # Per-day playable recording coverage AND playable recording index for direct 1-click launch
     day_cov: dict[str, dict] = {}
+    day_recs: dict[str, list[dict]] = {}
+    all_recs: list[dict] = []
     for r in (data.replays or []):
         if r.start is None:
             continue
@@ -627,10 +648,37 @@ def _server_timeline_context(data) -> dict:
             slot["mc"].add(r.mc_version)
         if r.unfinished or (r.raw_meta or {}).get("duration_note"):
             slot["broken"] += 1
-        elif r.format == "replaymod":
+            continue
+        if r.format == "replaymod":
             slot["replaymod"] += 1
         elif r.format == "flashback":
             slot["flashback"] += 1
+        else:
+            continue
+        start_ms = int(r.start.timestamp() * 1000)
+        dur_ms = int(r.duration_ms or 0)
+        end_ms = int(r.end.timestamp() * 1000) if r.end else (start_ms + dur_ms)
+        try:
+            abs_p = cli._replay_file(data, r)
+        except Exception:
+            abs_p = r.path
+        rec_info = {
+            "path": r.path,
+            "abs_path": abs_p,
+            "player": r.recorded_player or "",
+            "format": r.format,
+            "mc": r.mc_version or "",
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "dur_s": max(1, (end_ms - start_ms) // 1000),
+            "day": day,
+        }
+        all_recs.append(rec_info)
+        day_recs.setdefault(day, []).append(rec_info)
+
+    all_recs.sort(key=lambda x: x["start_ms"])
+    for d in day_recs:
+        day_recs[d].sort(key=lambda x: x["start_ms"])
 
     # Also use Find Moments so the timeline shows meaningful grouped moments (deaths, advancements, first joins, etc.)
     try:
@@ -642,8 +690,11 @@ def _server_timeline_context(data) -> dict:
     for m0 in moms:
         recs = m0.get("recordings") or []
         fmts = sorted({r.get("format") for r in recs if r.get("format")})
+        best_r = recs[0] if recs else None
         sv_events.append({
+            "id": str(m0.get("id") or ""),
             "ts_ms": int(m0["start"]),
+            "end_ms": int(m0.get("end") or m0["start"]),
             "day": datetime.fromtimestamp(m0["start"] / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d"),
             "title": str(m0.get("title") or ""),
             "score": float(m0.get("score") or 0),
@@ -652,6 +703,9 @@ def _server_timeline_context(data) -> dict:
             "mc": str(m0.get("mc") or ""),
             "rec_count": len(recs),
             "rec_formats": fmts,
+            "rec_path": best_r.get("path", "") if best_r else "",
+            "rec_player": best_r.get("player", "") if best_r else "",
+            "rec_format": best_r.get("format", "") if best_r else "",
         })
     sv_events.sort(key=lambda x: x["ts_ms"])
 
@@ -665,32 +719,108 @@ def _server_timeline_context(data) -> dict:
         }
         for d, v in day_cov.items()
     }
-    return {"events": sv_events, "day_coverage": day_cov_json, "world_name": world_name}
+    return {
+        "events": sv_events,
+        "day_coverage": day_cov_json,
+        "day_recordings": day_recs,
+        "all_recordings": all_recs,
+        "world_name": world_name,
+    }
+
+
+def _find_best_recording_for_ts(ts_ms: int, day: str, all_recs: list[dict], day_recs: dict[str, list[dict]]) -> dict | None:
+    """Find the best playable recording covering *ts_ms* (exact overlap first, else closest within ±3h on same day)."""
+    if not ts_ms:
+        return None
+    # 1. Exact overlap (recording was active when Discord screenshot/message was posted!)
+    hits = [r for r in all_recs if r["start_ms"] - 60_000 <= ts_ms <= r["end_ms"] + 60_000]
+    if hits:
+        # Prefer Flashback if both exist, else longest/closest
+        hits.sort(key=lambda r: (0 if r["format"] == "flashback" else 1, -r["dur_s"]))
+        r = hits[0]
+        off = max(0, min(r["end_ms"] - r["start_ms"], ts_ms - r["start_ms"]))
+        return {
+            "path": r["path"], "abs_path": r["abs_path"], "player": r["player"],
+            "format": r["format"], "mc": r["mc"], "exact": True,
+            "offset_ms": off, "offset_hms": _fmt_hms_ms(off), "ts_ms": ts_ms,
+        }
+    # 2. Same-day recording within ±3 hours (e.g. player posted screenshot right after logging off!)
+    cands = day_recs.get(day) or []
+    if cands:
+        def dist(r):
+            if ts_ms < r["start_ms"]:
+                return r["start_ms"] - ts_ms
+            if ts_ms > r["end_ms"]:
+                return ts_ms - r["end_ms"]
+            return 0
+        best = min(cands, key=dist)
+        if dist(best) <= 3 * 3600 * 1000:
+            off = max(0, min(best["end_ms"] - best["start_ms"], ts_ms - best["start_ms"]))
+            return {
+                "path": best["path"], "abs_path": best["abs_path"], "player": best["player"],
+                "format": best["format"], "mc": best["mc"], "exact": False,
+                "offset_ms": off, "offset_hms": _fmt_hms_ms(off), "ts_ms": max(best["start_ms"], min(best["end_ms"], ts_ms)),
+            }
+    return None
+
+
+def _discord_jump_urls(msg: dict, guild_id: str, channel_ids: dict[str, str]) -> tuple[str, str]:
+    """Return ``(web_url, desktop_app_url)`` jumping directly to *msg* in Discord, or ``("", "")``."""
+    mid = str(msg.get("id") or "").strip()
+    if not guild_id or not _SNOWFLAKE_RE.match(mid):
+        return "", ""
+    ch_name = str(msg.get("channel") or "").strip().lstrip("#").lower()
+    cid = str(msg.get("channel_id") or channel_ids.get(ch_name) or "").strip()
+    if not cid:
+        # Infer channel snowflake from any Discord attachment URL on this message
+        for a in (msg.get("attachments") or []):
+            u = str(a.get("url") or "")
+            m = _ATT_CHAN_RE.search(u)
+            if m:
+                cid = m.group(1)
+                break
+    if not cid:
+        return "", ""
+    return (
+        f"https://discord.com/channels/{guild_id}/{cid}/{mid}",
+        f"discord://-/channels/{guild_id}/{cid}/{mid}",
+    )
 
 
 def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = None,
-                        vault_backup_dir: str | None = None) -> str:
-    """Build the interactive offline-ready Discord + Minecraft Server Timeline HTML page."""
+                        vault_backup_dir: str | None = None,
+                        live_token: str | None = None) -> str:
+    """Build the interactive offline-ready (and live-server-capable) Discord + Minecraft Server Timeline HTML page."""
     doc = load_store(world_dir)
     ctx = _server_timeline_context(data)
     msgs = list(doc.get("messages") or [])
+    guild_id = str(doc.get("guild_id") or "")
+    channel_ids = {str(k).lower(): str(v) for k, v in (doc.get("channel_ids") or {}).items()}
 
-    # Annotate each Discord message with category, nearby server events (±2 hours) & day recording coverage
     sv_events = ctx["events"]
     day_cov = ctx["day_coverage"]
+    day_recs = ctx["day_recordings"]
+    all_recs = ctx["all_recordings"]
+
     enriched_msgs = []
     for msg in msgs:
         ts = int(msg.get("ts_ms") or 0)
         day = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d") if ts else "unknown"
         cov = day_cov.get(day) or {"flashback": 0, "replaymod": 0, "broken": 0, "mc": [], "gap": True}
         nearby = [
-            {"title": e["title"], "ts_ms": e["ts_ms"], "rec_count": e["rec_count"], "score": e["score"]}
+            {
+                "title": e["title"], "ts_ms": e["ts_ms"], "end_ms": e["end_ms"],
+                "rec_count": e["rec_count"], "score": e["score"],
+                "rec_path": e["rec_path"], "rec_player": e["rec_player"], "rec_format": e["rec_format"],
+            }
             for e in sv_events
             if abs(e["ts_ms"] - ts) <= 2 * 3600 * 1000
         ][:6]
         cat, tags = classify_message(msg, nearby)
         gap_lbl = gap_folder_for_day(day)
         is_gap = bool(gap_lbl) or bool(cov.get("gap"))
+        best_rec = _find_best_recording_for_ts(ts, day, all_recs, day_recs)
+        d_web, d_app = _discord_jump_urls(msg, guild_id, channel_ids)
         enriched_msgs.append({
             **msg,
             "day": day,
@@ -700,15 +830,35 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
             "is_gap": is_gap,
             "gap_label": gap_lbl or "",
             "day_cov": cov,
+            "has_rec": (not cov.get("gap")),
+            "best_rec": best_rec,
+            "discord_web": d_web,
+            "discord_app": d_app,
             "nearby": nearby,
         })
+
+    # Trim day_recordings to compact per-day list (up to 12 POVs/recordings per day for direct launch)
+    day_recs_compact = {
+        d: [
+            {
+                "path": r["path"], "abs_path": r["abs_path"], "player": r["player"],
+                "format": r["format"], "mc": r["mc"], "start_ms": r["start_ms"],
+                "end_ms": r["end_ms"], "dur_s": r["dur_s"],
+            }
+            for r in lst[:12]
+        ]
+        for d, lst in day_recs.items()
+    }
 
     payload = {
         "world_name": ctx["world_name"],
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "live": bool(live_token),
+        "live_token": live_token or "",
         "messages": enriched_msgs,
         "server_events": sv_events,
         "day_coverage": day_cov,
+        "day_recordings": day_recs_compact,
     }
     payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
 
@@ -722,13 +872,223 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
         fh.write(page)
     os.replace(part, target)
 
-    if vault_backup_dir:
+    if vault_backup_dir and not live_token:
         try:
             os.makedirs(vault_backup_dir, exist_ok=True)
             shutil.copy2(target, os.path.join(vault_backup_dir, "timeline.html"))
         except OSError:
             pass
     return target
+
+
+def _reveal_in_explorer(path: str) -> None:
+    p = os.path.abspath(path)
+    if sys.platform == "win32":
+        if os.path.isfile(p):
+            subprocess.Popen(["explorer", "/select,", p])
+        elif os.path.isdir(p):
+            os.startfile(p)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", p])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(p) if os.path.isfile(p) else p])
+
+
+class DiscordTimelineServer:
+    """Tiny localhost HTTP server serving the Discord Timeline with smooth byte-range video
+    streaming and 1-click ``Open in Flashback / ReplayMod`` + ``Reveal in Explorer`` endpoints."""
+
+    def __init__(self, world_dir: str, data=None, *, vault_backup_dir: str | None = None):
+        self.world_dir = resolve_world_dir(world_dir)
+        self.data = data
+        self.vault_backup_dir = vault_backup_dir
+        self.token = secrets.token_hex(16)
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.url: str = ""
+        self._live_html: str = ""
+
+    def rebuild(self, data=None) -> None:
+        if data is not None:
+            self.data = data
+        # Save clean offline timeline.html (for double-click in Explorer) AND live-token HTML in memory
+        offline_path = build_timeline_html(self.world_dir, self.data, vault_backup_dir=self.vault_backup_dir, live_token=None)
+        live_tmp = os.path.join(discord_dir(self.world_dir), ".timeline.live.html")
+        build_timeline_html(self.world_dir, self.data, out_path=live_tmp, live_token=self.token)
+        with open(live_tmp, encoding="utf-8") as fh:
+            self._live_html = fh.read()
+        try:
+            os.remove(live_tmp)
+        except OSError:
+            pass
+        _ = offline_path
+
+    def start(self) -> str:
+        if self._httpd is not None:
+            self.rebuild(self.data)
+            return self.url
+        self.rebuild(self.data)
+        srv = self
+        root_dir = discord_dir(self.world_dir)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send_json(self, code: int, obj: dict):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                p = urllib.parse.unquote(parsed.path)
+                if p in ("/", "/timeline.html"):
+                    raw = srv._live_html.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if p.startswith("/media/"):
+                    rel = p[len("/media/"):]
+                    full = os.path.abspath(os.path.join(root_dir, "media", rel))
+                    base = os.path.abspath(os.path.join(root_dir, "media"))
+                    if not full.startswith(base + os.sep) or not os.path.isfile(full):
+                        self.send_error(404)
+                        return
+                    size = os.path.getsize(full)
+                    ctype, _ = mimetypes.guess_type(full)
+                    ctype = ctype or "application/octet-stream"
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        try:
+                            part = rng.split("=", 1)[1].split(",")[0]
+                            s_a, s_b = part.split("-", 1)
+                            start = int(s_a) if s_a else 0
+                            end = int(s_b) if s_b else size - 1
+                            end = min(end, size - 1)
+                            if start > end or start < 0:
+                                self.send_error(416)
+                                return
+                            length = end - start + 1
+                            self.send_response(206)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Accept-Ranges", "bytes")
+                            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                            self.send_header("Content-Length", str(length))
+                            self.end_headers()
+                            with open(full, "rb") as fh:
+                                fh.seek(start)
+                                rem = length
+                                while rem > 0:
+                                    chunk = fh.read(min(262144, rem))
+                                    if not chunk:
+                                        break
+                                    self.wfile.write(chunk)
+                                    rem -= len(chunk)
+                            return
+                        except Exception:
+                            pass
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    with open(full, "rb") as fh:
+                        shutil.copyfileobj(fh, self.wfile, 262144)
+                    return
+                self.send_error(404)
+
+            def do_POST(self):
+                if self.headers.get("X-MCSM-Token") != srv.token:
+                    self._send_json(403, {"ok": False, "error": "Invalid session token"})
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+
+                if self.path == "/api/reveal-recording":
+                    abs_p = str(body.get("abs_path") or "")
+                    if not abs_p or not os.path.exists(abs_p):
+                        self._send_json(404, {"ok": False, "error": "Recording file not found on disk."})
+                        return
+                    _reveal_in_explorer(abs_p)
+                    self._send_json(200, {"ok": True, "message": f"Opened folder for {os.path.basename(abs_p)}"})
+                    return
+
+                if self.path == "/api/open-media":
+                    rel = str(body.get("file") or "")
+                    if not rel.startswith("media/"):
+                        self._send_json(400, {"ok": False, "error": "Invalid media path"})
+                        return
+                    full = os.path.abspath(os.path.join(root_dir, rel.replace("/", os.sep)))
+                    base = os.path.abspath(os.path.join(root_dir, "media"))
+                    if not full.startswith(base + os.sep) or not os.path.isfile(full):
+                        self._send_json(404, {"ok": False, "error": "Media file not found"})
+                        return
+                    if sys.platform == "win32":
+                        os.startfile(full)
+                    else:
+                        _reveal_in_explorer(full)
+                    self._send_json(200, {"ok": True, "message": f"Opened {os.path.basename(full)}"})
+                    return
+
+                if self.path == "/api/open-recording":
+                    if srv.data is None:
+                        self._send_json(400, {"ok": False, "error": "Load your world in MCSM first so recordings can be opened."})
+                        return
+                    from . import moments as mo
+                    ts_ms = int(body.get("ts_ms") or 0)
+                    end_ms = int(body.get("end_ms") or (ts_ms + 30_000))
+                    player = str(body.get("player") or "")
+                    title = str(body.get("title") or "Discord Moment")[:60]
+                    syn_moment = {
+                        "start": ts_ms,
+                        "end": max(end_ms, ts_ms + 15_000),
+                        "title": title,
+                        "players": [player] if player else [],
+                        "events": [],
+                    }
+                    try:
+                        res = mo.watch_moment_in_flashback(srv.data, syn_moment, player=player, launch=True, say=lambda _m: None)
+                        if res.get("format") == "replaymod":
+                            msg = (f"Ready in {res.get('instance') or 'ReplayMod'} (MC {res.get('minecraft')}): "
+                                   f"open '{res['name']}' -> jump to {res.get('offset_hms', '00:00:00')}! "
+                                   f"({res.get('started') or ''})")
+                        else:
+                            msg = (f"Ready in {res.get('instance') or 'Flashback'} (MC {res.get('minecraft')}): "
+                                   f"'{res['name']}' ({res.get('started') or ''})")
+                        self._send_json(200, {"ok": True, "message": msg, "result": res})
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                self._send_json(404, {"ok": False, "error": "Unknown endpoint"})
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = self._httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{port}/timeline.html"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self.url
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+            self._thread = None
 
 
 _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
@@ -842,6 +1202,36 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   .sv-ev .sv-t { color: var(--muted); font-size: 11px; margin-right: 6px; }
   .sv-ev .sv-rec { font-size: 10.5px; color: var(--accent2); margin-left: 5px; }
   .sv-ev .sv-norec { font-size: 10.5px; color: var(--warn); margin-left: 5px; }
+  .mini-btn {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 7px;
+    border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    text-decoration: none; cursor: pointer; line-height: 1.35;
+  }
+  .mini-btn:hover { border-color: var(--accent); filter: brightness(1.1); }
+  .mini-btn.discord { background: rgba(88,101,242,.18); border-color: rgba(88,101,242,.45); color: #b6c0ff; }
+  [data-theme="light"] .mini-btn.discord { color: #3d48b8; }
+  .mini-btn.rec-fb { background: rgba(63,185,80,.16); border-color: rgba(63,185,80,.45); color: var(--accent2); }
+  .mini-btn.rec-rm { background: rgba(163,113,247,.16); border-color: rgba(163,113,247,.45); color: var(--purple); }
+  .msg-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .day-recs {
+    margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .rec-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px; justify-content: space-between;
+    padding: 4px 0; font-size: 12px;
+  }
+  .rec-row .rec-lbl { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+  .thumb .expired-badge {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    width: 100%; height: 100%; padding: 8px; text-align: center; background: #161820; color: var(--warn); font-size: 12px;
+  }
+  #lb-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  #toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 200;
+    background: #1b2436; color: #e6edf7; border: 1px solid var(--accent); border-radius: 10px;
+    padding: 10px 18px; font-size: 13px; box-shadow: 0 8px 30px rgba(0,0,0,.5); display: none; max-width: 85vw;
+  }
+  #toast.show { display: block; }
   #lightbox {
     position: fixed; inset: 0; z-index: 100; background: rgba(6,8,12,.92); display: none;
     flex-direction: column; align-items: center; justify-content: center; padding: 20px;
@@ -873,23 +1263,32 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
       <option value="meme_gif">😂 Memes &amp; GIFs only</option>
       <option value="ALL">All categories</option>
     </select>
+    <select id="f-rec" title="Filter by whether playable Minecraft recordings exist">
+      <option value="ALL">All recordings</option>
+      <option value="HAS">🎬 Has recording (any)</option>
+      <option value="FB">🟢 Has Flashback (.zip)</option>
+      <option value="RM">🟣 Has ReplayMod (.mcpr)</option>
+      <option value="NONE">🩹 No recording (Missing footage)</option>
+    </select>
     <select id="f-year"></select>
     <select id="f-chan"></select>
     <select id="f-author"></select>
     <select id="f-sort">
       <option value="asc">Oldest first (Chronological)</option>
       <option value="desc">Newest first</option>
+      <option value="has_rec">Has recording first</option>
+      <option value="no_rec">No recording first</option>
     </select>
     <button id="b-img" title="Show only Discord messages that contain screenshots or clips">Screenshots only</button>
-    <button id="b-gap" title="Show only days where server footage is missing (bridged by Discord!)">Missing-footage gaps only</button>
     <button id="b-near" title="Show only posts made within ±2 hours of a live Minecraft server event">Near server event</button>
-    <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; events beside Discord posts">Show server events</button>
+    <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; recordings beside Discord posts">Show server &amp; recs</button>
     <input type="search" id="f-q" placeholder="Search Discord captions, authors, filenames, or server events…" />
     <button id="b-theme" title="Toggle Dark / Light mode">☀ Light</button>
   </div>
   <div class="minimap" id="minimap"></div>
 </header>
 <main id="root"></main>
+<div id="toast"></div>
 
 <div id="lightbox">
   <button id="lb-close">✕ Close</button>
@@ -898,21 +1297,103 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   <div id="lb-stage"></div>
   <div id="lb-info"></div>
   <div id="lb-sub"></div>
+  <div id="lb-actions"></div>
 </div>
 
 <script>
 const DATA = __MCSM_DATA_JSON__;
-const state = { cat: "CURATED", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, gapOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
+const state = { cat: "CURATED", rec: "ALL", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
 let galleryItems = [];
+let actionRegistry = [];
 let currentDays = [];
 let currentByDay = new Map();
 let currentSvByDay = new Map();
 let lbIdx = 0;
+let toastTimer = null;
 
 window.onerror = function(msg, src, line) {
   const root = document.getElementById("root");
   if (root) root.innerHTML = `<div class="empty"><h3>Timeline render error</h3><p>${esc(msg)} (line ${line})</p></div>`;
 };
+
+function showToast(msg, ms = 4500) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+}
+
+function regAct(obj) {
+  const id = actionRegistry.length;
+  actionRegistry.push(obj);
+  return id;
+}
+
+async function openRecording(actId) {
+  const info = actionRegistry[actId];
+  if (!info) return;
+  if (!DATA.live) {
+    const p = info.abs_path || info.path || "";
+    try { await navigator.clipboard.writeText(p); } catch (e) {}
+    showToast(`Open Timeline from MCSM (Find Moments → Discord Timeline) for 1-click Flashback/ReplayMod launch! Path copied: ${p}`, 6500);
+    return;
+  }
+  showToast(`Opening '${info.title || "moment"}' in ${info.format === "replaymod" ? "ReplayMod" : "Flashback"}…`, 8000);
+  try {
+    const r = await fetch("/api/open-recording", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+      body: JSON.stringify({ ts_ms: info.ts_ms, end_ms: info.end_ms || (info.ts_ms + 30000), player: info.player || "", title: info.title || "Discord Moment" })
+    });
+    const j = await r.json();
+    showToast(j.ok ? j.message : ("Error: " + (j.error || "failed")), 7000);
+  } catch (e) {
+    showToast("Could not reach MCSM (is MCSM still running?): " + e, 6000);
+  }
+}
+
+async function revealRecording(actId) {
+  const info = actionRegistry[actId];
+  if (!info) return;
+  const p = info.abs_path || info.path || "";
+  if (!DATA.live) {
+    try { await navigator.clipboard.writeText(p); } catch (e) {}
+    showToast(`Path copied to clipboard (open Timeline from MCSM to open Explorer directly): ${p}`, 6000);
+    return;
+  }
+  try {
+    const r = await fetch("/api/reveal-recording", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+      body: JSON.stringify({ abs_path: p })
+    });
+    const j = await r.json();
+    showToast(j.ok ? j.message : ("Error: " + (j.error || "failed")));
+  } catch (e) {
+    showToast("Could not reach MCSM: " + e);
+  }
+}
+
+async function openMediaExternal(relFile) {
+  if (!relFile) return;
+  if (!DATA.live) {
+    window.open(relFile, "_blank");
+    return;
+  }
+  try {
+    const r = await fetch("/api/open-media", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+      body: JSON.stringify({ file: relFile })
+    });
+    const j = await r.json();
+    showToast(j.ok ? j.message : ("Error: " + (j.error || "failed")));
+  } catch (e) {
+    showToast("Could not open file: " + e);
+  }
+}
 
 function esc(s) {
   return String(s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -925,6 +1406,10 @@ function fmtDateLong(day) {
   const d = new Date(day + "T12:00:00Z");
   if (isNaN(d)) return day;
   return d.toLocaleDateString([], { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+}
+function fmtDur(s) {
+  const m = Math.floor(s / 60), sec = s % 60;
+  return m >= 60 ? `${Math.floor(m/60)}h ${m%60}m` : `${m}m ${String(sec).padStart(2,"0")}s`;
 }
 
 function initFilters() {
@@ -943,13 +1428,13 @@ function initFilters() {
   fa.innerHTML = `<option value="ALL">All authors (${authors.length})</option>` + authors.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
 
   document.getElementById("f-cat").onchange = e => { state.cat = e.target.value; state.limit = 25; render(); };
+  document.getElementById("f-rec").onchange = e => { state.rec = e.target.value; state.limit = 25; render(); };
   fy.onchange = e => { state.year = e.target.value; state.limit = 25; render(); };
   fc.onchange = e => { state.chan = e.target.value; state.limit = 25; render(); };
   fa.onchange = e => { state.author = e.target.value; state.limit = 25; render(); };
   document.getElementById("f-sort").onchange = e => { state.sort = e.target.value; state.limit = 25; render(); };
   document.getElementById("f-q").oninput = e => { state.q = e.target.value.trim().toLowerCase(); state.limit = 25; render(); };
   document.getElementById("b-img").onclick = e => { state.imgOnly = !state.imgOnly; state.limit = 25; e.target.classList.toggle("active", state.imgOnly); render(); };
-  document.getElementById("b-gap").onclick = e => { state.gapOnly = !state.gapOnly; state.limit = 25; e.target.classList.toggle("active", state.gapOnly); render(); };
   document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; state.limit = 25; e.target.classList.toggle("active", state.nearOnly); render(); };
   document.getElementById("b-sv").onclick = e => { state.showServer = !state.showServer; e.target.classList.toggle("active", state.showServer); render(); };
   document.getElementById("b-theme").onclick = e => {
@@ -959,16 +1444,26 @@ function initFilters() {
   };
 }
 
+function dayHasRec(day) {
+  const cov = DATA.day_coverage[day] || { flashback: 0, replaymod: 0, gap: true };
+  return (cov.flashback > 0 || cov.replaymod > 0);
+}
+
 function render() {
   const q = state.q;
   const msgs = DATA.messages.filter(m => {
     if (state.cat === "CURATED" && m.category === "meme_gif") return false;
     if (state.cat !== "ALL" && state.cat !== "CURATED" && m.category !== state.cat) return false;
+    const cov = m.day_cov || DATA.day_coverage[m.day] || { flashback: 0, replaymod: 0, gap: true };
+    const hasRec = (cov.flashback > 0 || cov.replaymod > 0);
+    if (state.rec === "HAS" && !hasRec) return false;
+    if (state.rec === "FB" && !(cov.flashback > 0)) return false;
+    if (state.rec === "RM" && !(cov.replaymod > 0)) return false;
+    if (state.rec === "NONE" && hasRec) return false;
     if (state.year !== "ALL" && !m.day.startsWith(state.year)) return false;
     if (state.chan !== "ALL" && m.channel !== state.chan) return false;
     if (state.author !== "ALL" && m.author !== state.author) return false;
     if (state.imgOnly && !(m.attachments && m.attachments.length)) return false;
-    if (state.gapOnly && !m.is_gap) return false;
     if (state.nearOnly && !(m.nearby && m.nearby.length)) return false;
     if (q) {
       const hay = [m.content, m.author, m.channel, m.day, m.category_label, ...(m.attachments||[]).map(a=>a.name), ...(m.nearby||[]).map(n=>n.title)].join(" ").toLowerCase();
@@ -989,14 +1484,27 @@ function render() {
     byDay.get(m.day).push(m);
   }
 
-  const days = [...byDay.keys()].sort((a, b) => state.sort === "asc" ? a.localeCompare(b) : b.localeCompare(a));
+  const days = [...byDay.keys()].sort((a, b) => {
+    if (state.sort === "has_rec") {
+      const ha = dayHasRec(a) ? 0 : 1, hb = dayHasRec(b) ? 0 : 1;
+      return ha !== hb ? ha - hb : a.localeCompare(b);
+    }
+    if (state.sort === "no_rec") {
+      const ha = dayHasRec(a) ? 1 : 0, hb = dayHasRec(b) ? 1 : 0;
+      return ha !== hb ? ha - hb : a.localeCompare(b);
+    }
+    return state.sort === "desc" ? b.localeCompare(a) : a.localeCompare(b);
+  });
+
   const totalShots = msgs.reduce((s, m) => s + (m.attachments || []).length, 0);
-  const gapDays = days.filter(d => (DATA.day_coverage[d] || { gap: true }).gap).length;
+  const recDays = days.filter(d => dayHasRec(d)).length;
+  const gapDays = days.length - recDays;
   document.getElementById("stats").innerHTML = `
     <span class="stat">Messages: <b>${msgs.length}</b></span>
     <span class="stat">Screenshots / Clips: <b>${totalShots}</b></span>
-    <span class="stat">Days: <b>${days.length}</b></span>
-    <span class="stat gap">Missing-footage days bridged: <b>${gapDays}</b></span>
+    <span class="stat">Days w/ Recording: <b>${recDays}</b></span>
+    <span class="stat gap">No-recording days: <b>${gapDays}</b></span>
+    ${DATA.live ? `<span class="stat" style="border-color:rgba(63,185,80,.45);color:var(--accent2)">● MCSM Live (1-click Open)</span>` : ""}
   `;
 
   // Month minimap
@@ -1005,7 +1513,7 @@ function render() {
     const ym = d.slice(0, 7);
     const cur = months.get(ym) || { count: 0, firstDay: d, gap: false };
     cur.count += byDay.get(d).length;
-    if ((DATA.day_coverage[d] || { gap: true }).gap) cur.gap = true;
+    if (!dayHasRec(d)) cur.gap = true;
     months.set(ym, cur);
   }
   const mm = document.getElementById("minimap");
@@ -1033,52 +1541,117 @@ function render() {
 function renderDays() {
   const root = document.getElementById("root");
   galleryItems = [];
+  actionRegistry = [];
   if (!currentDays.length) {
-    root.innerHTML = `<div class="empty"><h3>No Discord messages match these filters yet</h3><p>Import a Discord export JSON or screenshot folder in MCSM (Extra / Niche → Import Discord…) to populate your timeline.</p></div>`;
+    root.innerHTML = `<div class="empty"><h3>No Discord messages match these filters yet</h3><p>Adjust filters above or import a Discord export / screenshot folder in MCSM (Extra / Niche → Card 5).</p></div>`;
     return;
   }
 
   const visibleDays = currentDays.slice(0, state.limit);
   const cardsHtml = visibleDays.map(day => {
-    const list = currentByDay.get(day).sort((a, b) => state.sort === "asc" ? a.ts_ms - b.ts_ms : b.ts_ms - a.ts_ms);
+    const list = currentByDay.get(day).sort((a, b) => state.sort === "desc" ? b.ts_ms - a.ts_ms : a.ts_ms - b.ts_ms);
     const cov = DATA.day_coverage[day] || { flashback: 0, replaymod: 0, broken: 0, mc: [], gap: true };
     const sv = currentSvByDay.get(day) || [];
+    const drecs = (DATA.day_recordings && DATA.day_recordings[day]) || [];
     const badges = [];
     if (cov.mc && cov.mc.length) badges.push(`<span class="badge mc">MC ${esc(cov.mc.join(", "))}</span>`);
     if (cov.flashback > 0) badges.push(`<span class="badge fb">Flashback (${cov.flashback})</span>`);
     if (cov.replaymod > 0) badges.push(`<span class="badge rm">ReplayMod (${cov.replaymod})</span>`);
-    if (cov.gap) badges.push(`<span class="badge gap">Missing Footage Gap${cov.broken ? ` (${cov.broken} broken 1-tick)` : ""} — Bridged by Discord!</span>`);
+    if (cov.gap) badges.push(`<span class="badge gap">No Recording${cov.broken ? ` (${cov.broken} broken 1-tick)` : ""} — Bridged by Discord!</span>`);
 
     const msgHtml = list.map(m => {
+      const bestRec = m.best_rec || null;
+      const msgRecAct = bestRec ? regAct({
+        ts_ms: bestRec.ts_ms, end_ms: bestRec.ts_ms + 30000, player: bestRec.player,
+        format: bestRec.format, path: bestRec.path, abs_path: bestRec.abs_path,
+        title: (m.content || (m.attachments && m.attachments[0] && m.attachments[0].name) || `Discord ${m.author}`).slice(0, 56)
+      }) : -1;
+
       const atts = (m.attachments || []).map(a => {
+        const hasLocal = Boolean(a.file);
         const src = a.file || a.url || "";
         const gIdx = galleryItems.length;
-        galleryItems.push({ src, kind: a.kind, name: a.name, author: m.author, channel: m.channel, day, ts_ms: m.ts_ms, content: m.content, nearby: m.nearby || [] });
+        galleryItems.push({
+          src, file: a.file || "", hasLocal, kind: a.kind, name: a.name,
+          author: m.author, channel: m.channel, day, ts_ms: m.ts_ms, content: m.content,
+          nearby: m.nearby || [], discord_web: m.discord_web || "", discord_app: m.discord_app || "",
+          bestRec, recAct: msgRecAct
+        });
+        if (!hasLocal) {
+          return `<div class="thumb" onclick="openLb(${gIdx})"><div class="expired-badge"><span>⚠ Expired Discord link</span><span style="font-size:10px;opacity:.8">${esc(a.name)}</span></div></div>`;
+        }
         if (a.kind === "video") {
           return `<div class="thumb" onclick="openLb(${gIdx})"><div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
         }
         return `<div class="thumb" onclick="openLb(${gIdx})"><img src="${esc(src)}" loading="lazy" decoding="async" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
       }).join("");
+
       const nearHtml = (state.showServer && m.nearby && m.nearby.length)
-        ? `<div class="nearby">${m.nearby.map(n => `<span>⛏ ${esc(n.title)}</span>`).join("")}</div>` : "";
+        ? `<div class="nearby">${m.nearby.map(n => {
+            if (n.rec_count > 0) {
+              const na = regAct({ ts_ms: n.ts_ms, end_ms: n.end_ms, player: n.rec_player, format: n.rec_format, path: n.rec_path, title: n.title });
+              return `<span style="cursor:pointer" title="Click to open recording for this server moment" onclick="openRecording(${na})">▶ ⛏ ${esc(n.title)}</span>`;
+            }
+            return `<span>⛏ ${esc(n.title)}</span>`;
+          }).join("")}</div>` : "";
+
+      const actions = [];
+      if (m.discord_web) {
+        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_web)}" target="_blank" rel="noopener" title="Jump directly to this exact message in Discord Web">💬 Discord</a>`);
+      }
+      if (m.discord_app) {
+        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_app)}" title="Open directly in the Discord desktop app at this exact message">⚡ App</a>`);
+      }
+      if (bestRec) {
+        const cls = bestRec.format === "replaymod" ? "rec-rm" : "rec-fb";
+        const tool = bestRec.format === "replaymod" ? "ReplayMod" : "Flashback";
+        const approx = bestRec.exact ? "" : "~";
+        actions.push(`<button class="mini-btn ${cls}" onclick="openRecording(${msgRecAct})" title="Open matching ${tool} recording around this moment">▶ ${tool}: ${esc(bestRec.player || "POV")} (${esc(bestRec.mc)} ${approx}@ ${esc(bestRec.offset_hms)})</button>`);
+        actions.push(`<button class="mini-btn" onclick="revealRecording(${msgRecAct})" title="Show recording file in Windows Explorer">📂</button>`);
+      }
+
       const catPill = m.category_label ? `<span class="badge mc">${esc(m.category_label)}</span>` : "";
       return `<div class="msg">
         <div class="msg-meta"><span class="author">${esc(m.author)}</span><span class="chan">#${esc(m.channel)}</span>${catPill}<span class="time">${fmtTime(m.ts_ms)}</span></div>
         ${m.content ? `<div class="msg-text">${esc(m.content)}</div>` : ""}
         ${atts ? `<div class="gallery">${atts}</div>` : ""}
+        ${actions.length ? `<div class="msg-actions">${actions.join("")}</div>` : ""}
         ${nearHtml}
       </div>`;
     }).join("");
 
-    const showSvCol = state.showServer && sv.length > 0;
-    const svHtml = showSvCol ? `<aside class="sv-col">
-      <h3>Minecraft Server Events (${sv.length})</h3>
-      ${sv.slice(0, 18).map(e => `<div class="sv-ev"><span class="sv-t">${fmtTime(e.ts_ms)}</span>${esc(e.title)}${e.rec_count > 0 ? `<span class="sv-rec">[${e.rec_count} rec]</span>` : `<span class="sv-norec">[no video]</span>`}</div>`).join("")}
-    </aside>` : "";
+    const showSide = state.showServer && (sv.length > 0 || drecs.length > 0);
+    let sideHtml = "";
+    if (showSide) {
+      const recsHtml = drecs.length ? `<div class="day-recs">
+        <h3>🎬 Recordings on this day (${drecs.length})</h3>
+        ${drecs.map(r => {
+          const ra = regAct({ ts_ms: r.start_ms, end_ms: Math.min(r.end_ms, r.start_ms + 60000), player: r.player, format: r.format, path: r.path, abs_path: r.abs_path, title: `${day} ${r.player || "Recording"}` });
+          const cls = r.format === "replaymod" ? "rec-rm" : "rec-fb";
+          const tag = r.format === "replaymod" ? "RM" : "FB";
+          return `<div class="rec-row">
+            <span class="rec-lbl" title="${esc(r.path)}">${fmtTime(r.start_ms)} · ${esc(r.player || "POV")} (${fmtDur(r.dur_s)})</span>
+            <span>
+              <button class="mini-btn ${cls}" onclick="openRecording(${ra})" title="Open in ${tag === 'RM' ? 'ReplayMod' : 'Flashback'}">▶ ${tag} ${esc(r.mc)}</button>
+              <button class="mini-btn" onclick="revealRecording(${ra})" title="Show file in Explorer">📂</button>
+            </span>
+          </div>`;
+        }).join("")}
+      </div>` : "";
+      const evHtml = sv.length ? `<h3>Minecraft Server Events (${sv.length})</h3>
+        ${sv.slice(0, 18).map(e => {
+          if (e.rec_count > 0) {
+            const ea = regAct({ ts_ms: e.ts_ms, end_ms: e.end_ms, player: e.rec_player, format: e.rec_format, path: e.rec_path, title: e.title });
+            return `<div class="sv-ev"><span class="sv-t">${fmtTime(e.ts_ms)}</span>${esc(e.title)} <button class="mini-btn ${e.rec_format === 'replaymod' ? 'rec-rm' : 'rec-fb'}" onclick="openRecording(${ea})">▶ ${e.rec_count} rec</button></div>`;
+          }
+          return `<div class="sv-ev"><span class="sv-t">${fmtTime(e.ts_ms)}</span>${esc(e.title)}<span class="sv-norec">[no video]</span></div>`;
+        }).join("")}` : "";
+      sideHtml = `<aside class="sv-col">${recsHtml}${evHtml}</aside>`;
+    }
 
     return `<section class="day-card" id="day-${day}">
       <div class="day-hdr"><span class="day-title">${fmtDateLong(day)} · ${day}</span><div class="badges">${badges.join("")}</div></div>
-      <div class="day-body ${showSvCol ? "" : "single"}"><div class="msg-list">${msgHtml}</div>${svHtml}</div>
+      <div class="day-body ${showSide ? "" : "single"}"><div class="msg-list">${msgHtml}</div>${sideHtml}</div>
     </section>`;
   }).join("");
 
@@ -1099,12 +1672,29 @@ function openLb(idx) {
   lbIdx = (idx + galleryItems.length) % galleryItems.length;
   const it = galleryItems[lbIdx];
   const stage = document.getElementById("lb-stage");
-  stage.innerHTML = it.kind === "video"
-    ? `<video id="lb-media" src="${esc(it.src)}" controls autoplay></video>`
-    : `<img id="lb-media" src="${esc(it.src)}" alt="${esc(it.name)}" />`;
+  if (!it.hasLocal) {
+    stage.innerHTML = `<div class="empty" style="max-width:520px"><h3>⚠ Expired Discord Link</h3><p><code>${esc(it.name)}</code> was posted as an older Discord link that had already expired on Discord's servers before archiving.</p><p>Click <b>💬 Discord</b> below to view the original chat context.</p></div>`;
+  } else if (it.kind === "video") {
+    stage.innerHTML = `<video id="lb-media" src="${esc(it.src)}" controls autoplay></video>`;
+  } else {
+    stage.innerHTML = `<img id="lb-media" src="${esc(it.src)}" alt="${esc(it.name)}" />`;
+  }
   document.getElementById("lb-info").textContent = it.content || it.name;
   const near = it.nearby.length ? " · Server: " + it.nearby.map(n => n.title).slice(0, 2).join(" | ") : "";
   document.getElementById("lb-sub").textContent = `${it.author} in #${it.channel} · ${it.day} ${fmtTime(it.ts_ms)} (${lbIdx + 1}/${galleryItems.length})${near}`;
+
+  const acts = [];
+  if (it.discord_web) acts.push(`<a class="mini-btn discord" href="${esc(it.discord_web)}" target="_blank" rel="noopener">💬 Jump to Discord (Web)</a>`);
+  if (it.discord_app) acts.push(`<a class="mini-btn discord" href="${esc(it.discord_app)}">⚡ Open in Discord App</a>`);
+  if (it.bestRec && it.recAct >= 0) {
+    const tool = it.bestRec.format === "replaymod" ? "ReplayMod" : "Flashback";
+    acts.push(`<button class="mini-btn ${it.bestRec.format === 'replaymod' ? 'rec-rm' : 'rec-fb'}" onclick="openRecording(${it.recAct})">▶ Open in ${tool} (${esc(it.bestRec.player || 'POV')} @ ${esc(it.bestRec.offset_hms)})</button>`);
+    acts.push(`<button class="mini-btn" onclick="revealRecording(${it.recAct})">📂 Reveal Recording</button>`);
+  }
+  if (it.file) {
+    acts.push(`<button class="mini-btn" onclick="openMediaExternal('${esc(it.file)}')">↗ Open in Windows Player</button>`);
+  }
+  document.getElementById("lb-actions").innerHTML = acts.join("");
   document.getElementById("lightbox").classList.add("open");
 }
 function closeLb() { document.getElementById("lightbox").classList.remove("open"); document.getElementById("lb-stage").innerHTML = ""; }

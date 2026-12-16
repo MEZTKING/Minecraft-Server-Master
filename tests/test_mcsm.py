@@ -8329,5 +8329,22 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             snap_dir = os.path.join(world_dir, "backups", "2026-12-14 08-18")
             os.makedirs(snap_dir, exist_ok=True)
             self.assertEqual(os.path.normcase(dt_mod.resolve_world_dir(snap_dir)), os.path.normcase(os.path.abspath(world_dir)))
+
+            # Discord direct jump URLs + localhost DiscordTimelineServer
+            st = dt_mod.load_store(world_dir)
+            st["guild_id"] = "1362794696409223272"
+            st["channel_ids"] = {"screenshots": "1362794697629896937"}
+            st["messages"][0]["id"] = "1362799727103709487"
+            dt_mod.save_store(world_dir, st)
+            srv = dt_mod.DiscordTimelineServer(world_dir, data=data)
+            try:
+                url = srv.start()
+                import urllib.request
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    body = resp.read().decode("utf-8")
+                self.assertIn("https://discord.com/channels/1362794696409223272/1362794697629896937/1362799727103709487", body)
+                self.assertIn("discord://-/channels/1362794696409223272/1362794697629896937/1362799727103709487", body)
+            finally:
+                srv.stop()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
