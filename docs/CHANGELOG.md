@@ -26,6 +26,10 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Saved Playback Sequence Order Across Flashback & MCSM (`mcsm-link 0.8.15` + `mcsm/fbpanel.py` + `mcsm/montage.py` + `mcsm/gui.py`)**:
+    - Added persistent per-recording **`seq_order`** (`#01`, `#02`, `#03`, …) saved in `<flashback>/mcsm/<uuid>.json` so you can assign and reorder the exact playback order of every Flashback recording while editing.
+    - **In-game (`mcsm-link 0.8.15`)**: added **`Seq: #NN  [-] [+] [Next #] [Clear]  [Order (N)]`** directly in the top header of the MCSM panel (plus collapsible in-game playlist showing all numbered recordings in order), auto-syncing with the **Export** tab's clip number (`Save as Seq #` + auto-remembering leading number on export), and displaying **`#NN`** badges on Flashback's **Select Replay** screen (inline Line 3, hover tooltip, and MCSM Edit Details card).
+    - **Desktop Flashback Studio & Montage**: added the **`#`** sequence column, **`Sequence order`** sort, **`In sequence`** filter, inline **`Seq #` / `Next #` / `▲` / `▼` / `Clear #`** controls, right-click **`Sequence order (#)`** submenu (`Auto-number selected`, `Compact all`, `Send sequence → Montage`), sequence-aware **Advanced Export** numbering & batch ordering, and 1-click **`Sync Sequence`** in the **Montage** tab (preserving custom transitions/trims/songs and auto-linking exported `.mp4` files). Also fixed a column-count bug in `_vid_save_note` via a unified `_vid_row_values` helper.
   - **Automatic Originals Vault Organizer & 1-Click `Sort dropped backups` (`mcsm/library.py`, `mcsm/gui.py`, `mcsm/cli.py`)**:
     - Added an **`Originals vault:`** field (auto-detects `Minecraft Divers` beside `mcsm-library`, persisted in settings)
       and **`Auto-organize originals`** checkbox in the **Library** tab, plus a 1-click **`Sort dropped backups`** button

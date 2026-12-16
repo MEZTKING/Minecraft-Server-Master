@@ -48,6 +48,7 @@ public final class McsmPanel {
     private static boolean exportAllowOverwrite = false;
     private static boolean showExportAdvanced = false;
     private static boolean showExportFolderClips = true;
+    private static boolean showSeqList = false;
     private static volatile String exportStatusMsg = "";
     private static volatile boolean exportStatusIsError = false;
     private static java.nio.file.Path pendingExportPath = null;
@@ -256,6 +257,62 @@ public final class McsmPanel {
             String noteLine = (!st.isEmpty() ? ("[" + st + "] ") : "") + nt;
             if (noteLine.length() > 90) noteLine = noteLine.substring(0, 89) + "...";
             ImGuiBridge.textColored(1.0f, 0.88f, 0.45f, 1.0f, "Note: " + noteLine);
+        }
+
+        // Saved playback sequence slot (#01, #02, ...) — synced with Export tab & MCSM Flashback Studio
+        if (doc.seq_order > 0) {
+            ImGuiBridge.textColored(1.0f, 0.88f, 0.40f, 1.0f,
+                    String.format(Locale.ROOT, "Seq: #%02d", doc.seq_order));
+        } else {
+            ImGuiBridge.textColored(0.65f, 0.70f, 0.78f, 1.0f, "Seq: not set");
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("-##seq_dec")) {
+            int nv = Math.max(0, doc.seq_order - 1);
+            applyReplaySequenceOrder(doc, nv);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+##seq_inc")) {
+            int nv = Math.min(999, doc.seq_order + 1);
+            applyReplaySequenceOrder(doc, nv);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Next # ##seq_next")) {
+            ExportHelper.invalidateSequenceCache();
+            ExportHelper.Config ecfg = ExportHelper.loadConfig();
+            int nv = ExportHelper.nextFreeSequenceNumber(FlashbackBridge.flashbackDataDir(), ecfg.active_folder);
+            applyReplaySequenceOrder(doc, nv);
+        }
+        if (doc.seq_order > 0) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Clear##seq_clr")) {
+                applyReplaySequenceOrder(doc, 0);
+            }
+        }
+        List<ExportHelper.SequencedReplay> seqItems = ExportHelper.listSequencedReplays(FlashbackBridge.flashbackDataDir());
+        ImGuiBridge.sameLine();
+        String ordLbl = (showSeqList ? "[Order (" + seqItems.size() + ")]" : "Order (" + seqItems.size() + ")") + "##seq_list_btn";
+        if (ImGuiBridge.smallButton(ordLbl)) {
+            showSeqList = !showSeqList;
+            if (showSeqList) ExportHelper.invalidateSequenceCache();
+        }
+        if (showSeqList) {
+            String curUid = WorldCaptionManager.getActiveReplayUuid();
+            if (seqItems.isEmpty()) {
+                ImGuiBridge.textColored(0.68f, 0.72f, 0.78f, 1.0f, "  (No clips numbered yet — click 'Next #' on each clip in order!)");
+            } else {
+                for (ExportHelper.SequencedReplay sr : seqItems) {
+                    boolean isThis = curUid != null && curUid.equals(sr.uuid);
+                    String cleanNm = sr.name.length() > 46 ? sr.name.substring(0, 45) + "..." : sr.name;
+                    String line = String.format(Locale.ROOT, "  #%02d  %s%s",
+                            sr.seqOrder, cleanNm, isThis ? "  <-- THIS" : "");
+                    if (isThis) {
+                        ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, line);
+                    } else {
+                        ImGuiBridge.textColored(0.84f, 0.88f, 0.94f, 1.0f, line);
+                    }
+                }
+            }
         }
 
         ImGuiBridge.text(String.format(Locale.ROOT, "Tick %d / %d  |  Video %.2fs",
@@ -2925,6 +2982,22 @@ public final class McsmPanel {
         ImGuiBridge.textWrapped(desc);
     }
 
+    private static void applyReplaySequenceOrder(SidecarData.PanelDoc doc, int newOrder) {
+        if (doc == null) return;
+        int clamped = Math.max(0, Math.min(999, newOrder));
+        doc.seq_order = clamped;
+        WorldCaptionManager.saveNow();
+        ExportHelper.invalidateSequenceCache();
+        if (clamped > 0) {
+            exportClipNumber = clamped;
+            exportAllowOverwrite = false;
+            camKeyToast = String.format(Locale.ROOT, "Saved playback sequence: #%02d", clamped);
+        } else {
+            camKeyToast = "Cleared saved sequence #";
+        }
+        camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+    }
+
     // --- Tab 4: Flawless Montage Export Helper --------------------------------------------------------
 
     private static void syncExportInputsForReplay(SidecarData.PanelDoc doc, ExportHelper.Config cfg) {
@@ -2934,7 +3007,9 @@ public final class McsmPanel {
         if (!uid.equals(exportSyncedReplayUuid)) {
             exportSyncedReplayUuid = uid;
             exportAllowOverwrite = false;
-            exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+            exportClipNumber = (doc != null && doc.seq_order > 0)
+                    ? doc.seq_order
+                    : ExportHelper.nextFreeNumber(cfg.active_folder);
             String suggested = ExportHelper.suggestClipSlug(doc, FlashbackBridge.currentReplayName());
             ImGuiBridge.setImString(exportNameImStr, suggested);
         }
@@ -2958,7 +3033,12 @@ public final class McsmPanel {
                 if (shouldMark && doc != null) {
                     doc.status = "Exported";
                     doc.exported_file = donePath.toAbsolutePath().toString();
+                    if (doc.seq_order <= 0) {
+                        int parsed = ExportHelper.parseLeadingNumber(donePath.getFileName().toString());
+                        if (parsed > 0) doc.seq_order = Math.min(999, parsed);
+                    }
                     WorldCaptionManager.saveNow();
+                    ExportHelper.invalidateSequenceCache();
                 }
                 ExportHelper.Config cfg = ExportHelper.loadConfig();
                 exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
@@ -3088,6 +3168,15 @@ public final class McsmPanel {
                 ExportHelper.invalidateFolderCache();
                 exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
                 exportAllowOverwrite = false;
+            }
+            if (doc.seq_order > 0 && doc.seq_order == exportClipNumber) {
+                ImGuiBridge.sameLine();
+                ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f, "(saved Seq)");
+            } else if (exportClipNumber > 0) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Save as Seq #")) {
+                    applyReplaySequenceOrder(doc, exportClipNumber);
+                }
             }
         }
 

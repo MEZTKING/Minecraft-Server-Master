@@ -17,6 +17,9 @@ public final class UiTooltips {
         EXACT.put("+ Cam Key (K)", "Drop a Flashback Camera Keyframe at the current playhead using your exact camera angle (shortcut: K). Auto-creates a Camera track if needed.");
         EXACT.put("Reload", "Reload this replay's MCSM sidecar JSON from disk (pulls in any changes made in the MCSM desktop app).");
         EXACT.put("Save", "Save all unsaved MCSM caption, music, lyric, and HUD changes to disk right now.");
+        EXACT.put("Next #", "Assign and save the next unused playback sequence number (#01, #02, ...) to this recording (synced with Export & MCSM Flashback Studio).");
+        EXACT.put("Clear", "Clear the saved playback sequence number from this recording.");
+        EXACT.put("Save as Seq #", "Save this clip number as this recording's playback sequence order in MCSM Flashback Studio & Montage.");
 
         // Music & Beats — Song list & timeline placement
         EXACT.put("+ Add song...", "Pick an MP3, WAV, OGG, FLAC or M4A song to add to its own independent Flashback timeline audio track (also auto-finds synced lyrics!).");
@@ -314,6 +317,9 @@ public final class UiTooltips {
         if (exact != null) return exact;
 
         // Dynamic labels
+        if (clean.startsWith("Order (")) {
+            return "Toggle the saved playback sequence list for this Flashback instance so you can see what plays #01, #02, #03... in order.";
+        }
         if (clean.startsWith("Undo (")) {
             String next = WorldCaptionManager.peekUndoLabel();
             return next.isEmpty()

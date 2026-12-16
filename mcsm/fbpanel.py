@@ -125,6 +125,10 @@ def save_panel(flashback_dir: str, uid: str, doc: dict) -> str:
     out.setdefault("note", "")
     out.setdefault("status", "")
     out.setdefault("exported_file", "")
+    try:
+        out["seq_order"] = max(0, min(999, int(out.get("seq_order") or 0)))
+    except (TypeError, ValueError):
+        out["seq_order"] = 0
     if "music" not in out:
         out["music"] = None
     with open(p + ".part", "w", encoding="utf-8") as fh:
@@ -371,8 +375,9 @@ def editor_state_summary(flashback_dir: str, uid: str) -> dict:
 
 
 def set_note(flashback_dir: str, uid: str, *, note: str | None = None, status: str | None = None,
+             seq_order: int | None = None,
              name: str = "", file: str = "", copy: bool | None = None) -> dict:
-    """Save a custom note and/or status tag for *uid* inside its MCSM sidecar JSON (originals stay untouched)."""
+    """Save a custom note, status tag, and/or playback sequence # for *uid* inside its MCSM sidecar JSON."""
     doc = read_panel(flashback_dir, uid)
     if name and not doc.get("name"):
         doc["name"] = name
@@ -384,8 +389,72 @@ def set_note(flashback_dir: str, uid: str, *, note: str | None = None, status: s
         doc["note"] = str(note).strip()
     if status is not None:
         doc["status"] = str(status).strip()
+    if seq_order is not None:
+        try:
+            doc["seq_order"] = max(0, min(999, int(seq_order)))
+        except (TypeError, ValueError):
+            doc["seq_order"] = 0
     save_panel(flashback_dir, uid, doc)
-    return {"uuid": uid, "note": doc.get("note", ""), "status": doc.get("status", "")}
+    so = int(doc.get("seq_order") or 0)
+    return {
+        "uuid": uid,
+        "note": doc.get("note", ""),
+        "status": doc.get("status", ""),
+        "seq_order": so,
+        "seq_label": f"#{so:02d}" if so > 0 else "—",
+    }
+
+
+def set_sequence_order(flashback_dir: str, uid: str, seq_order: int, *,
+                       name: str = "", file: str = "", copy: bool | None = None) -> dict:
+    """Persist a saved playback sequence slot (``1..999``, or ``0`` to clear) in *uid*'s sidecar JSON."""
+    return set_note(flashback_dir, uid, seq_order=seq_order, name=name, file=file, copy=copy)
+
+
+def next_free_seq_order(rows: list[dict], year: str = "") -> int:
+    """Return ``max(seq_order) + 1`` across *rows* (optionally scoped to a 4-digit *year*)."""
+    yr = (year or "").strip()
+    max_n = 0
+    for r in rows or ():
+        if yr and yr.isdigit() and (r.get("year") or "") != yr:
+            continue
+        try:
+            n = int(r.get("seq_order") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n > max_n:
+            max_n = n
+    return min(999, max_n + 1)
+
+
+def swap_sequence_order(row_a: dict, row_b: dict) -> tuple[int, int]:
+    """Swap saved playback sequence numbers between two Flashback replay rows (even across MC versions)."""
+    a_cur = max(0, int(row_a.get("seq_order") or 0))
+    b_cur = max(0, int(row_b.get("seq_order") or 0))
+    if a_cur == b_cur:
+        b_cur = min(999, a_cur + 1)
+    set_sequence_order(row_a["flashback"], row_a["uuid"], b_cur,
+                       name=row_a.get("name", ""), file=row_a.get("file", ""), copy=row_a.get("copy"))
+    set_sequence_order(row_b["flashback"], row_b["uuid"], a_cur,
+                       name=row_b.get("name", ""), file=row_b.get("file", ""), copy=row_b.get("copy"))
+    row_a["seq_order"] = b_cur
+    row_a["seq_label"] = f"#{b_cur:02d}" if b_cur > 0 else "—"
+    row_b["seq_order"] = a_cur
+    row_b["seq_label"] = f"#{a_cur:02d}" if a_cur > 0 else "—"
+    return b_cur, a_cur
+
+
+def renumber_sequence(rows: list[dict], start: int = 1) -> list[dict]:
+    """Assign consecutive sequence numbers ``start, start+1, ...`` to *rows* in their given order."""
+    n = max(1, int(start or 1))
+    for r in rows:
+        val = min(999, n)
+        set_sequence_order(r["flashback"], r["uuid"], val,
+                           name=r.get("name", ""), file=r.get("file", ""), copy=r.get("copy"))
+        r["seq_order"] = val
+        r["seq_label"] = f"#{val:02d}"
+        n += 1
+    return rows
 
 
 def handoff_path() -> str:
@@ -626,7 +695,13 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
             note_txt = str(doc.get("note") or "").strip()
             status_txt = str(doc.get("status") or "").strip()
             exported_file = str(doc.get("exported_file") or "").strip()
+            try:
+                seq_ord = max(0, min(999, int(doc.get("seq_order") or 0)))
+            except (TypeError, ValueError):
+                seq_ord = 0
             rows.append({
+                "seq_order": seq_ord,
+                "seq_label": f"#{seq_ord:02d}" if seq_ord > 0 else "—",
                 "instance": inst,
                 "mc": mc,
                 "year": year_txt,
@@ -840,9 +915,10 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
         sh_mod.copyfile(old_edit, new_edit + ".part")
         os.replace(new_edit + ".part", new_edit)
 
-    # Copy sidecar (events, moments, captions, music) -> mcsm/<new>.json
+    # Copy sidecar (events, moments, captions, music) -> mcsm/<new>.json (new copy starts unsequenced)
     old_doc = read_panel(flashback_dir, replay_uid)
-    new_doc = {**old_doc, "replay": new_uid, "name": new_name, "file": os.path.basename(dst_zip), "copy": True}
+    new_doc = {**old_doc, "replay": new_uid, "name": new_name, "file": os.path.basename(dst_zip),
+               "copy": True, "seq_order": 0}
     save_panel(flashback_dir, new_uid, new_doc)
 
     # Register in flashback/mcsm/registry.json so mcsm-link unlocks it as a safe copy
@@ -1194,6 +1270,7 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
                    "now_playing": existing.get("now_playing"),
                    "note": existing.get("note") or "",
                    "status": existing.get("status") or "",
+                   "seq_order": int(existing.get("seq_order") or 0),
                    "exported_file": existing.get("exported_file") or ""}
             save_panel(fb, uid, doc)
             out["written"] += 1

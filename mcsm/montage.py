@@ -358,8 +358,18 @@ def import_highlights(proj: dict, highlights_path: str, year_filter: str = "") -
 
 
 def import_flashback_copies(proj: dict, panels: list[dict] | None = None, only_copies: bool = True) -> int:
-    """Import Flashback safe copies (from :func:`mcsm.fbpanel.list_panels`) directly into *proj*."""
-    rows = panels if panels is not None else fbpanel.list_panels()
+    """Import Flashback safe copies (from :func:`mcsm.fbpanel.list_panels`) directly into *proj*.
+
+    Any recordings with a saved ``seq_order`` are imported first in exact sequence order, and any
+    already-exported ``.mp4`` file is linked automatically.
+    """
+    rows = list(panels if panels is not None else fbpanel.list_panels())
+    rows.sort(key=lambda r: (
+        0 if int(r.get("seq_order") or 0) > 0 else 1,
+        int(r.get("seq_order") or 0),
+        float(r.get("sort_ts") or 0.0),
+        (r.get("name") or "").lower(),
+    ))
     seen = {(c.get("safe_copy_uuid") or c.get("replay_uuid")) for c in proj.get("clips", []) if (c.get("safe_copy_uuid") or c.get("replay_uuid"))}
     added = 0
     for r in rows:
@@ -368,12 +378,17 @@ def import_flashback_copies(proj: dict, panels: list[dict] | None = None, only_c
         uid = r.get("uuid") or ""
         if not uid or uid in seen:
             continue
+        exp = str(r.get("exported_file") or "").strip()
+        vp = os.path.abspath(exp) if (exp and os.path.isfile(exp)) else ""
         proj.setdefault("clips", []).append(new_clip(
             title=r.get("name") or r.get("file") or uid,
             mc_version=r.get("mc") or "",
+            date=r.get("date_label") or "",
             flashback_dir=r.get("flashback") or "",
             replay_uuid=uid,
             safe_copy_uuid=uid if r.get("copy") else "",
+            video_path=vp,
+            notes=r.get("note") or "",
             transition=proj.get("default_transition", "fade"),
         ))
         seen.add(uid)
@@ -381,6 +396,91 @@ def import_flashback_copies(proj: dict, panels: list[dict] | None = None, only_c
     if added:
         save_project(proj)
     return added
+
+
+def sync_flashback_sequence(proj: dict, panels: list[dict] | None = None, year_filter: str = "") -> dict:
+    """Sync all sequenced Flashback recordings (``seq_order > 0``) into *proj* in exact playback order.
+
+    Existing clips matching by replay/safe-copy UUID keep their custom transitions, trims, and volumes,
+    are reordered to match their saved ``seq_order``, and auto-link any newly exported ``.mp4`` files.
+    Any unrelated manual clips already in *proj* are preserved after the sequenced clips.
+    """
+    rows = list(panels if panels is not None else fbpanel.list_panels())
+    yr = (year_filter or proj.get("year") or "").strip()
+    seq_rows = [
+        r for r in rows
+        if int(r.get("seq_order") or 0) > 0 and (not yr or not yr.isdigit() or (r.get("year") or "") == yr)
+    ]
+    seq_rows.sort(key=lambda r: (
+        int(r.get("seq_order") or 0),
+        float(r.get("sort_ts") or 0.0),
+        (r.get("name") or "").lower(),
+    ))
+    if not seq_rows:
+        return {"added": 0, "updated": 0, "total_sequenced": 0}
+
+    existing_clips = list(proj.get("clips") or [])
+    by_uid: dict[str, dict] = {}
+    by_vpath: dict[str, dict] = {}
+    for c in existing_clips:
+        for k in (c.get("safe_copy_uuid"), c.get("replay_uuid")):
+            if k:
+                by_uid.setdefault(k, c)
+        vp = str(c.get("video_path") or "").strip()
+        if vp:
+            by_vpath.setdefault(os.path.abspath(vp).lower(), c)
+
+    default_gvol = 1.0 if not proj.get("songs") else 0.4
+    ordered_clips: list[dict] = []
+    used_ids: set[str] = set()
+    added = 0
+    updated = 0
+    for r in seq_rows:
+        uid = r.get("uuid") or ""
+        exp = str(r.get("exported_file") or "").strip()
+        vp = os.path.abspath(exp) if (exp and os.path.isfile(exp)) else ""
+        match = by_uid.get(uid) or (by_vpath.get(vp.lower()) if vp else None)
+        if match is not None and match["id"] not in used_ids:
+            if vp and (not match.get("video_path") or not os.path.isfile(match["video_path"])):
+                match["video_path"] = vp
+            if r.get("mc") and not match.get("mc_version"):
+                match["mc_version"] = r["mc"]
+            if r.get("date_label") and not match.get("date"):
+                match["date"] = r["date_label"]
+            if r.get("flashback") and not match.get("flashback_dir"):
+                match["flashback_dir"] = r["flashback"]
+            if r.get("copy") and not match.get("safe_copy_uuid"):
+                match["safe_copy_uuid"] = uid
+            if not match.get("replay_uuid"):
+                match["replay_uuid"] = uid
+            ordered_clips.append(match)
+            used_ids.add(match["id"])
+            updated += 1
+        else:
+            clip = new_clip(
+                title=r.get("name") or r.get("file") or uid,
+                mc_version=r.get("mc") or "",
+                date=r.get("date_label") or "",
+                flashback_dir=r.get("flashback") or "",
+                replay_uuid=uid,
+                safe_copy_uuid=uid if r.get("copy") else "",
+                video_path=vp,
+                game_volume=default_gvol,
+                notes=r.get("note") or "",
+                transition=proj.get("default_transition", "fade"),
+            )
+            ordered_clips.append(clip)
+            used_ids.add(clip["id"])
+            added += 1
+
+    # Keep any additional manually-added clips safely after the synced sequence
+    for c in existing_clips:
+        if c["id"] not in used_ids:
+            ordered_clips.append(c)
+
+    proj["clips"] = ordered_clips
+    save_project(proj)
+    return {"added": added, "updated": updated, "total_sequenced": len(seq_rows)}
 
 
 def make_clip_safe_copy(proj: dict, clip_id: str) -> dict:

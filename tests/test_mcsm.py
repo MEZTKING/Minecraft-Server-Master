@@ -7933,3 +7933,85 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertTrue(os.path.isfile(dup_tgz))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_flashback_saved_sequence_order(self):
+        import zipfile
+        from mcsm import fbpanel, montage
+        tmp = tempfile.mkdtemp()
+        old_m = os.environ.get("MCSM_MONTAGES_DIR")
+        try:
+            os.environ["MCSM_MONTAGES_DIR"] = os.path.join(tmp, "montages")
+            fb1 = os.path.join(tmp, "inst_12110", "flashback")
+            fb2 = os.path.join(tmp, "inst_262", "flashback")
+            os.makedirs(os.path.join(fb1, "replays"), exist_ok=True)
+            os.makedirs(os.path.join(fb2, "replays"), exist_ok=True)
+            for fbd, fn, uid, nm in (
+                (fb1, "2025-11-11 15.19 — Intro (mcsm edit).zip", "u1", "Intro"),
+                (fb1, "2025-11-14 20.40 — Fortress (mcsm edit).zip", "u2", "Fortress"),
+                (fb2, "2025-12-01 18.00 — Dragon (mcsm edit).zip", "u3", "Dragon"),
+            ):
+                with zipfile.ZipFile(os.path.join(fbd, "replays", fn), "w") as z:
+                    z.writestr("metadata.json", json.dumps({"uuid": uid, "name": nm, "total_ticks": 6000}))
+
+            # Exported mp4 linked on u2
+            exp2 = os.path.join(tmp, "02_Fortress.mp4")
+            open(exp2, "wb").write(b"\x00" * 16)
+
+            fbpanel.set_sequence_order(fb1, "u1", 2, name="Intro", copy=True)
+            fbpanel.set_sequence_order(fb1, "u2", 5, name="Fortress", copy=True)
+            doc2 = fbpanel.read_panel(fb1, "u2")
+            doc2["exported_file"] = exp2
+            fbpanel.save_panel(fb1, "u2", doc2)
+            fbpanel.set_sequence_order(fb2, "u3", 1, name="Dragon", copy=True)
+
+            dirs = [
+                {"path": fb1, "name": "Flashback 1.21.10", "mc": "1.21.10"},
+                {"path": fb2, "name": "Flashback 26.2", "mc": "26.2"},
+            ]
+            rows = fbpanel.list_panels(dirs)
+            by_u = {r["uuid"]: r for r in rows}
+            self.assertEqual((by_u["u3"]["seq_order"], by_u["u3"]["seq_label"]), (1, "#01"))
+            self.assertEqual((by_u["u1"]["seq_order"], by_u["u1"]["seq_label"]), (2, "#02"))
+            self.assertEqual((by_u["u2"]["seq_order"], by_u["u2"]["seq_label"]), (5, "#05"))
+            self.assertEqual(fbpanel.next_free_seq_order(rows, year="2025"), 6)
+
+            # Swap across different MC versions!
+            fbpanel.swap_sequence_order(by_u["u1"], by_u["u3"])
+            rows2 = fbpanel.list_panels(dirs)
+            by_u2 = {r["uuid"]: r for r in rows2}
+            self.assertEqual(by_u2["u1"]["seq_order"], 1)
+            self.assertEqual(by_u2["u3"]["seq_order"], 2)
+
+            # Compact gaps (1, 2, 5 -> 1, 2, 3)
+            ordered = sorted(rows2, key=lambda r: r["seq_order"])
+            fbpanel.renumber_sequence(ordered, start=1)
+            rows3 = fbpanel.list_panels(dirs)
+            by_u3 = {r["uuid"]: r for r in rows3}
+            self.assertEqual([by_u3["u1"]["seq_order"], by_u3["u3"]["seq_order"], by_u3["u2"]["seq_order"]], [1, 2, 3])
+
+            # Sync sequence into Montage project preserves exact #1, #2, #3 playback order & links exported_file
+            proj = montage.create_project("2025 Montage", year="2025")
+            res = montage.sync_flashback_sequence(proj, panels=rows3)
+            self.assertEqual(res, {"added": 3, "updated": 0, "total_sequenced": 3})
+            self.assertEqual([c["replay_uuid"] for c in proj["clips"]], ["u1", "u3", "u2"])
+            self.assertEqual(proj["clips"][2]["video_path"], os.path.abspath(exp2))
+
+            # Re-ordering u2 to #1 and re-syncing reorders existing clips without losing custom transitions
+            proj["clips"][2]["transition"] = "whip"
+            montage.save_project(proj)
+            fbpanel.swap_sequence_order(by_u3["u2"], by_u3["u1"])
+            rows4 = fbpanel.list_panels(dirs)
+            res2 = montage.sync_flashback_sequence(proj, panels=rows4)
+            self.assertEqual(res2, {"added": 0, "updated": 3, "total_sequenced": 3})
+            self.assertEqual([c["replay_uuid"] for c in proj["clips"]], ["u2", "u3", "u1"])
+            self.assertEqual(proj["clips"][0]["transition"], "whip")
+
+            # Making a fresh safe copy resets seq_order to 0 so it doesn't collide
+            cp = fbpanel.make_safe_copy(fb1, "u1", label="alt")
+            self.assertEqual(fbpanel.read_panel(fb1, cp["uuid"]).get("seq_order"), 0)
+        finally:
+            if old_m is None:
+                os.environ.pop("MCSM_MONTAGES_DIR", None)
+            else:
+                os.environ["MCSM_MONTAGES_DIR"] = old_m
+            shutil.rmtree(tmp, ignore_errors=True)

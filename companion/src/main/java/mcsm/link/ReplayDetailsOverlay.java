@@ -65,6 +65,7 @@ public final class ReplayDetailsOverlay {
 
     public static final class ReplayEditInfo {
         public boolean isCopy = false;
+        public int seqOrder = 0;
         public String status = "";
         public String note = "";
         public String exportedFile = "";
@@ -84,7 +85,7 @@ public final class ReplayDetailsOverlay {
         public String continuedFrom = "";
 
         public boolean hasAnything() {
-            return !status.isEmpty() || !note.isEmpty() || !exportedFile.isEmpty()
+            return seqOrder > 0 || !status.isEmpty() || !note.isEmpty() || !exportedFile.isEmpty()
                     || totalKeyframes > 0 || !songName.isEmpty() || captions > 0
                     || exportEndTick > exportStartTick;
         }
@@ -105,7 +106,12 @@ public final class ReplayDetailsOverlay {
             out.append(styled("  |  ", 0x6E7681));
 
             boolean added = false;
+            if (info.seqOrder > 0) {
+                out.append(styled(String.format(Locale.ROOT, "#%02d", info.seqOrder), 0xFFCC44));
+                added = true;
+            }
             if (!info.status.isEmpty()) {
+                if (added) out.append(styled(" ", 0x6E7681));
                 int stCol = ("Exported".equalsIgnoreCase(info.status) || "Done".equalsIgnoreCase(info.status))
                         ? 0x55FF88 : 0xFFCC44;
                 out.append(styled("[" + info.status + "]", stCol));
@@ -156,6 +162,9 @@ public final class ReplayDetailsOverlay {
 
             MutableComponent out = baseHover != null ? baseHover.copy().append(Component.literal("\n")) : Component.empty();
             out.append(styled("MCSM Edit Details:", 0x77DDFF));
+            if (info.seqOrder > 0) {
+                out.append(styled(String.format(Locale.ROOT, "\nSequence: #%02d", info.seqOrder), 0xFFCC44));
+            }
             if (!info.status.isEmpty()) {
                 out.append(styled("\nStatus: " + info.status + (info.isCopy ? " (Safe Copy)" : ""), 0x55FF88));
             } else if (info.isCopy) {
@@ -224,6 +233,9 @@ public final class ReplayDetailsOverlay {
             lines.add(new CardLine("MCSM EDIT DETAILS", 0xFF77DDFF));
             String badge = info.isCopy ? "SAFE COPY" : "ORIGINAL (read-only)";
             int badgeCol = info.isCopy ? 0xFF55FF88 : 0xFFFF9955;
+            if (info.seqOrder > 0) {
+                badge = String.format(Locale.ROOT, "#%02d  ", info.seqOrder) + badge;
+            }
             if (!info.status.isEmpty()) {
                 badge += "  [" + info.status + "]";
             }
@@ -335,6 +347,7 @@ public final class ReplayDetailsOverlay {
                 if (doc != null) {
                     doc.normalize();
                     if (doc.copy) info.isCopy = true;
+                    info.seqOrder = Math.max(0, doc.seq_order);
                     info.status = doc.status != null ? doc.status.trim() : "";
                     info.note = doc.note != null ? doc.note.trim() : "";
                     if (doc.exported_file != null && !doc.exported_file.isBlank()) {

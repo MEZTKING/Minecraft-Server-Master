@@ -86,6 +86,24 @@ public final class ExportHelper {
         }
     }
 
+    public static final class SequencedReplay {
+        public final int seqOrder;
+        public final String uuid;
+        public final String name;
+        public final String status;
+
+        public SequencedReplay(int seqOrder, String uuid, String name, String status) {
+            this.seqOrder = seqOrder;
+            this.uuid = uuid;
+            this.name = name;
+            this.status = status;
+        }
+    }
+
+    private static volatile List<SequencedReplay> cachedSeqList = List.of();
+    private static volatile long lastSeqScanMs = 0L;
+    private static volatile String cachedSeqDir = "";
+
     private static volatile Config cachedConfig = null;
     private static volatile long cachedConfigMtime = -1L;
     private static volatile long lastConfigPollMs = 0L;
@@ -263,6 +281,68 @@ public final class ExportHelper {
     public static void invalidateFolderCache() {
         lastScanMs = 0L;
         cachedPresets = null;
+        lastSeqScanMs = 0L;
+    }
+
+    public static void invalidateSequenceCache() {
+        lastSeqScanMs = 0L;
+    }
+
+    /** Lists all replays in {@code flashbackDir/mcsm/*.json} with a saved {@code seq_order > 0}, sorted in order. */
+    public static List<SequencedReplay> listSequencedReplays(Path flashbackDir) {
+        if (flashbackDir == null) return List.of();
+        Path mcsmDir = flashbackDir.resolve("mcsm");
+        String dirKey = mcsmDir.toAbsolutePath().toString();
+        long now = System.currentTimeMillis();
+        if (dirKey.equalsIgnoreCase(cachedSeqDir) && now - lastSeqScanMs < 1500L) {
+            return cachedSeqList;
+        }
+        cachedSeqDir = dirKey;
+        lastSeqScanMs = now;
+        if (!Files.isDirectory(mcsmDir)) {
+            cachedSeqList = List.of();
+            return cachedSeqList;
+        }
+        List<SequencedReplay> out = new ArrayList<>();
+        try (var stream = Files.list(mcsmDir)) {
+            stream.filter(Files::isRegularFile).forEach(p -> {
+                String fn = p.getFileName().toString();
+                String low = fn.toLowerCase(Locale.ROOT);
+                if (!low.endsWith(".json") || low.equals("registry.json")
+                        || low.equals("auto_open.json") || low.equals("auto_export.json")) {
+                    return;
+                }
+                try {
+                    String raw = Files.readString(p, StandardCharsets.UTF_8);
+                    if (!raw.contains("\"seq_order\"")) return;
+                    SidecarData.PanelDoc d = GSON.fromJson(raw, SidecarData.PanelDoc.class);
+                    if (d != null && d.seq_order > 0) {
+                        String uid = (d.replay != null && !d.replay.isBlank())
+                                ? d.replay : fn.substring(0, fn.length() - 5);
+                        String nm = (d.name != null && !d.name.isBlank()) ? d.name : uid;
+                        String st = d.status != null ? d.status.trim() : "";
+                        out.add(new SequencedReplay(d.seq_order, uid, nm, st));
+                    }
+                } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+        out.sort(Comparator
+                .comparingInt((SequencedReplay r) -> r.seqOrder)
+                .thenComparing(r -> r.name.toLowerCase(Locale.ROOT)));
+        cachedSeqList = out;
+        return cachedSeqList;
+    }
+
+    /** Returns the next free sequence slot across both saved sidecars and exported clips in {@code activeFolder}. */
+    public static int nextFreeSequenceNumber(Path flashbackDir, String activeFolder) {
+        int maxNum = 0;
+        for (SequencedReplay r : listSequencedReplays(flashbackDir)) {
+            if (r.seqOrder > maxNum) maxNum = r.seqOrder;
+        }
+        for (ClipFile c : listClipsInFolder(activeFolder)) {
+            if (c.number > maxNum) maxNum = c.number;
+        }
+        return Math.min(999, maxNum + 1);
     }
 
     /** Lists video clips already in {@code folderPath} in natural order (cached 1.5s). */

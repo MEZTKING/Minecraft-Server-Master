@@ -143,8 +143,12 @@ BUTTON_TIPS = {
     "Import folder…": "Import all exported videos from a folder in natural numbered order (01_..., 02_...).",
     "Link .mp4…": "Attach an exported Flashback .mp4 file to the selected shortlisted clip.",
     "Edit clip…": "Edit the selected clip's title, cut transition, game audio volume, trim range, or Done status.",
-    "▲": "Move the selected clip earlier in the montage.",
-    "▼": "Move the selected clip later in the montage.",
+    "▲": "Move the selected clip or recording earlier in sequence order.",
+    "▼": "Move the selected clip or recording later in sequence order.",
+    "Next #": "Assign the next unused sequence number (#01, #02, …) to the selected recording.",
+    "Clear #": "Remove the saved sequence number from the selected recording.",
+    "Send sequence → Montage": "Send all sequenced Flashback recordings (#01, #02, …) in exact saved order into the active Montage project.",
+    "Sync Sequence": "Pull all Flashback recordings with a saved sequence # (#01, #02, …) into this montage in exact playback order, auto-linking any exported .mp4 clips.",
     "Remove": "Remove the selected clip from this montage project (the file on disk is untouched).",
     "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
     "Render Final Montage (.mp4)…": "Render all exported clips into one seamless MP4 with transitions and continuous chapter songs.",
@@ -1731,14 +1735,14 @@ class App(ttk.Frame):
         self.vid_type_cb.pack(side="left", padx=(0, 3))
         self.vid_status_flt_cb = ttk.Combobox(
             vflt, textvariable=self.vid_status_flt_var, state="readonly", width=15,
-            values=["All statuses", "Active (not Done)", "Has Song / Edits", "Continued clips", "Exported", "Done",
+            values=["All statuses", "In sequence", "Active (not Done)", "Has Song / Edits", "Continued clips", "Exported", "Done",
                     "Planned", "Editing", "Nearly Done", "Unmarked"],
         )
         self.vid_status_flt_cb.pack(side="left", padx=(0, 3))
         self.vid_ver_cb = ttk.Combobox(vflt, textvariable=self.vid_ver_var, state="readonly", width=9, values=["Any MC"])
         self.vid_ver_cb.pack(side="left", padx=(0, 3))
-        self.vid_sort_cb = ttk.Combobox(vflt, textvariable=self.vid_sort_var, state="readonly", width=14,
-                                        values=["Recently edited", "Oldest first", "Newest first", "Name A–Z"])
+        self.vid_sort_cb = ttk.Combobox(vflt, textvariable=self.vid_sort_var, state="readonly", width=15,
+                                        values=["Sequence order", "Recently edited", "Oldest first", "Newest first", "Name A–Z"])
         self.vid_sort_cb.pack(side="left", padx=(0, 3))
         ttk.Entry(vflt, textvariable=self.vid_search_var, width=16).pack(side="left", padx=(0, 6), fill="x", expand=True)
         ttk.Checkbutton(vflt, text="Sync year", variable=self.vid_sync_year_var,
@@ -1754,18 +1758,19 @@ class App(ttk.Frame):
         tbl_frame.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
-        cols = ("date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "song_part", "counts", "note")
+        cols = ("seq", "date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "song_part", "counts", "note")
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
+            ("seq", "#", 44, "center"),
             ("date", "Date", 110, "w"),
-            ("instance", "Instance", 94, "w"),
+            ("instance", "Instance", 92, "w"),
             ("type", "Type", 62, "w"),
             ("progress", "Status", 66, "w"),
-            ("replay", "Replay", 220, "w"),
-            ("keyframes", "Keyframes", 130, "w"),
+            ("replay", "Replay", 215, "w"),
+            ("keyframes", "Keyframes", 125, "w"),
             ("export", "Export", 50, "e"),
-            ("song", "Song", 140, "w"),
-            ("song_part", "Song Part / Continued From", 210, "w"),
+            ("song", "Song", 135, "w"),
+            ("song_part", "Song Part / Continued From", 200, "w"),
             ("counts", "Caps/Evs", 56, "e"),
             ("note", "Notes", 110, "w"),
         ):
@@ -1799,24 +1804,38 @@ class App(ttk.Frame):
         from . import fbpanel as _fbp
         nrow = ttk.Frame(det)
         nrow.grid(row=1, column=0, columnspan=3, sticky="ew")
-        nrow.columnconfigure(3, weight=1)
-        ttk.Label(nrow, text="Status:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        nrow.columnconfigure(5, weight=1)
+        ttk.Label(nrow, text="Seq #:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        seq_bar = ttk.Frame(nrow)
+        seq_bar.grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.vid_seq_var = tk.StringVar(value="0")
+        self.vid_seq_sb = ttk.Spinbox(seq_bar, from_=0, to=999, textvariable=self.vid_seq_var, width=4,
+                                      command=self._vid_apply_seq_spin)
+        self.vid_seq_sb.pack(side="left", padx=(0, 3))
+        self.vid_seq_sb.bind("<Return>", lambda _e: self._vid_apply_seq_spin())
+        self.vid_seq_sb.bind("<FocusOut>", lambda _e: self._vid_apply_seq_spin())
+        ttk.Button(seq_bar, text="Next #", command=self._vid_next_seq).pack(side="left", padx=(0, 2))
+        ttk.Button(seq_bar, text="▲", width=2, command=lambda: self._vid_move_seq(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(seq_bar, text="▼", width=2, command=lambda: self._vid_move_seq(1)).pack(side="left", padx=(0, 2))
+        ttk.Button(seq_bar, text="Clear #", command=self._vid_clear_seq).pack(side="left")
+
+        ttk.Label(nrow, text="Status:").grid(row=0, column=2, sticky="w", padx=(0, 4))
         self.vid_note_status_var = tk.StringVar(value="")
         self.vid_note_status_cb = ttk.Combobox(
             nrow, textvariable=self.vid_note_status_var, values=list(_fbp.STATUS_OPTIONS),
-            state="readonly", width=12,
+            state="readonly", width=11,
         )
-        self.vid_note_status_cb.grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.vid_note_status_cb.grid(row=0, column=3, sticky="w", padx=(0, 10))
         self.vid_note_status_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_save_note(quiet=True))
-        ttk.Label(nrow, text="Notes:").grid(row=0, column=2, sticky="nw", padx=(0, 4), pady=2)
+        ttk.Label(nrow, text="Notes:").grid(row=0, column=4, sticky="nw", padx=(0, 4), pady=2)
         self.vid_note_txt = tk.Text(nrow, height=2, wrap="word", font=("Segoe UI", 9),
                                     relief="solid", borderwidth=1)
-        self.vid_note_txt.grid(row=0, column=3, sticky="ew", padx=(0, 6))
+        self.vid_note_txt.grid(row=0, column=5, sticky="ew", padx=(0, 6))
         self.vid_note_txt.bind("<KeyRelease>", lambda _e: self._vid_mark_note_dirty())
         self.vid_note_txt.bind("<Control-s>", lambda _e: (self._vid_save_note(), "break")[1])
         self.vid_note_txt.bind("<Control-S>", lambda _e: (self._vid_save_note(), "break")[1])
         nbtns = ttk.Frame(nrow)
-        nbtns.grid(row=0, column=4, sticky="ns")
+        nbtns.grid(row=0, column=6, sticky="ns")
         ttk.Button(nbtns, text="Save note", command=self._vid_save_note).pack(side="top", anchor="e")
         self.vid_note_saved_var = tk.StringVar(value="")
         ttk.Label(nbtns, textvariable=self.vid_note_saved_var, foreground="gray", font=("Segoe UI", 8)).pack(side="top", anchor="e", pady=(2, 0))
@@ -1827,9 +1846,10 @@ class App(ttk.Frame):
 
         ttk.Separator(f, orient="horizontal").grid(row=6, column=0, columnspan=3, sticky="ew", pady=(2, 4))
 
-        # Compact bottom tools: Join montage clips and Finished-video overlay/subtitle tools
+        # Compact bottom tools: Sequence -> Montage, Join montage clips and Finished-video overlay/subtitle tools
         tools = ttk.Frame(f)
         tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 8))
         ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
         ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
         self.vid_var = tk.StringVar()
@@ -2227,7 +2247,9 @@ class App(ttk.Frame):
             if ver != "Any MC" and r_ver != ver and r.get("instance") != ver:
                 continue
             rst = (r.get("status") or "").strip()
-            if st_flt == "Active (not Done)" and rst == "Done":
+            if st_flt == "In sequence" and int(r.get("seq_order") or 0) <= 0:
+                continue
+            elif st_flt == "Active (not Done)" and rst == "Done":
                 continue
             elif st_flt == "Has Song / Edits" and not (r.get("has_music") or r.get("captions") or r.get("keyframes_total")):
                 continue
@@ -2235,10 +2257,11 @@ class App(ttk.Frame):
                 continue
             elif st_flt == "Unmarked" and rst != "":
                 continue
-            elif st_flt not in ("All statuses", "Active (not Done)", "Has Song / Edits", "Continued clips", "Unmarked") and rst != st_flt:
+            elif st_flt not in ("All statuses", "In sequence", "Active (not Done)", "Has Song / Edits", "Continued clips", "Unmarked") and rst != st_flt:
                 continue
             if q:
                 hay = " ".join((
+                    r.get("seq_label") or "",
                     r.get("date_label") or "", r.get("year") or "", r.get("instance") or "",
                     r.get("mc") or "", r.get("name") or "", r.get("music_name") or "",
                     r.get("song_part_label") or "", r.get("continued_from") or "",
@@ -2248,7 +2271,14 @@ class App(ttk.Frame):
                     continue
             filtered.append(r)
 
-        if sort_by == "Oldest first":
+        if sort_by == "Sequence order":
+            filtered.sort(key=lambda r: (
+                0 if int(r.get("seq_order") or 0) > 0 else 1,
+                int(r.get("seq_order") or 0),
+                r.get("sort_ts") or 0.0,
+                (r.get("name") or "").lower(),
+            ))
+        elif sort_by == "Oldest first":
             filtered.sort(key=lambda r: (r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
         elif sort_by == "Newest first":
             filtered.sort(key=lambda r: (-(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
@@ -2261,20 +2291,7 @@ class App(ttk.Frame):
 
         def _insert_row(r: dict) -> str:
             iid = f"{r['flashback']}|{r['uuid']}"
-            note_one_line = (r.get("note") or "").replace("\r", " ").replace("\n", " ").strip()
-            tree.insert("", "end", iid=iid, values=(
-                r.get("date_label") or "—",
-                r["instance"],
-                "Safe Copy" if r["copy"] else "Original",
-                r.get("status") or "—",
-                r["name"],
-                r.get("keyframes_short") or "—",
-                r.get("export_label") or "—",
-                r["music_name"] or "—",
-                r.get("song_part_label") or "—",
-                f"{r['captions']}/{r['events']}",
-                note_one_line or "—",
-            ))
+            tree.insert("", "end", iid=iid, values=self._vid_row_values(r))
             return iid
 
         first_real_iid: str | None = None
@@ -2287,9 +2304,11 @@ class App(ttk.Frame):
             for y_grp in distinct_years:
                 grp_rows = [r for r in filtered if (r.get("year") or "Other") == y_grp]
                 copies_n = sum(1 for r in grp_rows if r.get("copy"))
-                hdr_txt = f"━━ {y_grp}  ({len(grp_rows)} replay{'s' if len(grp_rows) != 1 else ''}, {copies_n} safe cop{'ies' if copies_n != 1 else 'y'}) ━━"
+                seq_n = sum(1 for r in grp_rows if int(r.get("seq_order") or 0) > 0)
+                seq_s = f", {seq_n} in sequence" if seq_n else ""
+                hdr_txt = f"━━ {y_grp}  ({len(grp_rows)} replay{'s' if len(grp_rows) != 1 else ''}, {copies_n} safe cop{'ies' if copies_n != 1 else 'y'}{seq_s}) ━━"
                 tree.insert("", "end", iid=f"__year__|{y_grp}",
-                            values=(f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", "", ""),
+                            values=("", f"▸ {y_grp}", "", "", "", hdr_txt, "", "", "", "", "", ""),
                             tags=("year_hdr",))
                 for r in grp_rows:
                     iid = _insert_row(r)
@@ -2314,6 +2333,189 @@ class App(ttk.Frame):
         elif first_real_iid and tree.exists(first_real_iid):
             tree.selection_set(first_real_iid)
         self._vid_on_select(auto_save_prev=False)
+
+    @staticmethod
+    def _vid_row_values(r: dict) -> tuple:
+        note_one_line = (r.get("note") or "").replace("\r", " ").replace("\n", " ").strip()
+        return (
+            r.get("seq_label") or "—",
+            r.get("date_label") or "—",
+            r["instance"],
+            "Safe Copy" if r["copy"] else "Original",
+            r.get("status") or "—",
+            r["name"],
+            r.get("keyframes_short") or "—",
+            r.get("export_label") or "—",
+            r["music_name"] or "—",
+            r.get("song_part_label") or "—",
+            f"{r['captions']}/{r['events']}",
+            note_one_line or "—",
+        )
+
+    def _vid_apply_seq_spin(self) -> None:
+        pick = self._vid_selected_panel()
+        if not pick or not hasattr(self, "vid_seq_var"):
+            return
+        raw = self.vid_seq_var.get().strip()
+        try:
+            val = max(0, min(999, int(raw or "0")))
+        except ValueError:
+            self.vid_seq_var.set(str(int(pick.get("seq_order") or 0)))
+            return
+        if val == int(pick.get("seq_order") or 0):
+            return
+        self._vid_set_seq(pick, val)
+
+    def _vid_set_seq(self, pick: dict, val: int, *, quiet: bool = False) -> None:
+        from . import fbpanel
+        val = max(0, min(999, int(val or 0)))
+        try:
+            res = fbpanel.set_sequence_order(
+                pick["flashback"], pick["uuid"], val,
+                name=pick["name"], file=pick["file"], copy=pick["copy"],
+            )
+        except Exception as exc:
+            if not quiet:
+                messagebox.showerror(APP_NAME, f"Could not save sequence number: {exc}")
+            return
+        pick["seq_order"] = res["seq_order"]
+        pick["seq_label"] = res["seq_label"]
+        if hasattr(self, "vid_seq_var"):
+            self.vid_seq_var.set(str(res["seq_order"]))
+        if self.vid_sort_var.get() == "Sequence order" or self.vid_status_flt_var.get() == "In sequence":
+            self._vid_apply_filter()
+        else:
+            key = f"{pick['flashback']}|{pick['uuid']}"
+            if self.fb_panel_tree.exists(key):
+                self.fb_panel_tree.item(key, values=self._vid_row_values(pick))
+            self._vid_on_select(auto_save_prev=False)
+        if not quiet:
+            lbl = res["seq_label"] if res["seq_order"] > 0 else "unassigned"
+            self.vid_status_var.set(f"Saved sequence order {lbl} for '{pick['name']}'.")
+
+    def _vid_next_seq(self) -> None:
+        from . import fbpanel
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a recording in Flashback Studio first.")
+            return
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else ""
+        if yr == "All years":
+            yr = pick.get("year") or ""
+        nxt = fbpanel.next_free_seq_order(self.fb_panel_rows, year=yr)
+        self._vid_set_seq(pick, nxt)
+
+    def _vid_clear_seq(self) -> None:
+        picks = self._vid_selected_panels()
+        if not picks:
+            return
+        for p in picks:
+            self._vid_set_seq(p, 0, quiet=(len(picks) > 1))
+        if len(picks) > 1:
+            self._vid_apply_filter()
+            self.vid_status_var.set(f"Cleared sequence numbers on {len(picks)} recordings.")
+
+    def _vid_move_seq(self, delta: int) -> None:
+        from . import fbpanel
+        pick = self._vid_selected_panel()
+        if not pick:
+            return
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        scope = [
+            r for r in self.fb_panel_rows
+            if int(r.get("seq_order") or 0) > 0
+            and (yr == "All years" or (r.get("year") or "") == yr)
+        ]
+        scope.sort(key=lambda r: (int(r.get("seq_order") or 0), r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
+        cur_ord = int(pick.get("seq_order") or 0)
+        if cur_ord <= 0:
+            # If unsequenced, assign it the next free slot first!
+            nxt = fbpanel.next_free_seq_order(self.fb_panel_rows, year="" if yr == "All years" else yr)
+            self._vid_set_seq(pick, nxt)
+            return
+        idx = next((i for i, r in enumerate(scope) if r["uuid"] == pick["uuid"] and r["flashback"] == pick["flashback"]), -1)
+        if idx < 0:
+            return
+        tgt = idx + delta
+        if 0 <= tgt < len(scope):
+            other = scope[tgt]
+            new_a, _new_b = fbpanel.swap_sequence_order(pick, other)
+            self._vid_apply_filter()
+            key = f"{pick['flashback']}|{pick['uuid']}"
+            if self.fb_panel_tree.exists(key):
+                self.fb_panel_tree.selection_set(key)
+                self.fb_panel_tree.see(key)
+                self._vid_on_select(auto_save_prev=False)
+            self.vid_status_var.set(f"Moved '{pick['name']}' to sequence #{new_a:02d}.")
+        elif delta < 0 and cur_ord > 1:
+            self._vid_set_seq(pick, cur_ord - 1)
+        elif delta > 0 and cur_ord < 999:
+            self._vid_set_seq(pick, cur_ord + 1)
+
+    def _vid_autonumber_selected(self) -> None:
+        from . import fbpanel
+        picks = self._vid_selected_panels()
+        if not picks:
+            return
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else ""
+        if yr == "All years":
+            yr = picks[0].get("year") or ""
+        # Start after existing sequenced rows NOT in this selection
+        sel_keys = {(p["flashback"], p["uuid"]) for p in picks}
+        others = [r for r in self.fb_panel_rows if (r["flashback"], r["uuid"]) not in sel_keys]
+        start_n = fbpanel.next_free_seq_order(others, year=yr)
+        fbpanel.renumber_sequence(picks, start=start_n)
+        self._vid_apply_filter()
+        self.vid_status_var.set(
+            f"Numbered {len(picks)} recording(s) in order: #{start_n:02d} → #{start_n + len(picks) - 1:02d}."
+        )
+
+    def _vid_compact_seq(self) -> None:
+        from . import fbpanel
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        seq_rows = [
+            r for r in self.fb_panel_rows
+            if int(r.get("seq_order") or 0) > 0
+            and (yr == "All years" or (r.get("year") or "") == yr)
+        ]
+        if not seq_rows:
+            messagebox.showinfo(APP_NAME, "No recordings have a sequence # assigned yet.")
+            return
+        seq_rows.sort(key=lambda r: (int(r.get("seq_order") or 0), r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
+        fbpanel.renumber_sequence(seq_rows, start=1)
+        self._vid_apply_filter()
+        self.vid_status_var.set(f"Compacted sequence numbers cleanly to #01 → #{len(seq_rows):02d}.")
+
+    def _vid_send_seq_to_montage(self) -> None:
+        from . import montage as mo
+        if not getattr(self, "mon_current", None):
+            self._mon_refresh_list()
+        if not getattr(self, "mon_current", None):
+            messagebox.showinfo(APP_NAME, "Create a Montage project in the Montage tab first.")
+            return
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        yr_arg = yr if (yr and yr.isdigit()) else ""
+        res = mo.sync_flashback_sequence(self.mon_current, panels=self.fb_panel_rows, year_filter=yr_arg)
+        if res["total_sequenced"] == 0:
+            messagebox.showinfo(
+                APP_NAME,
+                "No recordings have a saved sequence # yet.\n\n"
+                "Set Seq # (1, 2, 3…) on your recordings here or in-game in Flashback, then click this again!",
+            )
+            return
+        self._mon_render_tables()
+        self.vid_status_var.set(
+            f"Synced {res['total_sequenced']} sequenced clip(s) into Montage '{self.mon_current['name']}' "
+            f"(+{res['added']} new, {res['updated']} updated in order)."
+        )
+        # Switch to Montage tab so user immediately sees their ordered playlist!
+        try:
+            for tid in self.nb.tabs():
+                if self.nb.tab(tid, "text") == "Montage":
+                    self.nb.select(tid)
+                    break
+        except Exception:
+            pass
 
     def _vid_mark_note_dirty(self) -> None:
         self._vid_note_dirty = True
@@ -2352,18 +2554,7 @@ class App(ttk.Frame):
         self.vid_note_saved_var.set("Saved ✓")
         tree = getattr(self, "fb_panel_tree", None)
         if tree is not None and tree.exists(key):
-            note_one_line = note_val.replace("\r", " ").replace("\n", " ").strip()
-            tree.item(key, values=(
-                pick["instance"],
-                "Safe Copy" if pick["copy"] else "Original",
-                status_val or "—",
-                pick["name"],
-                pick.get("keyframes_short") or "—",
-                pick.get("export_label") or "—",
-                pick["music_name"] or "—",
-                f"{pick['captions']}/{pick['events']}",
-                note_one_line or "—",
-            ))
+            tree.item(key, values=self._vid_row_values(pick))
         if not quiet:
             self.vid_status_var.set(f"Saved note for '{pick['name']}'.")
 
@@ -2384,14 +2575,17 @@ class App(ttk.Frame):
             dbox.insert("1.0", "Select a replay above to inspect its keyframes, export span, songs, captions & notes.")
             dbox.configure(state="disabled")
             self.vid_note_status_var.set("")
+            if hasattr(self, "vid_seq_var"):
+                self.vid_seq_var.set("0")
             nbox.delete("1.0", "end")
             self.vid_note_saved_var.set("")
             return
         self._vid_active_key = f"{pick['flashback']}|{pick['uuid']}"
         kind = "Safe Copy" if pick["copy"] else "Original (protected)"
+        seq_txt = f"Seq #{int(pick['seq_order']):02d}  •  " if int(pick.get("seq_order") or 0) > 0 else ""
         scenes_txt = (f"Scene: {pick.get('scene_name') or 'Main'}"
                       + (f" ({pick.get('scenes')} scenes)" if (pick.get("scenes") or 0) > 1 else ""))
-        line1 = (f"{pick['name']}  •  {pick['instance']}  •  {kind}  •  "
+        line1 = (f"{seq_txt}{pick['name']}  •  {pick['instance']}  •  {kind}  •  "
                  f"Length: {pick.get('duration_label') or '—'}  •  Export: {pick.get('export_range_label') or 'Not set'}  •  {scenes_txt}")
         kf_tot = pick.get("keyframes_total") or 0
         kf_det = pick.get("keyframes_detail") or "No keyframes yet"
@@ -2419,6 +2613,8 @@ class App(ttk.Frame):
         dbox.configure(state="disabled")
 
         self.vid_note_status_var.set(pick.get("status") or "")
+        if hasattr(self, "vid_seq_var"):
+            self.vid_seq_var.set(str(int(pick.get("seq_order") or 0)))
         nbox.delete("1.0", "end")
         if pick.get("note"):
             nbox.insert("1.0", pick["note"])
@@ -2455,6 +2651,23 @@ class App(ttk.Frame):
         menu.add_command(label="▶ Open in Flashback", command=self._vid_open_flashback)
         menu.add_command(label="Export clip(s)… (Advanced)", command=self._vid_export_dialog)
         menu.add_command(label="Edit note / status", command=lambda: self.vid_note_txt.focus_set())
+
+        seq_menu = tk.Menu(menu, tearoff=False)
+        from . import fbpanel as _fbp_seq
+        _yr_s = self.vid_year_var.get() if hasattr(self, "vid_year_var") else ""
+        _nxt_s = _fbp_seq.next_free_seq_order(
+            self.fb_panel_rows, year=(pick.get("year") or "") if _yr_s == "All years" else _yr_s,
+        )
+        seq_menu.add_command(label=f"Assign next sequence # (#{_nxt_s:02d})", command=self._vid_next_seq)
+        seq_menu.add_command(label="Move up in sequence (▲)", command=lambda: self._vid_move_seq(-1))
+        seq_menu.add_command(label="Move down in sequence (▼)", command=lambda: self._vid_move_seq(1))
+        seq_menu.add_separator()
+        seq_menu.add_command(label="Auto-number selected in order (1, 2, 3…)", command=self._vid_autonumber_selected)
+        seq_menu.add_command(label="Compact all sequence numbers (1, 2, 3…)", command=self._vid_compact_seq)
+        seq_menu.add_command(label="Clear sequence #", command=self._vid_clear_seq)
+        seq_menu.add_separator()
+        seq_menu.add_command(label="Send sequence → Montage", command=self._vid_send_seq_to_montage)
+        menu.add_cascade(label="Sequence order (#)", menu=seq_menu)
         if pick.get("continued_from_key"):
             cf_lbl = pick.get("continued_from") or "previous clip"
             if len(cf_lbl) > 36:
@@ -2563,6 +2776,13 @@ class App(ttk.Frame):
             )
             return
 
+        # Sort multi-selected recordings by saved sequence order so batch exports follow your exact playback order!
+        picks.sort(key=lambda r: (
+            0 if int(r.get("seq_order") or 0) > 0 else 1,
+            int(r.get("seq_order") or 0),
+            r.get("sort_ts") or 0.0,
+            (r.get("name") or "").lower(),
+        ))
         single = len(picks) == 1
         first = picks[0]
         cfg = mo.load_export_config()
@@ -2634,7 +2854,8 @@ class App(ttk.Frame):
             ).pack(side="left", padx=(0, 4))
 
         auto_num_var = tk.BooleanVar(value=bool(cfg.get("auto_number", True)))
-        num_var = tk.StringVar(value=str(fbpanel.next_free_clip_number(default_folder)))
+        init_num = int(first.get("seq_order") or 0) if int(first.get("seq_order") or 0) > 0 else fbpanel.next_free_clip_number(default_folder)
+        num_var = tk.StringVar(value=str(init_num))
         default_slug = fbpanel.sanitize_clip_slug(first.get("note") or first.get("name") or "Clip")
         slug_var = tk.StringVar(value=default_slug)
         overwrite_var = tk.BooleanVar(value=False)
@@ -2784,12 +3005,21 @@ class App(ttk.Frame):
                 w, h, fps, br = 1920, 1080, 60, 30
 
             jobs = []
+            seq_fallback = base_num
             for idx, r in enumerate(picks):
                 rp = os.path.join(r["flashback"], "replays", r["file"])
                 raw_slug = slug_var.get().strip() if single else (r.get("note") or r.get("name") or f"Clip_{idx + 1}")
                 clean = fbpanel.sanitize_clip_slug(raw_slug)
                 if auto_num_var.get():
-                    n = base_num + idx
+                    r_seq = int(r.get("seq_order") or 0)
+                    if single:
+                        n = base_num
+                    elif r_seq > 0:
+                        n = r_seq
+                        seq_fallback = max(seq_fallback, r_seq + 1)
+                    else:
+                        n = seq_fallback
+                        seq_fallback += 1
                     fname = f"{clean}{ext}" if re.match(r"^\d{1,3}[_\-]", clean) else f"{n:02d}_{clean}{ext}"
                 else:
                     fname = f"{clean}{ext}"
@@ -4260,6 +4490,7 @@ class App(ttk.Frame):
         # Row 1: Clip actions bar
         cact = ttk.Frame(f)
         cact.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(cact, text="Sync Sequence", command=self._mon_sync_sequence).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Sync clips folder", command=self._mon_sync_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Open clips folder", command=self._mon_open_clips_folder).pack(side="left", padx=(0, 8))
         ttk.Button(cact, text="Import Kept Highlights…", command=self._mon_import_highlights).pack(side="left", padx=(0, 4))
@@ -4478,6 +4709,20 @@ class App(ttk.Frame):
         n = mo.import_flashback_copies(self.mon_current, only_copies=True)
         self._mon_render_tables()
         self.mon_status_var.set(f"Imported {n} Flashback safe copy(s) into '{self.mon_current['name']}'.")
+
+    def _mon_sync_sequence(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        res = mo.sync_flashback_sequence(self.mon_current)
+        self._mon_render_tables()
+        if res["total_sequenced"] == 0:
+            self.mon_status_var.set("No Flashback recordings have a saved Seq # yet (set Seq # in Flashback Studio or in-game).")
+        else:
+            self.mon_status_var.set(
+                f"Synced {res['total_sequenced']} sequenced clip(s) in exact saved order "
+                f"(+{res['added']} new, {res['updated']} updated)."
+            )
 
     def _mon_open_clips_folder(self) -> None:
         from . import montage as mo
