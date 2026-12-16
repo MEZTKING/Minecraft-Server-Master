@@ -124,11 +124,12 @@ def players_in(data: m.ServerData, start_ms: int, end_ms: int) -> list[str]:
     return sorted(out)
 
 
-def covering(data: m.ServerData, h: dict) -> list[m.Replay]:
-    """Finished Flashback recordings (with a real timeline) that overlap the highlight."""
+def covering(data: m.ServerData, h: dict, *, include_replaymod: bool = False) -> list[m.Replay]:
+    """Finished Flashback (and optionally ReplayMod) recordings with a real timeline that overlap the highlight."""
+    allowed = ("flashback", "replaymod") if include_replaymod else ("flashback",)
     out = []
     for r in data.replays:
-        if r.format != "flashback" or r.unfinished or r.start is None or r.raw_meta.get("duration_note"):
+        if r.format not in allowed or r.unfinished or r.start is None or r.raw_meta.get("duration_note"):
             continue
         r0, r1 = _ms(r.start), _ms(r.end or r.start)
         if r0 <= h["end"] and r1 >= h["start"]:

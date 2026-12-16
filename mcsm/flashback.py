@@ -186,6 +186,165 @@ def _has_flashback_mod(game: str) -> bool:
     return any(n.lower().startswith("flashback-") and n.lower().endswith(".jar") for n in names)
 
 
+def _has_replaymod_mod(game: str) -> bool:
+    """Whether this game folder's ``mods`` has ReplayMod (``replaymod-*.jar``)."""
+    d = os.path.join(game, "mods")
+    try:
+        names = os.listdir(d) if os.path.isdir(d) else []
+    except OSError:
+        return False
+    return any("replaymod" in n.lower() and n.lower().endswith(".jar") for n in names)
+
+
+def replaymod_folders() -> list[dict]:
+    """Every ReplayMod recordings folder (``<game>/replay_recordings``) on this computer whose
+    instance has ReplayMod installed. ``[{path, name, launcher, mc}]``."""
+    out, seen = [], set()
+
+    def add(path, name, launcher, mc):
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append({"path": path, "name": name, "launcher": launcher, "mc": mc})
+
+    home = os.path.expanduser("~")
+    appdata = os.environ.get("APPDATA", os.path.join(home, "AppData", "Roaming"))
+    if os.environ.get("MCSM_REPLAYMOD_DIR"):
+        add(os.environ["MCSM_REPLAYMOD_DIR"], "MCSM_REPLAYMOD_DIR", "minecraft", None)
+    default_mc = (os.path.join(appdata, ".minecraft") if sys.platform.startswith("win")
+                  else os.path.join(home, "Library", "Application Support", "minecraft") if sys.platform == "darwin"
+                  else os.path.join(home, ".minecraft"))
+    if _has_replaymod_mod(default_mc):
+        add(os.path.join(default_mc, "replay_recordings"), "default .minecraft", "minecraft", None)
+
+    roots = [(os.path.join(appdata, "PrismLauncher", "instances"), "PrismLauncher"),
+             (os.path.join(appdata, "MultiMC", "instances"), "MultiMC"),
+             (os.path.join(home, ".local", "share", "PrismLauncher", "instances"), "PrismLauncher"),
+             (os.path.join(home, "Library", "Application Support", "PrismLauncher", "instances"), "PrismLauncher"),
+             (os.path.join(appdata, "ModrinthApp", "profiles"), "Modrinth App"),
+             (os.path.join(appdata, "com.modrinth.theseus", "profiles"), "Modrinth App"),
+             (os.path.join(home, "curseforge", "minecraft", "Instances"), "CurseForge")]
+    for root, launcher in roots:
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            inst = os.path.join(root, name)
+            for game in (os.path.join(inst, "minecraft"), os.path.join(inst, ".minecraft"), inst):
+                if _has_replaymod_mod(game):
+                    add(os.path.join(game, "replay_recordings"), name, launcher, _instance_version(inst, name))
+                    break
+    return out
+
+
+def find_replaymod_dir(explicit: str | None = None, mc_version: str | None = None,
+                       exact: bool = False) -> str | None:
+    """The ReplayMod ``replay_recordings`` folder for *mc_version* (preferring an exact MC match
+    and instances named ``ReplayMod ...``), or None if no ReplayMod instance is installed."""
+    if explicit:
+        return explicit if os.path.isdir(explicit) else None
+    if os.environ.get("MCSM_REPLAYMOD_DIR") and os.path.isdir(os.environ["MCSM_REPLAYMOD_DIR"]):
+        return os.environ["MCSM_REPLAYMOD_DIR"]
+    found = replaymod_folders()
+    if not found:
+        return None
+    if mc_version:
+        same = [f for f in found if f["mc"] == mc_version]
+        if same:
+            same.sort(key=lambda f: ("replaymod" not in f["name"].lower(), f["name"].lower()))
+            return same[0]["path"]
+        if exact:
+            return None
+    found.sort(key=lambda f: ("replaymod" not in f["name"].lower(), f["name"].lower()))
+    return found[0]["path"]
+
+
+def write_replaymod_copy(src_mcpr: str, dst_mcpr: str, markers: list[dict] | None = None,
+                         display_name: str = "") -> dict:
+    """Write a safe ReplayMod ``.mcpr`` copy with extra timeline markers (``markers.json``).
+
+    Never modifies *src_mcpr*. *markers* is a list of ``{"offset_ms": int, "name": str}`` (with
+    optional ``x, y, z, yaw, pitch, roll``); written in ReplayMod 2.6's exact ``markers.json``
+    schema so markers appear on the ReplayMod timeline immediately on open.
+    """
+    if not os.path.isfile(src_mcpr):
+        raise FileNotFoundError(f"ReplayMod file not found: {src_mcpr}")
+    if _same_file(src_mcpr, dst_mcpr):
+        raise ValueError("Refusing to overwrite the original .mcpr recording")
+
+    os.makedirs(os.path.dirname(os.path.abspath(dst_mcpr)), exist_ok=True)
+    part = dst_mcpr + ".part"
+    meta: dict = {}
+    existing_markers: list = []
+
+    with zipfile.ZipFile(src_mcpr, "r") as zin:
+        names = set(zin.namelist())
+        if "metaData.json" in names:
+            try:
+                meta = json.loads(zin.read("metaData.json").decode("utf-8", "replace"))
+            except ValueError:
+                meta = {}
+        if "markers.json" in names:
+            try:
+                raw_m = json.loads(zin.read("markers.json").decode("utf-8", "replace"))
+                if isinstance(raw_m, list):
+                    existing_markers = list(raw_m)
+            except ValueError:
+                existing_markers = []
+
+        if display_name and isinstance(meta, dict):
+            meta = dict(meta)
+            meta["customServerName"] = display_name[:120]
+
+        merged = list(existing_markers)
+        seen = {(int(m.get("realTimestamp", 0)), str((m.get("value") or {}).get("name") or ""))
+                for m in existing_markers if isinstance(m, dict)}
+        for mk in (markers or []):
+            ts = max(0, int(mk.get("offset_ms", 0)))
+            nm = str(mk.get("name") or "Marker")[:100]
+            if (ts, nm) in seen:
+                continue
+            seen.add((ts, nm))
+            merged.append({
+                "realTimestamp": ts,
+                "value": {
+                    "name": nm,
+                    "position": {
+                        "x": float(mk.get("x", 0.0)),
+                        "y": float(mk.get("y", 64.0)),
+                        "z": float(mk.get("z", 0.0)),
+                        "yaw": float(mk.get("yaw", 0.0)),
+                        "pitch": float(mk.get("pitch", 0.0)),
+                        "roll": float(mk.get("roll", 0.0)),
+                    },
+                },
+            })
+        merged.sort(key=lambda m: int(m.get("realTimestamp", 0)) if isinstance(m, dict) else 0)
+
+        try:
+            with zipfile.ZipFile(part, "w", allowZip64=True) as zout:
+                for info in zin.infolist():
+                    if info.filename in ("markers.json", "metaData.json"):
+                        continue
+                    out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    out_info.compress_type = info.compress_type
+                    with zin.open(info, "r") as rfh, zout.open(out_info, "w") as wfh:
+                        shutil.copyfileobj(rfh, wfh, 1024 * 1024)
+                if meta:
+                    zout.writestr("metaData.json", json.dumps(meta, separators=(",", ":")).encode("utf-8"),
+                                  compress_type=zipfile.ZIP_DEFLATED)
+                if merged:
+                    zout.writestr("markers.json", json.dumps(merged, separators=(",", ":")).encode("utf-8"),
+                                  compress_type=zipfile.ZIP_DEFLATED)
+            os.replace(part, dst_mcpr)
+        except Exception:
+            try:
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError:
+                pass
+            raise
+
+    return {"meta": meta, "marker_count": len(merged), "file": dst_mcpr}
+
+
 def _activity(path: str) -> float:
     """When this Flashback folder was last used (newest replay or editor state)."""
     newest = 0.0

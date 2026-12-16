@@ -176,7 +176,7 @@ BUTTON_TIPS = {
     "Select all": "Tick every supported Minecraft instance.",
     "Clear": "Untick all instances.",
     "Install checked": "Install the version-matched mcsm-link mod into every ticked instance.",
-    "▶ Watch in Flashback": "Cut a fast trimmed safe copy around this moment, sync server events, and launch the matching PrismLauncher Minecraft version to watch & edit it natively.",
+    "▶ Watch in Flashback": "Open this moment in Flashback (trimmed safe copy + events) or ReplayMod (marked .mcpr safe copy for early-2025 1.21.5 recordings) and launch the matching PrismLauncher instance.",
     "Keep": "Mark this moment as Kept and save it as a highlight (shared with the History viewer).",
     "Maybe": "Tag this moment as Maybe so you can review it later (nothing is deleted).",
     "Skip": "Hide this moment from the active queue (you can bring it back anytime under the 'Skipped' filter).",
@@ -4377,6 +4377,10 @@ class App(ttk.Frame):
                 kept_n += 1
             st_lbl = {"keep": "Kept ✓", "maybe": "Maybe", "skip": "Skipped"}.get(st, "—")
             dt = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H:%M")
+            recs = m.get("recordings") or []
+            mc_lbl = m.get("mc") or "—"
+            if recs and all(r.get("format") == "replaymod" for r in recs):
+                mc_lbl = f"{mc_lbl} (RM)" if mc_lbl != "—" else "ReplayMod"
             tree.insert("", "end", iid=m["id"], values=(
                 str(i),
                 dt,
@@ -4384,8 +4388,8 @@ class App(ttk.Frame):
                 f"{m.get('score', 0):.1f}",
                 m.get("title", ""),
                 ", ".join((m.get("players") or [])[:3]),
-                m.get("mc") or "—",
-                str(len(m.get("recordings") or [])),
+                mc_lbl,
+                str(len(recs)),
             ))
         if keep_sel and tree.exists(keep_sel):
             tree.selection_set(keep_sel)
@@ -4410,10 +4414,19 @@ class App(ttk.Frame):
         if m is None:
             box.insert("1.0", "Select a moment to see its chat/events and recordings. Double-click or press Enter to Watch in Flashback.")
         else:
-            povs = sorted({r.get("player") or "?" for r in (m.get("recordings") or [])})
+            recs = m.get("recordings") or []
+            povs = sorted({r.get("player") or "?" for r in recs})
+            fmts = {r.get("format") for r in recs if r.get("format")}
+            fmt_tag = ""
+            if fmts == {"replaymod"}:
+                fmt_tag = ", ReplayMod .mcpr"
+            elif fmts == {"flashback"}:
+                fmt_tag = ", Flashback"
+            elif len(fmts) > 1:
+                fmt_tag = ", Flashback + ReplayMod"
             dur_s = max(1, int((m["end"] - m["start"]) / 1000))
             hdr = (f"{m.get('title', '')}  |  Length: {dur_s // 60}:{dur_s % 60:02d}  |  "
-                   f"Recordings ({len(m.get('recordings') or [])}): {', '.join(povs) or 'none'}  |  "
+                   f"Recordings ({len(recs)}{fmt_tag}): {', '.join(povs) or 'none'}  |  "
                    f"Why: {'; '.join((m.get('why') or [])[:4])}\n")
             ev_lines = []
             for e in (m.get("events") or [])[:6]:
@@ -4516,7 +4529,7 @@ class App(ttk.Frame):
             messagebox.showinfo(APP_NAME, "Select a moment first.")
             return
         if not m.get("recordings"):
-            messagebox.showinfo(APP_NAME, "No Flashback recording covers this moment.")
+            messagebox.showinfo(APP_NAME, "No playable Flashback or ReplayMod recording covers this moment.")
             return
         from . import moments as mo
 
@@ -4524,15 +4537,20 @@ class App(ttk.Frame):
             return mo.watch_moment_in_flashback(data, m, launch=True, say=print)
 
         def after(res):
-            msg = (f"Ready in {res['instance'] or res['flashback']} (MC {res['minecraft'] or '?'}): "
-                   f"open replay '{res['name']}' in Flashback.")
+            if res.get("format") == "replaymod":
+                msg = (f"Ready in {res['instance'] or res['replaymod_dir']} (MC {res['minecraft'] or '?'} ReplayMod): "
+                       f"open '{res['name']}' in Replay Viewer — jump to {res.get('offset_hms', '00:00:00')} "
+                       f"(timeline marker added!).")
+            else:
+                msg = (f"Ready in {res['instance'] or res['flashback']} (MC {res['minecraft'] or '?'}): "
+                       f"open replay '{res['name']}' in Flashback.")
             if res.get("started"):
                 msg += f" ({res['started']})"
             self.hist_status_var.set(msg)
             self.log(msg + "\n")
             self._vid_refresh_panels()
 
-        self._run(f"Opening '{m['title'][:30]}' in Flashback…", work, after)
+        self._run(f"Opening '{m['title'][:30]}'…", work, after)
 
     def _fm_send_to_montage(self) -> None:
         from datetime import datetime

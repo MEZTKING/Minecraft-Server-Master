@@ -5548,7 +5548,7 @@ class TestMoments(unittest.TestCase):
         self.assertEqual(pvp["kinds"], {"death": 2, "chat": 1})
         self.assertEqual(pvp["players"], ["Alex", "Steve"])                     # the killer is in it
         self.assertEqual(pvp["score"], round((6 + 6 * 0.5 + 0.3) * (1 + 0.5 * 1), 1))   # Bob online too
-        self.assertEqual(pvp["recordings"], [{"path": "rec.zip", "player": "Steve", "mc": ""}])
+        self.assertEqual(pvp["recordings"], [{"path": "rec.zip", "player": "Steve", "mc": "", "format": "flashback"}])
         self.assertEqual(pvp["start"], int(at(30).timestamp() * 1000) - mo.PAD_BEFORE_MS)
         zombie = next(x for x in ms if "Zombie" in x["title"])
         self.assertEqual(zombie["score"], round(3 * (1 + 0.5 * 2), 1))           # a name in an item isn't PvP
@@ -8177,4 +8177,75 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertIn("part 3", p3["name"].lower())
             self.assertEqual(fbpanel.read_panel(fb, p3["uuid"])["seq_order"], 5)
         finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_replaymod_moments_and_safe_copy(self):
+        import zipfile
+        from datetime import datetime, timezone
+        from mcsm import flashback as fbm, models as m, moments
+
+        tmp = tempfile.mkdtemp()
+        old_env = os.environ.get("MCSM_REPLAYMOD_DIR")
+        try:
+            rm_src_dir = os.path.join(tmp, "recordings")
+            rm_dst_dir = os.path.join(tmp, "prism_replay_recordings")
+            os.makedirs(rm_src_dir, exist_ok=True)
+            os.makedirs(rm_dst_dir, exist_ok=True)
+            os.environ["MCSM_REPLAYMOD_DIR"] = rm_dst_dir
+
+            t0 = datetime(2025, 5, 3, 18, 0, 0, tzinfo=timezone.utc)
+            ev_t = datetime(2025, 5, 3, 18, 2, 30, tzinfo=timezone.utc)
+            src_mcpr = os.path.join(rm_src_dir, "2025-05-03--18-00-00.mcpr")
+            with zipfile.ZipFile(src_mcpr, "w") as z:
+                z.writestr("metaData.json", json.dumps({
+                    "singleplayer": False, "serverName": "Main_World", "duration": 600_000,
+                    "date": int(t0.timestamp() * 1000), "mcversion": "1.21.5",
+                    "fileFormat": "MCPR", "fileFormatVersion": 14, "protocol": 770,
+                }))
+                z.writestr("recording.tmcpr", b"\x00\x00\x00\x00demo-packet-stream")
+
+            data = m.ServerData(root=tmp)
+            data.players["mezt"] = m.PlayerProfile(uuid="u-1", name="MEZTKING", names_seen=["MEZTKING"])
+            data.events.append(m.Event(time=ev_t, type=m.EV_DEATH, player="MEZTKING",
+                                       text="MEZTKING fell from a high place"))
+            data.replays.append(m.Replay(
+                path="recordings/2025-05-03--18-00-00.mcpr",
+                start=t0, duration_ms=600_000, mc_version="1.21.5",
+                recorded_player="MEZTKING", format="replaymod",
+            ))
+
+            # 1) Find Moments now attaches valid ReplayMod .mcpr recordings with format="replaymod"
+            ms = moments.find_moments(data)
+            self.assertEqual(len(ms), 1)
+            self.assertEqual(ms[0]["mc"], "1.21.5")
+            self.assertEqual(len(ms[0]["recordings"]), 1)
+            self.assertEqual(ms[0]["recordings"][0]["format"], "replaymod")
+
+            # 2) watch_moment_in_flashback seamlessly delegates to ReplayMod safe copy + markers!
+            res = moments.watch_moment_in_flashback(data, ms[0], launch=False, say=lambda _s: None)
+            self.assertEqual(res["format"], "replaymod")
+            self.assertEqual(res["minecraft"], "1.21.5")
+            self.assertTrue(os.path.isfile(res["file"]))
+            self.assertTrue(res["file"].endswith(".mcpr"))
+            self.assertNotEqual(os.path.abspath(res["file"]), os.path.abspath(src_mcpr))
+
+            # Verify ReplayMod markers.json schema (realTimestamp + value.name + value.position.{x,y,z,yaw,pitch,roll})
+            with zipfile.ZipFile(res["file"], "r") as zout:
+                self.assertIn("markers.json", zout.namelist())
+                self.assertEqual(zout.read("recording.tmcpr"), b"\x00\x00\x00\x00demo-packet-stream")
+                marks = json.loads(zout.read("markers.json").decode("utf-8"))
+                self.assertGreaterEqual(len(marks), 2)
+                for mk in marks:
+                    self.assertIsInstance(mk["realTimestamp"], int)
+                    pos = mk["value"]["position"]
+                    for k in ("x", "y", "z", "yaw", "pitch", "roll"):
+                        self.assertIn(k, pos)
+            # Original .mcpr untouched (no markers.json added to original!)
+            with zipfile.ZipFile(src_mcpr, "r") as zin:
+                self.assertNotIn("markers.json", zin.namelist())
+        finally:
+            if old_env is None:
+                os.environ.pop("MCSM_REPLAYMOD_DIR", None)
+            else:
+                os.environ["MCSM_REPLAYMOD_DIR"] = old_env
             shutil.rmtree(tmp, ignore_errors=True)

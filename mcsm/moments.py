@@ -152,7 +152,7 @@ def find_moments(data: m.ServerData, weights: dict | None = None, tracks: dict |
         last = max((_ms(e.time) for e in data.events), default=0)
         sessions = _Spans([(a, b if b > a + 1 else max(b, last), n) for a, b, n in sessions.items])
     replays = _Spans([(_ms(r.start), _ms(r.end or r.start), r) for r in data.replays
-                      if r.format == "flashback" and not r.unfinished and r.start is not None
+                      if r.format in ("flashback", "replaymod") and not r.unfinished and r.start is not None
                       and not r.raw_meta.get("duration_note") and not any(c in r.path for c in APP_COPIES)])
 
     out = []
@@ -193,7 +193,7 @@ def find_moments(data: m.ServerData, weights: dict | None = None, tracks: dict |
                     "players": players, "events": [{k: v for k, v in e.items() if k not in ("killer", "_adv", "chat_mood", "label")} for e in g],
                     "mood": moods.group_mood(g), "tags": tags,
                     "online": online, "recordings": [{"path": r.path, "player": r.recorded_player,
-                                                      "mc": r.mc_version} for r in recs],
+                                                      "mc": r.mc_version, "format": r.format} for r in recs],
                     "mc": _version(recs), "why": why})
     if tracks or builds:
         out += _work_moments(data, tracks or {}, w, sessions, replays, canon, builds)
@@ -239,7 +239,7 @@ def _gathering_moments(tracks: dict, w: dict, sessions: "_Spans", replays: "_Spa
             "start": start, "end": end, "score": round(score, 1),
             "title": title, "kinds": {"gathering": 1}, "players": players, "events": [],
             "mood": "celebration", "tags": ["gathering"], "online": online,
-            "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version} for r in recs],
+            "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version, "format": r.format} for r in recs],
             "mc": _version(recs), "why": why,
             "area": g["area"], "dim": g["dim"], "y": g["centre"][1],
         })
@@ -360,7 +360,7 @@ def _work_moments(data: m.ServerData, tracks: dict, w: dict, sessions: "_Spans",
                     "title": f"{', '.join(players[:3])}{' and others' if len(players) > 3 else ''}: "
                              f"{WORK_LABEL[kind]} {where} ({length})",
                     "kinds": {kind: len(g)}, "players": players, "events": [], "online": online,
-                    "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version} for r in recs],
+                    "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version, "format": r.format} for r in recs],
                     "mc": _version(recs), "why": why,
                     "mode": kind, "area": area, "dim": lead["dim"], "y": lead["centre"][1], "clip": lead["clip"]})
     return out
@@ -398,7 +398,7 @@ def _damage_moments(incidents: list, w: dict, sessions: "_Spans", replays: "_Spa
                     "start": start, "end": end, "score": round(w["damage"] * math.log2(1 + i["blocks"]), 1),
                     "title": title, "kinds": {"damage": 1}, "players": players, "events": [],
                     "online": sorted(set(sessions.overlapping(start, end))),
-                    "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version} for r in recs],
+                    "recordings": [{"path": r.path, "player": r.recorded_player, "mc": r.mc_version, "format": r.format} for r in recs],
                     "mc": _version(recs), "why": why, "tags": [tag], **({"mood": mood} if mood else {}),
                     "area": i["area"], "dim": i["dim"], "y": i["centre"][1]})
     return out
@@ -484,18 +484,116 @@ def world_stores(data: m.ServerData):
     return hl.Store(hl_path), TriageStore(tri_path)
 
 
+def watch_moment_in_replaymod(data: m.ServerData, moment: dict, r: m.Replay, *,
+                              launch: bool = True, say=print) -> dict:
+    """Create a safe ReplayMod ``.mcpr`` copy with timeline markers around *moment* inside the
+    matching ReplayMod instance's ``replay_recordings/`` folder, and optionally launch it in Prism Launcher."""
+    from datetime import datetime
+    from . import cli, flashback as fbm, highlights as hl
+
+    start_ms = int(moment["start"])
+    end_ms = int(moment.get("end") or start_ms)
+    r0 = hl._ms(r.start)
+    if r0 is None:
+        raise ValueError("The covering ReplayMod recording has no start timestamp.")
+
+    hl_store, _tri = world_stores(data)
+    rm_dir = fbm.find_replaymod_dir(None, r.mc_version, exact=True)
+    installed = bool(rm_dir)
+    if not rm_dir:
+        rm_dir = os.path.join(
+            os.path.dirname(os.path.abspath(hl_store.path)),
+            f"ReplayMod for Minecraft {hl._safe(str(r.mc_version or 'unknown version'))}",
+        )
+    os.makedirs(rm_dir, exist_ok=True)
+
+    dur_ms = int(r.duration_ms or 0)
+    off_start = max(0, min(dur_ms, start_ms - r0)) if dur_ms else max(0, start_ms - r0)
+    off_end = max(off_start + 2000, min(dur_ms, end_ms - r0)) if dur_ms else max(off_start + 2000, end_ms - r0)
+
+    when = datetime.fromtimestamp(start_ms / 1000).strftime("%Y-%m-%d %H.%M")
+    title = str(moment.get("title") or "Moment").strip()[:56]
+    shown = f"{when} — {title}" + (f" ({r.recorded_player})" if r.recorded_player else "")
+
+    dst = os.path.join(rm_dir, hl._safe(shown) + " (watch).mcpr")
+    n = 2
+    while os.path.exists(dst):
+        dst = os.path.join(rm_dir, hl._safe(shown) + f" (watch {n}).mcpr")
+        n += 1
+
+    markers = [
+        {"offset_ms": off_start, "name": f"▶ {title}"},
+        {"offset_ms": off_end, "name": f"■ End: {title}"},
+    ]
+    for ev in (moment.get("events") or [])[:10]:
+        try:
+            ev_off = max(0, int(ev["t"]) - r0)
+            if dur_ms:
+                ev_off = min(dur_ms, ev_off)
+            txt = str(ev.get("text") or ev.get("kind") or "Event").strip()[:80]
+            markers.append({"offset_ms": ev_off, "name": txt})
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    src = cli._replay_file(data, r)
+    say(f"Creating marked ReplayMod safe copy for '{title}' ({r.recorded_player or 'recording'}, MC {r.mc_version or '?'})…")
+    fbm.write_replaymod_copy(src, dst, markers, display_name=shown)
+
+    inst_name = ""
+    started = None
+    if installed:
+        pick = next((f for f in fbm.replaymod_folders() if os.path.abspath(f["path"]) == os.path.abspath(rm_dir)), None)
+        if pick:
+            inst_name = pick.get("name") or ""
+            if launch:
+                if pick.get("launcher") == "PrismLauncher":
+                    try:
+                        started = fbm.launch_instance(inst_name)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        started = f"couldn't start it ({exc})"
+                else:
+                    started = f"start {inst_name} ({pick.get('launcher') or 'Minecraft'}) and open Replay Viewer"
+
+    sec = off_start // 1000
+    offset_hms = f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+    return {
+        "format": "replaymod",
+        "name": shown,
+        "file": dst,
+        "replaymod_dir": rm_dir,
+        "flashback": rm_dir,
+        "instance": inst_name,
+        "installed": installed,
+        "started": started,
+        "minecraft": r.mc_version or "",
+        "recorded_by": r.recorded_player or "",
+        "offset_ms": off_start,
+        "offset_hms": offset_hms,
+    }
+
+
 def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str = "",
                               launch: bool = True, say=print) -> dict:
-    """Cut a fast trimmed safe copy around *moment* in the exact version-matched Flashback folder,
+    """Cut a fast trimmed safe copy around *moment* in the exact version-matched Flashback folder
+    (or copy a marked safe ``.mcpr`` into the matching ReplayMod instance for early-2025 recordings),
     auto-sync its MCSM events sidecar, and optionally launch that PrismLauncher Minecraft instance."""
     from datetime import datetime
     from . import cli, fbpanel, flashback as fbm, highlights as hl
 
     start_ms = int(moment["start"])
     end_ms = int(moment.get("end") or start_ms)
-    reps = hl.covering(data, {"start": start_ms, "end": max(end_ms, start_ms)})
+    span = {"start": start_ms, "end": max(end_ms, start_ms)}
+    reps = hl.covering(data, span, include_replaymod=False)
     if not reps:
-        raise ValueError("No finished Flashback recording covers this moment.")
+        rm_reps = hl.covering(data, span, include_replaymod=True)
+        if not rm_reps:
+            raise ValueError("No finished Flashback or ReplayMod recording covers this moment.")
+        want = (player or "").lower()
+        r = next((x for x in rm_reps if want and (x.recorded_player or "").lower() == want), None)
+        if r is None:
+            featured = {p.lower() for p in (moment.get("players") or [])}
+            r = next((x for x in rm_reps if (x.recorded_player or "").lower() in featured), None) or rm_reps[0]
+        return watch_moment_in_replaymod(data, moment, r, launch=launch, say=say)
 
     want = (player or "").lower()
     r = next((x for x in reps if want and (x.recorded_player or "").lower() == want), None)
@@ -570,6 +668,7 @@ def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str =
                     started = f"couldn't start it ({exc})"
 
     return {
+        "format": "flashback",
         "uuid": meta["uuid"],
         "name": shown,
         "file": dst,
