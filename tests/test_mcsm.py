@@ -8399,3 +8399,63 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_appdata
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_song_parts_overview_and_handoff_reset(self):
+        from mcsm import fbpanel
+
+        tmp = tempfile.mkdtemp()
+        old_local = os.environ.get("LOCALAPPDATA")
+        os.environ["LOCALAPPDATA"] = tmp
+        try:
+            fb = os.path.join(tmp, "fb")
+            os.makedirs(os.path.join(fb, "mcsm"), exist_ok=True)
+            song_f = os.path.join(tmp, "Blow Me Away.flac")
+            with open(song_f, "wb") as fh:
+                fh.write(b"fLaCdemo")
+
+            rows = [
+                {"has_music": True, "song_key": "blow me away.flac", "music_name": "Blow Me Away.flac",
+                 "year": "2025", "seq_order": 1, "seq_label": "#01", "name": "Clip 1",
+                 "song_start_sec": 0.0, "song_end_sec": 30.1, "song_dur_sec": 205.3},
+                {"has_music": True, "song_key": "blow me away.flac", "music_name": "Blow Me Away.flac",
+                 "year": "2025", "seq_order": 2, "seq_label": "#02", "name": "Clip 2",
+                 "song_start_sec": 30.1, "song_end_sec": 69.1, "song_dur_sec": 205.3},
+                {"has_music": True, "song_key": "blow me away.flac", "music_name": "Blow Me Away.flac",
+                 "year": "2025", "seq_order": 3, "seq_label": "#03", "name": "Clip 3 (gap)",
+                 "song_start_sec": 80.0, "song_end_sec": 105.1, "song_dur_sec": 205.3},
+                {"has_music": True, "song_key": "blow me away.flac", "music_name": "Blow Me Away.flac",
+                 "year": "2026", "seq_order": 0, "seq_label": "—", "name": "Accidental 2026 Overlap",
+                 "song_start_sec": 90.0, "song_end_sec": 140.0, "song_dur_sec": 205.3},
+            ]
+            grps = fbpanel.song_parts_overview(rows)
+            self.assertEqual(len(grps), 1)
+            parts = grps[0]["parts"]
+            self.assertEqual(len(parts), 4)
+            self.assertEqual(parts[0]["note_flag"], "OK")
+            self.assertEqual(parts[1]["note_flag"], "OK")
+            self.assertIn("Gap", parts[2]["note_flag"])
+            self.assertIn("Overlaps", parts[3]["note_flag"])
+
+            # Filtering by year=2025 hides the 2026 accidental overlap cleanly
+            grps_25 = fbpanel.song_parts_overview(rows, year="2025")
+            self.assertEqual(len(grps_25[0]["parts"]), 3)
+
+            # Reset handoff from a clip's sidecar
+            uid = "clip-3-uid"
+            fbpanel.save_panel(fb, uid, {
+                "version": 2, "replay": uid, "name": "Clip 3",
+                "music": {"file": song_f, "name": "Blow Me Away.flac", "offset": 80.0, "length": 25.1,
+                          "duration": 205.3, "volume": 0.031, "bpm": 102.0},
+            })
+            ho = fbpanel.set_handoff_from_clip(fb, uid, offset_sec=105.1)
+            self.assertAlmostEqual(ho["next_offset_sec"], 105.1, places=2)
+            self.assertEqual(ho["from_replay"], "Clip 3")
+            reloaded = fbpanel.read_music_handoff()
+            self.assertIsNotNone(reloaded)
+            self.assertAlmostEqual(reloaded["next_offset_sec"], 105.1, places=2)
+        finally:
+            if old_local is None:
+                os.environ.pop("LOCALAPPDATA", None)
+            else:
+                os.environ["LOCALAPPDATA"] = old_local
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -26,6 +26,11 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Visual `Song Parts…` Overview, Workspace Context Memory, `Clear status`, Flashback/ReplayMod Sort & 7-Zip Support (`mcsm/fbpanel.py`, `mcsm/gui.py`, `mcsm/ziputil.py`)**:
+    - **`Song Parts…` Dialog (`fbpanel.song_parts_overview`, `fbpanel.set_handoff_from_clip`, `_vid_song_parts_dialog`)**: added a visual horizontal song timeline bar & chronological parts table in **Flashback Studio** showing every split of every song (`0:00 → end`), automatically flagging **overlaps** (red) and **gaps**, displaying the active **`Continue song` handoff** as a cyan dashed line, and offering 1-click **`↪ Set 'Continue song' from end of selected`** and **`▶ Open in Flashback`**.
+    - **Workspace Context Memory (`remember_context` / `workspace_context` in `settings.json`)**: saves your selected Year, `Sync year`, Find Moments format/sort/filters, Flashback Studio filters, and active tab across restarts and app updates (toggleable + `Reset saved view` in **Extra / Niche → Card 4**).
+    - **Find Moments Polish**: added `Flashback only` / `ReplayMod only` format filter, `Flashback first` / `ReplayMod first` sort options, and `Clear status` button + hotkeys (`C`/`Backspace`/`Delete`) + Keep toggle-off.
+    - **7-Zip Archive Helpers (`mcsm/ziputil.py`)**: prefers installed `7z.exe` for archive create/update/extract with automatic ZIP64 (`force_zip64=True`) fallback for multi-hour `4+ GB` `.mcpr` recordings.
   - **Discord Screenshots & Server Visual Timeline (`mcsm/discord_timeline.py`, `mcsm/gui.py`)**:
     - Added `mcsm/discord_timeline.py` storing imported Discord messages & locally downloaded screenshots/clips permanently inside `<world>/discord/` (plus mirroring into `Originals Vault\05 - Discord Screenshots & Timeline\`) so expired Discord CDN links never break your archive.
     - Supports importing **DiscordChatExporter JSON**, **MCSM browser-captured Discord JSON**, and **dated screenshot folders**, deduplicating cleanly on re-import.

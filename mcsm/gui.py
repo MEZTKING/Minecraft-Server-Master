@@ -196,6 +196,7 @@ BUTTON_TIPS = {
     "Open Discord Timeline": "Build and open the interactive Discord + Minecraft Server visual timeline (screenshots & messages synced side-by-side with server deaths, advancements & missing-footage gaps).",
     "Discord Timeline": "Open the interactive Discord Screenshots + Minecraft Server visual timeline in its own window.",
     "Reset saved view": "Clear remembered year, filters, sort order, and active tab back to defaults.",
+    "Song Parts…": "Visual timeline of every song and where each split/part is used across your Flashback clips (spot overlaps/gaps & reset 'Continue song' in 1 click).",
 }
 
 _DARK_ACTIVE = False
@@ -1866,6 +1867,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Song Parts…", command=self._vid_song_parts_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
 
@@ -3210,6 +3212,7 @@ class App(ttk.Frame):
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
+        menu.add_command(label="View all Song Parts…", command=self._vid_song_parts_dialog)
         menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
         menu.add_command(
             label="Sync keyframes to lyrics…",
@@ -3263,6 +3266,289 @@ class App(ttk.Frame):
         folder = cfg.get("active_folder") or os.path.join(mo.default_videos_dir(), "2025 Montage Clips")
         os.makedirs(folder, exist_ok=True)
         open_path(folder)
+
+    def _vid_song_parts_dialog(self) -> None:
+        """Visual overview of all songs and every split/part across Flashback clips, with 1-click handoff reset."""
+        from . import fbpanel
+
+        rows = list(getattr(self, "fb_panel_rows", None) or [])
+        if not rows:
+            self._vid_refresh_panels()
+            rows = list(getattr(self, "fb_panel_rows", None) or [])
+        if not any(r.get("has_music") for r in rows):
+            messagebox.showinfo(APP_NAME, "No Flashback recordings have a song attached yet.")
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Song Parts & Splits Overview")
+        win.geometry("1020x580")
+        win.minsize(820, 460)
+        win.transient(self.root)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(background=pal["bg"])
+        _set_windows_titlebar_dark(win, _DARK_ACTIVE)
+
+        # Row 0: Song selector + Year filter + Current Continue Split badge
+        top = ttk.Frame(win, padding=(12, 10, 12, 6))
+        top.grid(row=0, column=0, sticky="ew")
+        top.columnconfigure(1, weight=1)
+
+        ttk.Label(top, text="Song:", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        song_var = tk.StringVar()
+        song_cb = ttk.Combobox(top, textvariable=song_var, state="readonly", width=46)
+        song_cb.grid(row=0, column=1, sticky="ew", padx=(0, 10))
+
+        ttk.Label(top, text="Year:").grid(row=0, column=2, sticky="w", padx=(0, 4))
+        years_avail = sorted({r["year"] for r in rows if r.get("has_music") and r.get("year")}, reverse=True)
+        init_yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+        if init_yr not in ["All years", *years_avail]:
+            init_yr = "All years"
+        yr_var = tk.StringVar(value=init_yr)
+        yr_cb = ttk.Combobox(top, textvariable=yr_var, state="readonly", width=10, values=["All years", *years_avail])
+        yr_cb.grid(row=0, column=3, sticky="w", padx=(0, 10))
+
+        handoff_lbl_var = tk.StringVar(value="")
+        ttk.Label(top, textvariable=handoff_lbl_var, foreground=pal["h1"], font=("Segoe UI", 9)).grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0)
+        )
+
+        # Row 1: Visual Horizontal Song Timeline Bar (Canvas)
+        cv_bg = "#131720" if _DARK_ACTIVE else "#f4f6fa"
+        cv = tk.Canvas(win, height=112, bg=cv_bg, highlightthickness=1, highlightbackground=pal["border"], cursor="hand2")
+        cv.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        # Row 2: Chronological Song Parts Table
+        twrap = ttk.Frame(win, padding=(12, 0, 12, 6))
+        twrap.grid(row=2, column=0, sticky="nsew")
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+
+        cols = ("seq", "year", "range", "len", "check", "status", "replay", "from", "note")
+        tree = ttk.Treeview(twrap, columns=cols, show="headings", selectmode="browse")
+        for cid, htxt, w, anc in (
+            ("seq", "#", 44, "center"),
+            ("year", "Year", 52, "center"),
+            ("range", "Song Range", 122, "w"),
+            ("len", "Len", 58, "center"),
+            ("check", "Check", 135, "w"),
+            ("status", "Status", 72, "center"),
+            ("replay", "Replay", 255, "w"),
+            ("from", "Continued From", 145, "w"),
+            ("note", "Notes", 95, "w"),
+        ):
+            tree.heading(cid, text=htxt)
+            tree.column(cid, width=w, anchor=anc, stretch=(cid == "replay"))
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        # Row 3: 1-Click Actions
+        bot = ttk.Frame(win, padding=(12, 6, 12, 10))
+        bot.grid(row=3, column=0, sticky="ew")
+        status_var = tk.StringVar(value="Click any coloured block on the song bar or row below; double-click to open in Flashback.")
+
+        state_box: dict = {"groups": [], "cur_group": None, "bar_rects": []}
+        sel_pick = self._vid_selected_panel()
+        init_song_key = sel_pick.get("song_key") if sel_pick and sel_pick.get("has_music") else None
+
+        def _fmt_s(sec: float) -> str:
+            s = max(0.0, float(sec))
+            return f"{int(s // 60)}:{s % 60:04.1f}"
+
+        def _selected_part() -> dict | None:
+            g = state_box["cur_group"]
+            sel = tree.selection()
+            if not g or not sel:
+                return None
+            idx = int(sel[0])
+            return g["parts"][idx] if 0 <= idx < len(g["parts"]) else None
+
+        def _refresh_handoff_banner() -> None:
+            h = fbpanel.read_music_handoff()
+            if not h:
+                handoff_lbl_var.set("Saved 'Continue song' split: (none saved yet)")
+            else:
+                off = float(h.get("next_offset_sec") or 0.0)
+                nm = h.get("name") or os.path.basename(h.get("file") or "")
+                frm = h.get("from_replay") or ""
+                handoff_lbl_var.set(f"Active 'Continue song' split (cyan line): {nm} @ {_fmt_s(off)}" + (f"  (from {frm})" if frm else ""))
+
+        def _draw_bar() -> None:
+            cv.delete("all")
+            state_box["bar_rects"] = []
+            g = state_box["cur_group"]
+            w = max(400, cv.winfo_width())
+            h = max(90, cv.winfo_height())
+            if not g or not g["parts"]:
+                cv.create_text(w // 2, h // 2, text="No clips use this song in the selected year.", fill=pal["muted"])
+                return
+            dur = max(1.0, float(g["duration_sec"] or 0.0), max(p["end_sec"] for p in g["parts"]))
+            pad_l, pad_r = 18, 18
+            span_w = max(60, w - pad_l - pad_r)
+
+            def x_of(sec: float) -> float:
+                return pad_l + (max(0.0, min(dur, sec)) / dur) * span_w
+
+            # Axis & 30s ticks
+            axis_y = h - 20
+            cv.create_line(pad_l, axis_y, w - pad_r, axis_y, fill=pal["border"], width=2)
+            step = 30 if dur <= 360 else 60
+            t = 0
+            while t <= dur + 0.1:
+                x = x_of(t)
+                cv.create_line(x, axis_y - 4, x, axis_y + 4, fill=pal["muted"])
+                cv.create_text(x, axis_y + 11, text=f"{int(t // 60)}:{int(t % 60):02d}", fill=pal["muted"], font=("Segoe UI", 8))
+                t += step
+
+            # Assign non-overlapping horizontal lanes so overlapping parts stack cleanly
+            lanes: list[float] = []
+            sel_i = int(tree.selection()[0]) if tree.selection() else -1
+            colours = ["#2f81f7", "#3fb950", "#a371f7", "#d29922", "#39c5cf", "#db61a2"]
+            part_lanes = []
+            for p in g["parts"]:
+                lane = 0
+                while lane < len(lanes) and lanes[lane] > p["start_sec"] + 0.35:
+                    lane += 1
+                if lane == len(lanes):
+                    lanes.append(p["end_sec"])
+                else:
+                    lanes[lane] = p["end_sec"]
+                part_lanes.append(lane)
+            n_lanes = max(1, len(lanes))
+            top_pad = 10
+            lane_h = max(16, min(28, (axis_y - top_pad - 8) // n_lanes))
+
+            for idx, (p, lane) in enumerate(zip(g["parts"], part_lanes)):
+                x0, x1 = x_of(p["start_sec"]), max(x_of(p["start_sec"]) + 8, x_of(p["end_sec"]))
+                y0 = top_pad + lane * (lane_h + 3)
+                y1 = min(axis_y - 4, y0 + lane_h)
+                is_overlap = "Overlaps" in p["note_flag"]
+                fill = "#d24c4c" if is_overlap else colours[idx % len(colours)]
+                outline = "#ffffff" if idx == sel_i else ("#ffaa00" if is_overlap else "#0f1219")
+                bw = 2 if idx == sel_i else 1
+                cv.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=bw)
+                lbl = f"{p['row'].get('seq_label', '')} {_fmt_s(p['start_sec'])}–{_fmt_s(p['end_sec'])}".strip()
+                if x1 - x0 >= 48:
+                    cv.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=lbl, fill="#ffffff", font=("Segoe UI", 8, "bold"))
+                state_box["bar_rects"].append((x0, y0, x1, y1, idx))
+
+            # Draw current saved music_handoff.json marker (cyan vertical dashed line!)
+            ho = fbpanel.read_music_handoff()
+            if ho and fbpanel._song_identity(ho) == g["song_key"]:
+                hx = x_of(float(ho.get("next_offset_sec") or 0.0))
+                cv.create_line(hx, 4, hx, axis_y, fill="#39c5cf", width=2, dash=(4, 3))
+                cv.create_polygon(hx - 5, 2, hx + 5, 2, hx, 9, fill="#39c5cf", outline="#ffffff")
+
+        def _populate_table() -> None:
+            tree.delete(*tree.get_children())
+            g = state_box["cur_group"]
+            if not g:
+                _draw_bar()
+                return
+            for idx, p in enumerate(g["parts"]):
+                r = p["row"]
+                tree.insert("", "end", iid=str(idx), values=(
+                    r.get("seq_label") or "—",
+                    r.get("year") or "—",
+                    p["range_label"],
+                    f"{p['len_sec']:.1f}s",
+                    p["note_flag"],
+                    r.get("status") or "—",
+                    r.get("name") or "",
+                    r.get("continued_from") or "—",
+                    r.get("note") or "—",
+                ))
+            if g["parts"]:
+                tree.selection_set("0")
+            _refresh_handoff_banner()
+            _draw_bar()
+
+        def _rebuild_groups(keep_song_key: str | None = None) -> None:
+            grps = fbpanel.song_parts_overview(rows, year=yr_var.get())
+            state_box["groups"] = grps
+            labels = [f"{g['song_name']}  ({len(g['parts'])} clip{'s' if len(g['parts']) != 1 else ''}, {_fmt_s(g['duration_sec'])})" for g in grps]
+            song_cb.configure(values=labels)
+            if not grps:
+                song_var.set("(no songs in this year)")
+                state_box["cur_group"] = None
+                _populate_table()
+                return
+            pick_idx = 0
+            if keep_song_key:
+                for i, g in enumerate(grps):
+                    if g["song_key"] == keep_song_key:
+                        pick_idx = i
+                        break
+            song_cb.current(pick_idx)
+            state_box["cur_group"] = grps[pick_idx]
+            _populate_table()
+
+        def _on_song_pick(_e=None) -> None:
+            idx = song_cb.current()
+            grps = state_box["groups"]
+            if 0 <= idx < len(grps):
+                state_box["cur_group"] = grps[idx]
+                _populate_table()
+
+        def _on_bar_click(ev) -> None:
+            for x0, y0, x1, y1, idx in reversed(state_box["bar_rects"]):
+                if x0 <= ev.x <= x1 and y0 <= ev.y <= y1:
+                    if tree.exists(str(idx)):
+                        tree.selection_set(str(idx))
+                        tree.see(str(idx))
+                        _draw_bar()
+                    break
+
+        def _set_continue_from_sel() -> None:
+            p = _selected_part()
+            if not p:
+                return
+            r = p["row"]
+            try:
+                h = fbpanel.set_handoff_from_clip(r["flashback"], r["uuid"], offset_sec=p["end_sec"])
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"Could not update saved song continuation: {exc}", parent=win)
+                return
+            _refresh_handoff_banner()
+            _draw_bar()
+            msg = f"Updated 'Continue song' split -> {h['name']} @ {_fmt_s(h['next_offset_sec'])} (from {r['name']})!"
+            status_var.set(msg)
+            self.vid_status_var.set(msg)
+
+        def _open_sel() -> None:
+            p = _selected_part()
+            if not p:
+                return
+            r = p["row"]
+            self._vid_select_by_key(f"{r['flashback']}|{r['uuid']}")
+            self._vid_open_flashback()
+
+        def _select_in_studio() -> None:
+            p = _selected_part()
+            if not p:
+                return
+            r = p["row"]
+            self._vid_select_by_key(f"{r['flashback']}|{r['uuid']}")
+            win.destroy()
+
+        ttk.Button(bot, text="↪ Set 'Continue song' from end of selected", command=_set_continue_from_sel).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="▶ Open in Flashback", command=_open_sel).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Select in Flashback Studio", command=_select_in_studio).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
+        ttk.Label(win, textvariable=status_var, foreground=pal["muted"], padding=(12, 0, 12, 8)).grid(row=4, column=0, sticky="w")
+
+        song_cb.bind("<<ComboboxSelected>>", _on_song_pick)
+        yr_cb.bind("<<ComboboxSelected>>", lambda _e: _rebuild_groups(state_box["cur_group"]["song_key"] if state_box["cur_group"] else None))
+        tree.bind("<<TreeviewSelect>>", lambda _e: _draw_bar())
+        tree.bind("<Double-1>", lambda _e: _open_sel())
+        cv.bind("<Configure>", lambda _e: _draw_bar())
+        cv.bind("<Button-1>", _on_bar_click)
+
+        _rebuild_groups(init_song_key)
 
     def _vid_equaliser_dialog(self) -> None:
         """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""

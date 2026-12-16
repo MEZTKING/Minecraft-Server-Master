@@ -963,6 +963,114 @@ def attach_handoff_to_copy(flashback_dir: str, uid: str) -> dict:
     return {"name": h.get("name") or os.path.basename(h["file"]), "offset": off, "music": mus}
 
 
+def set_handoff_from_clip(flashback_dir: str, uid: str, *, offset_sec: float | None = None) -> dict:
+    """Save ``music_handoff.json`` to continue from the end (or custom *offset_sec*) of clip *uid*'s song."""
+    doc = read_panel(flashback_dir, uid)
+    songs = [s for s in (doc.get("songs") or []) if isinstance(s, dict) and s.get("file")]
+    mus = songs[0] if songs else (doc.get("music") if isinstance(doc.get("music"), dict) and doc["music"].get("file") else None)
+    if not mus:
+        raise ValueError("Selected recording does not have a song attached.")
+    ed_sum = editor_state_summary(flashback_dir, uid)
+    s_start, s_end, s_dur = _compute_song_segment(mus, ed_sum)
+    if offset_sec is not None:
+        nxt = max(0.0, float(offset_sec))
+    elif s_end is not None:
+        nxt = max(0.0, float(s_end))
+    elif isinstance(mus.get("last_split_sec"), (int, float)) and float(mus["last_split_sec"]) > 0:
+        nxt = float(mus["last_split_sec"])
+    else:
+        nxt = float(mus.get("offset") or 0.0)
+    if s_dur and s_dur > 0:
+        nxt = min(nxt, float(s_dur))
+
+    # Preserve existing lyrics from handoff if the clip itself doesn't carry them
+    old_h = read_music_handoff() or {}
+    same_song = _song_identity(mus) == _song_identity(old_h)
+
+    handoff = {
+        "file": mus["file"],
+        "name": mus.get("name") or os.path.basename(mus["file"]),
+        "next_offset_sec": round(nxt, 3),
+        "volume": float(mus.get("volume", 0.22)),
+        "speed": float(mus.get("speed", 1.0)),
+        "pan": float(mus.get("pan", 0.0)),
+        "bass": float(mus.get("bass", 0.0)),
+        "mid": float(mus.get("mid", 0.0)),
+        "treble": float(mus.get("treble", 0.0)),
+        "reverb": float(mus.get("reverb", 0.0)),
+        "muffle": str(mus.get("muffle") or "off"),
+        "normalize": bool(mus.get("normalize", False)),
+        "fade_curve": str(mus.get("fade_curve") or "smooth"),
+        "bpm": float(mus.get("bpm") or 0.0),
+        "first_beat": float(mus.get("first_beat") or 0.0),
+        "beats_per_bar": int(mus.get("beats_per_bar") or 4),
+        "duration": float(s_dur or mus.get("duration") or 0.0),
+        "lyrics": mus.get("lyrics") or (old_h.get("lyrics") if same_song else []) or [],
+        "lyric_source": mus.get("lyric_source") or (old_h.get("lyric_source") if same_song else "") or "",
+        "lyric_offset": float(mus.get("lyric_offset") if mus.get("lyric_offset") is not None else (old_h.get("lyric_offset") or 0.0)),
+        "from_replay": str(doc.get("name") or uid),
+        "from_replay_uuid": str(uid),
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    p = handoff_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    part = p + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(handoff, fh, indent=2)
+    os.replace(part, p)
+    return handoff
+
+
+def song_parts_overview(rows: list[dict], *, year: str = "All years") -> list[dict]:
+    """Group Flashback recordings by song, ordered by song start timestamp, flagging overlaps & gaps."""
+    groups: dict[str, dict] = {}
+    for r in rows:
+        if not r.get("has_music") or not r.get("song_key"):
+            continue
+        if year and year != "All years" and (r.get("year") or "") != year:
+            continue
+        sk = r["song_key"]
+        g = groups.setdefault(sk, {
+            "song_key": sk,
+            "song_name": r.get("music_name") or sk,
+            "duration_sec": 0.0,
+            "parts": [],
+        })
+        dur = float(r.get("song_dur_sec") or 0.0)
+        if dur > g["duration_sec"]:
+            g["duration_sec"] = dur
+        st = float(r["song_start_sec"]) if r.get("song_start_sec") is not None else 0.0
+        en = float(r["song_end_sec"]) if r.get("song_end_sec") is not None else (dur or st)
+        if en > g["duration_sec"]:
+            g["duration_sec"] = en
+        g["parts"].append({
+            "row": r,
+            "start_sec": st,
+            "end_sec": max(st, en),
+            "len_sec": max(0.0, en - st),
+            "range_label": f"{_fmt_song_sec(st)} → {_fmt_song_sec(max(st, en))}",
+            "note_flag": "",
+        })
+
+    out = list(groups.values())
+    for g in out:
+        g["parts"].sort(key=lambda p: (p["start_sec"], p["row"].get("seq_order") or 9999, p["row"].get("name") or ""))
+        prev_end = None
+        for idx, p in enumerate(g["parts"]):
+            flags = []
+            # Check overlap with any earlier part
+            for o in g["parts"][:idx]:
+                if o["end_sec"] > p["start_sec"] + 0.35 and o["start_sec"] < p["end_sec"] - 0.35:
+                    flags.append(f"Overlaps {o['row'].get('seq_label') or o['row'].get('name', '')[:16]}")
+                    break
+            if prev_end is not None and p["start_sec"] > prev_end + 0.5:
+                flags.append(f"Gap after {_fmt_song_sec(prev_end)} ({p['start_sec'] - prev_end:.1f}s)")
+            p["note_flag"] = " · ".join(flags) if flags else "OK"
+            prev_end = max(prev_end or 0.0, p["end_sec"])
+    out.sort(key=lambda g: (-len(g["parts"]), g["song_name"].lower()))
+    return out
+
+
 _RE_YMD_TIME = re.compile(
     r"(20\d{2})[-.](\d{2})[-.](\d{2})(?:[T _-]+(\d{2})[.:_-](\d{2})(?:[.:_-](\d{2}))?)?"
 )
