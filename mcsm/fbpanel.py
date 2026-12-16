@@ -585,6 +585,143 @@ def apply_song_equalizer(flashback_dir: str, uid: str, *, volume: float | None =
     return song_loudness_info(mus, allow_ffmpeg=False)
 
 
+def lyric_ticks_for_song(song: dict | None, ed_sum: dict | None = None, total_ticks: int = 0) -> list[dict]:
+    """Return in-clip synced lyric lines with their Flashback replay start ticks."""
+    if not isinstance(song, dict):
+        return []
+    lyrics = [l for l in (song.get("lyrics") or []) if isinstance(l, dict) and l.get("text")]
+    if not lyrics:
+        return []
+    off = max(0.0, float(song.get("offset") or 0.0))
+    spd = max(0.5, min(2.0, float(song.get("speed") or 1.0)))
+    loff = float(song.get("lyric_offset") or 0.0)
+    clen = float(song.get("clip_length") or 0.0)
+    clip_end_sec = (off + clen * spd) if clen > 0.05 else float("inf")
+
+    tname = str(song.get("track_name") or "mcsm music")
+    aticks = (ed_sum or {}).get("audio_track_ticks") or {}
+    if tname in aticks:
+        song_start_tick = int(aticks[tname])
+    elif "*" in aticks:
+        song_start_tick = int(aticks["*"])
+    elif (ed_sum or {}).get("export_start") is not None:
+        song_start_tick = int(ed_sum["export_start"])
+    else:
+        song_start_tick = int(round(max(0.0, float(song.get("start") or 0.0)) * 20.0))
+
+    out: list[dict] = []
+    for ll in lyrics:
+        s0 = float(ll.get("start_sec") or 0.0)
+        s1 = float(ll.get("end_sec") or 0.0)
+        if s1 <= s0:
+            s1 = s0 + 3.5
+        eff0 = s0 + loff
+        eff1 = s1 + loff
+        if eff1 <= off + 0.05 or eff0 >= clip_end_sec - 0.05:
+            continue
+        rel_sec = (eff0 - off) / spd
+        tk = max(0, int(round(song_start_tick + rel_sec * 20.0)))
+        if total_ticks > 0:
+            tk = min(total_ticks, tk)
+        out.append({"tick": tk, "sec": round(max(0.0, eff0), 2), "text": str(ll.get("text") or "").strip()})
+    out.sort(key=lambda x: x["tick"])
+    return out
+
+
+def sync_keyframes_to_lyrics(flashback_dir: str, uid: str, *, track_type: str = "CAMERA",
+                             mode: str = "snap", max_dist_ticks: int = 50) -> dict:
+    """Align existing Flashback keyframes in ``editor_states/<uid>.json`` onto synced music lyric ticks.
+
+    Snapshots the editor state via :mod:`mcsm.editbackup` first so the change is always reversible.
+    - ``mode='snap'``: snaps keyframes within *max_dist_ticks* to the closest lyric start tick (collision-free).
+    - ``mode='match'``: maps keyframes 1-to-1 in chronological order onto the in-clip lyrics.
+    """
+    from . import editbackup
+    edit_path = os.path.join(flashback_dir, "editor_states", f"{uid}.json")
+    if not os.path.isfile(edit_path):
+        raise FileNotFoundError("This replay has no Flashback editor state (keyframes) yet.")
+    doc = read_panel(flashback_dir, uid)
+    songs = [s for s in (doc.get("songs") or []) if isinstance(s, dict)]
+    mus = songs[0] if songs else (doc.get("music") if isinstance(doc.get("music"), dict) else None)
+    ed_sum = editor_state_summary(flashback_dir, uid)
+    lyric_items = lyric_ticks_for_song(mus, ed_sum)
+    if not lyric_items:
+        raise ValueError("No synced lyrics found for this replay's song. Load lyrics in Flashback -> Music & Beats first.")
+    target_ticks = [it["tick"] for it in lyric_items]
+
+    with open(edit_path, encoding="utf-8") as fh:
+        state = json.load(fh)
+    scenes = state.get("scenes") or []
+    if not scenes:
+        raise ValueError("This Flashback edit has no scenes.")
+    idx = int(state.get("sceneIndex") or 0)
+    sc = scenes[idx if 0 <= idx < len(scenes) else 0]
+    want = (track_type or "CAMERA").strip().upper()
+
+    def _matches(kt: str) -> bool:
+        k = (kt or "").upper()
+        if k == "AUDIO":
+            return False
+        if want == "ALL":
+            return True
+        if want == "SPEED":
+            return k in ("SPEED", "TICKRATE")
+        return k == want
+
+    editbackup.snapshot(edit_path, f"before syncing {want} keyframes to lyrics ({mode})")
+    moved = 0
+    touched = 0
+    for tr in sc.get("keyframeTracks") or []:
+        if not isinstance(tr, dict) or not tr.get("enabled", True):
+            continue
+        if not _matches(str(tr.get("keyframeType") or "")):
+            continue
+        kfs = tr.get("keyframesByTick") or {}
+        if not kfs:
+            continue
+        ordered_kfs = sorted(((int(t), v) for t, v in kfs.items()), key=lambda kv: kv[0])
+        new_kfs: dict[str, object] = {}
+        claimed: set[int] = set()
+        track_changed = False
+        if mode == "match":
+            for i, (orig_t, val) in enumerate(ordered_kfs):
+                dest = target_ticks[i] if i < len(target_ticks) else orig_t
+                while str(dest) in new_kfs:
+                    dest += 1
+                new_kfs[str(dest)] = val
+                if dest != orig_t:
+                    moved += 1
+                    track_changed = True
+        else:
+            for orig_t, val in ordered_kfs:
+                best_t = orig_t
+                best_d = int(max_dist_ticks) + 1
+                for cand in target_ticks:
+                    if cand in claimed:
+                        continue
+                    d = abs(cand - orig_t)
+                    if d < best_d:
+                        best_d = d
+                        best_t = cand
+                while str(best_t) in new_kfs:
+                    best_t += 1
+                new_kfs[str(best_t)] = val
+                if best_t != orig_t:
+                    claimed.add(best_t)
+                    moved += 1
+                    track_changed = True
+        if track_changed:
+            tr["keyframesByTick"] = new_kfs
+            touched += 1
+
+    if touched > 0:
+        tmp = edit_path + ".mcsm-part"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, edit_path)
+    return {"moved": moved, "tracks": touched, "lyric_count": len(target_ticks)}
+
+
 def _fmt_ticks(ticks: int | None) -> str:
     if ticks is None or ticks < 0:
         return "—"
@@ -1056,6 +1193,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "song_list": song_list,
                 "bpm": mus.get("bpm") if mus else None,
                 "beats": len(mus.get("beats") or []) if mus else 0,
+                "lyrics_count": len(mus.get("lyrics") or []) if mus else 0,
                 "start": float(mus.get("start", 0.0)) if mus else None,
                 "offset": float(mus.get("offset", 0.0)) if mus else None,
                 "added_at": added_at,

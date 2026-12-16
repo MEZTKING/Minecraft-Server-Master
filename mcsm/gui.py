@@ -158,6 +158,7 @@ BUTTON_TIPS = {
     "Apply to clip": "Save this clip's new Volume, 3-band EQ (Bass/Mid/Treble), and Normalize settings and update its Flashback timeline audio track.",
     "Reset EQ": "Reset Bass, Mid, and Treble back to flat 0.0 dB for the selected clip.",
     "Re-scan loudness": "Re-measure actual RMS & Peak dBFS from the audio/video files on disk.",
+    "Sync keyframes now": "Align the selected Flashback track's keyframes onto your synced music lyric timestamps (saves an automatic edit backup first).",
     "Close": "Close this dialog.",
     "Remove": "Remove the selected clip from this montage project (the file on disk is untouched).",
     "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
@@ -2722,6 +2723,11 @@ class App(ttk.Frame):
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
         menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
+        menu.add_command(
+            label="Sync keyframes to lyrics…",
+            command=lambda p=pick: self._vid_sync_kf_lyrics_dialog(p),
+            state="normal" if (pick.get("lyrics_count") and pick.get("keyframes_total")) else "disabled",
+        )
         from . import fbpanel as _fbp_h
         handoff = _fbp_h.read_music_handoff()
         if handoff:
@@ -3071,6 +3077,67 @@ class App(ttk.Frame):
             status_var.set(msg)
 
         _load_editor_for(sel_idx[0])
+
+    def _vid_sync_kf_lyrics_dialog(self, pick: dict) -> None:
+        """Align a replay's Flashback keyframes onto its synced music lyrics (auto-backs up edit first)."""
+        from . import fbpanel
+        win = tk.Toplevel(self.root)
+        win.title(f"Sync Keyframes to Lyrics — {pick['name'][:40]}")
+        win.transient(self.root)
+        win.grab_set()
+        self._style_toplevel(win)
+
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        ttk.Label(
+            body,
+            text=f"{pick['name']}\nLyrics loaded: {pick.get('lyrics_count', 0)} lines   |   Keyframes: {pick.get('keyframes_detail')}",
+            font=("Segoe UI", 9, "bold"), justify="left",
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(
+            body,
+            text="Note: Close this replay in Flashback first (or use in-game Flashback -> MCSM -> Music & Beats -> Lyrics -> Sync Keyframes to Lyrics for live syncing with 1-click Undo).",
+            foreground="gray", wraplength=440, justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        trow = ttk.Frame(body)
+        trow.pack(fill="x", pady=(0, 6))
+        ttk.Label(trow, text="Keyframe track:").pack(side="left", padx=(0, 6))
+        tvar = tk.StringVar(value="CAMERA")
+        ttk.Combobox(trow, textvariable=tvar, state="readonly", width=16,
+                     values=["CAMERA", "FOV", "CAMERA_SHAKE", "SPEED", "FREEZE", "TIME_OF_DAY", "ALL"]).pack(side="left")
+
+        mrow = ttk.Frame(body)
+        mrow.pack(fill="x", pady=(0, 10))
+        ttk.Label(mrow, text="Sync mode:").pack(side="left", padx=(0, 6))
+        mvar = tk.StringVar(value="snap")
+        ttk.Radiobutton(mrow, text="Snap nearest (±2.5s)", variable=mvar, value="snap").pack(side="left", padx=(0, 10))
+        ttk.Radiobutton(mrow, text="Match 1:1 in order (KF #1 → Lyric #1)", variable=mvar, value="match").pack(side="left")
+
+        def _go():
+            try:
+                res = fbpanel.sync_keyframes_to_lyrics(
+                    pick["flashback"], pick["uuid"],
+                    track_type=tvar.get(), mode=mvar.get(),
+                )
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+                return
+            win.destroy()
+            self._vid_refresh_panels()
+            self.vid_status_var.set(
+                f"Synced {res['moved']} keyframe(s) across {res['tracks']} track(s) onto {res['lyric_count']} lyric lines!"
+            )
+            messagebox.showinfo(
+                APP_NAME,
+                f"Moved {res['moved']} keyframe(s) across {res['tracks']} track(s) onto your synced lyrics.\n\n"
+                "(An automatic backup of the previous edit was saved first.)",
+            )
+
+        btns = ttk.Frame(body)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right")
+        ttk.Button(btns, text="Sync keyframes now", command=_go).pack(side="right", padx=(0, 6))
 
     def _vid_selected_panels(self) -> list[dict]:
         tree = getattr(self, "fb_panel_tree", None)

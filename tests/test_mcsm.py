@@ -8075,3 +8075,70 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(by_u["ul"]["eq_bass"], 2.5)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_sync_keyframes_to_lyrics(self):
+        from mcsm import fbpanel
+        tmp = tempfile.mkdtemp()
+        try:
+            fb = os.path.join(tmp, "flashback")
+            os.makedirs(os.path.join(fb, "editor_states"), exist_ok=True)
+            uid = "u-lyr"
+            # Song starts at tick 200 (10.0s), offset 0.0, lyrics at 2.0s (tick 240), 5.0s (tick 300), 9.0s (tick 380)
+            fbpanel.save_panel(fb, uid, {
+                "name": "Lyric Sync Test", "copy": True,
+                "songs": [{
+                    "id": "s1", "name": "test.wav", "track_name": "mcsm music",
+                    "offset": 0.0, "speed": 1.0, "lyric_offset": 0.0,
+                    "lyrics": [
+                        {"start_sec": 2.0, "end_sec": 4.5, "text": "First line"},
+                        {"start_sec": 5.0, "end_sec": 8.0, "text": "Second line"},
+                        {"start_sec": 9.0, "end_sec": 12.0, "text": "Third line"},
+                    ],
+                }],
+            })
+            edit_path = os.path.join(fb, "editor_states", f"{uid}.json")
+            state = {
+                "sceneIndex": 0,
+                "scenes": [{
+                    "name": "Main",
+                    "exportStartTicks": 200,
+                    "exportEndTicks": 500,
+                    "keyframeTracks": [
+                        {"keyframeType": "AUDIO", "customName": "mcsm music", "enabled": True,
+                         "keyframesByTick": {"200": {"path": "test.wav"}}},
+                        {"keyframeType": "CAMERA", "enabled": True,
+                         "keyframesByTick": {"232": {"x": 1}, "308": {"x": 2}, "395": {"x": 3}}},
+                    ],
+                }],
+            }
+            with open(edit_path, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+
+            # 1) Snap nearest mode: 232 -> 240, 308 -> 300, 395 -> 380 (audio track untouched!)
+            res = fbpanel.sync_keyframes_to_lyrics(fb, uid, track_type="CAMERA", mode="snap", max_dist_ticks=50)
+            self.assertEqual((res["moved"], res["tracks"], res["lyric_count"]), (3, 1, 3))
+            with open(edit_path, encoding="utf-8") as fh:
+                st2 = json.load(fh)
+            cam_kfs = st2["scenes"][0]["keyframeTracks"][1]["keyframesByTick"]
+            self.assertEqual(sorted(int(k) for k in cam_kfs.keys()), [240, 300, 380])
+            self.assertEqual(cam_kfs["240"]["x"], 1)
+            self.assertEqual(cam_kfs["300"]["x"], 2)
+            self.assertEqual(cam_kfs["380"]["x"], 3)
+            # Audio track must never be touched
+            self.assertEqual(list(st2["scenes"][0]["keyframeTracks"][0]["keyframesByTick"].keys()), ["200"])
+
+            # 2) Match 1:1 mode on arbitrarily scattered keyframes (10, 50, 90 -> 240, 300, 380)
+            st2["scenes"][0]["keyframeTracks"][1]["keyframesByTick"] = {
+                "10": {"x": 10}, "50": {"x": 20}, "90": {"x": 30}, "450": {"x": 40},
+            }
+            with open(edit_path, "w", encoding="utf-8") as fh:
+                json.dump(st2, fh)
+            res2 = fbpanel.sync_keyframes_to_lyrics(fb, uid, track_type="CAMERA", mode="match")
+            self.assertEqual(res2["moved"], 3)
+            with open(edit_path, encoding="utf-8") as fh:
+                st3 = json.load(fh)
+            cam3 = st3["scenes"][0]["keyframeTracks"][1]["keyframesByTick"]
+            self.assertEqual(sorted(int(k) for k in cam3.keys()), [240, 300, 380, 450])
+            self.assertEqual((cam3["240"]["x"], cam3["300"]["x"], cam3["380"]["x"], cam3["450"]["x"]), (10, 20, 30, 40))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

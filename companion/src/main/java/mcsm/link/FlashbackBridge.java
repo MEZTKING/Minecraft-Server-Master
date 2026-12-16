@@ -1027,6 +1027,338 @@ public final class FlashbackBridge {
         return triggerKeyframeAtPlayhead("CameraKeyframeType").error;
     }
 
+    /**
+     * Triggers creation of any Flashback keyframe type at an explicit replay {@code tick}
+     * (seeking playhead there first so both direct inserts and native popups land cleanly on that tick).
+     */
+    public static KeyframeTriggerResult triggerKeyframeAtTick(String typeSimpleName, int tick) {
+        int clamped = Math.max(0, Math.min(tick, Math.max(0, totalTicks())));
+        goToTick(clamped);
+        return triggerKeyframeAtPlayhead(typeSimpleName);
+    }
+
+    public static final class KeyframeSyncResult {
+        public final int moved;
+        public final int tracksTouched;
+        public final String message;
+
+        KeyframeSyncResult(int moved, int tracksTouched, String message) {
+            this.moved = moved;
+            this.tracksTouched = tracksTouched;
+            this.message = message;
+        }
+    }
+
+    private static volatile java.util.List<java.util.Map<Integer, Object>> lastKfSyncSnapshot = null;
+
+    public static boolean hasKeyframeSyncUndo() {
+        return lastKfSyncSnapshot != null;
+    }
+
+    private static boolean matchesTrackFilter(String trackId, String filter) {
+        if (trackId == null) return false;
+        String id = trackId.toLowerCase(java.util.Locale.ROOT);
+        if ("audio".equals(id)) return false; // never shift audio tracks when syncing visual keyframes
+        if (filter == null || filter.isBlank() || "all".equalsIgnoreCase(filter)) return true;
+        String f = filter.toLowerCase(java.util.Locale.ROOT);
+        if ("speed".equals(f)) return "speed".equals(id) || "tickrate".equals(id);
+        return id.equals(f);
+    }
+
+    /** Returns sorted ticks of all existing keyframes matching {@code typeFilter} ("all", "camera", "fov", etc.). */
+    @SuppressWarnings("unchecked")
+    public static int[] getKeyframeTicksForType(String typeFilter) {
+        ensureResolved();
+        if (mAcquireRead == null || fSceneTracks == null || fTrackType == null || fTrackKeyframes == null) {
+            return new int[0];
+        }
+        Object es = editorState();
+        if (es == null) return new int[0];
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return new int[0];
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            java.util.TreeSet<Integer> ticks = new java.util.TreeSet<>();
+            for (Object tr : tracks) {
+                if (fTrackEnabled != null && !fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!matchesTrackFilter(id, typeFilter)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs != null) ticks.addAll(kfs.keySet());
+            }
+            int[] out = new int[ticks.size()];
+            int i = 0;
+            for (Integer t : ticks) out[i++] = t;
+            return out;
+        } catch (Throwable ignored) {
+            return new int[0];
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void saveKeyframeSnapshotLocked(java.util.List<Object> tracks) throws Exception {
+        java.util.List<java.util.Map<Integer, Object>> snap = new java.util.ArrayList<>(tracks.size());
+        for (Object tr : tracks) {
+            java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+            snap.add(kfs == null ? new java.util.TreeMap<>() : new java.util.TreeMap<>(kfs));
+        }
+        lastKfSyncSnapshot = snap;
+    }
+
+    /** Restores the exact keyframe ticks from before the last lyric-sync operation. */
+    @SuppressWarnings("unchecked")
+    public static String undoLastKeyframeSync() {
+        java.util.List<java.util.Map<Integer, Object>> snap = lastKfSyncSnapshot;
+        if (snap == null) return "Nothing to undo";
+        ensureResolved();
+        Object es = editorState();
+        if (es == null || mAcquireWrite == null || mRelease == null) return "No replay open";
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return "No active scene";
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            int n = Math.min(tracks.size(), snap.size());
+            for (int i = 0; i < n; i++) {
+                Object tr = tracks.get(i);
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if ("audio".equalsIgnoreCase(id)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs != null) {
+                    kfs.clear();
+                    kfs.putAll(snap.get(i));
+                }
+            }
+            if (mMarkDirty != null) mMarkDirty.invoke(es);
+            lastKfSyncSnapshot = null;
+            return "";
+        } catch (Throwable t) {
+            return "Undo failed: " + t.getMessage();
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Snaps existing keyframes on matching enabled tracks to the nearest tick in {@code targetTicks}
+     * within {@code maxDistTicks}, avoiding collisions so no keyframe is ever overwritten.
+     */
+    @SuppressWarnings("unchecked")
+    public static KeyframeSyncResult snapKeyframesToTicks(String typeFilter, int[] targetTicks, int maxDistTicks) {
+        ensureResolved();
+        if (targetTicks == null || targetTicks.length == 0) {
+            return new KeyframeSyncResult(0, 0, "No in-clip lyric timestamps to snap to.");
+        }
+        Object es = editorState();
+        if (es == null || mAcquireWrite == null || mRelease == null) {
+            return new KeyframeSyncResult(0, 0, "No replay open.");
+        }
+        int maxT = Math.max(0, totalTicks());
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return new KeyframeSyncResult(0, 0, "No active scene.");
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            saveKeyframeSnapshotLocked(tracks);
+            int moved = 0;
+            int touched = 0;
+            for (Object tr : tracks) {
+                if (fTrackEnabled != null && !fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!matchesTrackFilter(id, typeFilter)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.isEmpty()) continue;
+
+                java.util.TreeMap<Integer, Object> sorted = new java.util.TreeMap<>(kfs);
+                java.util.TreeMap<Integer, Object> next = new java.util.TreeMap<>();
+                java.util.Set<Integer> claimed = new java.util.HashSet<>();
+                boolean trackChanged = false;
+                for (var e : sorted.entrySet()) {
+                    int origTick = e.getKey();
+                    int bestTick = origTick;
+                    int bestDist = maxDistTicks + 1;
+                    for (int cand : targetTicks) {
+                        int cClamped = Math.max(0, Math.min(maxT, cand));
+                        if (claimed.contains(cClamped)) continue;
+                        int d = Math.abs(cClamped - origTick);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestTick = cClamped;
+                        }
+                    }
+                    // Never overwrite an existing keyframe if target tick is already occupied
+                    while (next.containsKey(bestTick) && bestTick < maxT) bestTick++;
+                    next.put(bestTick, e.getValue());
+                    if (bestTick != origTick) {
+                        claimed.add(bestTick);
+                        moved++;
+                        trackChanged = true;
+                    }
+                }
+                if (trackChanged) {
+                    kfs.clear();
+                    kfs.putAll(next);
+                    touched++;
+                }
+            }
+            if (touched > 0 && mMarkDirty != null) mMarkDirty.invoke(es);
+            if (moved == 0) lastKfSyncSnapshot = null;
+            return new KeyframeSyncResult(moved, touched,
+                    moved > 0
+                            ? ("Snapped " + moved + " keyframe(s) across " + touched + " track(s) to lyrics!")
+                            : "No keyframes were within ±" + String.format(java.util.Locale.ROOT, "%.1fs", maxDistTicks / 20.0) + " of a lyric line.");
+        } catch (Throwable t) {
+            return new KeyframeSyncResult(0, 0, "Snap failed: " + t.getMessage());
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Maps existing keyframes 1-to-1 in chronological order onto {@code targetTicks}
+     * (KF #1 -> Lyric #1, KF #2 -> Lyric #2, ...). Any extra keyframes beyond the lyric count stay put.
+     */
+    @SuppressWarnings("unchecked")
+    public static KeyframeSyncResult matchKeyframesOneToOne(String typeFilter, int[] targetTicks) {
+        ensureResolved();
+        if (targetTicks == null || targetTicks.length == 0) {
+            return new KeyframeSyncResult(0, 0, "No in-clip lyric lines to match.");
+        }
+        Object es = editorState();
+        if (es == null || mAcquireWrite == null || mRelease == null) {
+            return new KeyframeSyncResult(0, 0, "No replay open.");
+        }
+        int maxT = Math.max(0, totalTicks());
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return new KeyframeSyncResult(0, 0, "No active scene.");
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            saveKeyframeSnapshotLocked(tracks);
+            int moved = 0;
+            int touched = 0;
+            for (Object tr : tracks) {
+                if (fTrackEnabled != null && !fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!matchesTrackFilter(id, typeFilter)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.isEmpty()) continue;
+
+                java.util.List<java.util.Map.Entry<Integer, Object>> list =
+                        new java.util.ArrayList<>(new java.util.TreeMap<>(kfs).entrySet());
+                java.util.TreeMap<Integer, Object> next = new java.util.TreeMap<>();
+                boolean trackChanged = false;
+                for (int i = 0; i < list.size(); i++) {
+                    int origTick = list.get(i).getKey();
+                    int destTick = i < targetTicks.length
+                            ? Math.max(0, Math.min(maxT, targetTicks[i]))
+                            : origTick;
+                    while (next.containsKey(destTick) && destTick < maxT) destTick++;
+                    next.put(destTick, list.get(i).getValue());
+                    if (destTick != origTick) {
+                        moved++;
+                        trackChanged = true;
+                    }
+                }
+                if (trackChanged) {
+                    kfs.clear();
+                    kfs.putAll(next);
+                    touched++;
+                }
+            }
+            if (touched > 0 && mMarkDirty != null) mMarkDirty.invoke(es);
+            if (moved == 0) lastKfSyncSnapshot = null;
+            return new KeyframeSyncResult(moved, touched,
+                    moved > 0
+                            ? ("Matched " + moved + " keyframe(s) 1:1 onto lyrics across " + touched + " track(s)!")
+                            : "Keyframes are already aligned with those lyrics (or no keyframes on selected track).");
+        } catch (Throwable t) {
+            return new KeyframeSyncResult(0, 0, "Match failed: " + t.getMessage());
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Pulls the single closest keyframe on matching track(s) onto {@code targetTick}. */
+    @SuppressWarnings("unchecked")
+    public static KeyframeSyncResult pullNearestKeyframeToTick(String typeFilter, int targetTick) {
+        ensureResolved();
+        Object es = editorState();
+        if (es == null || mAcquireWrite == null || mRelease == null) {
+            return new KeyframeSyncResult(0, 0, "No replay open.");
+        }
+        int maxT = Math.max(0, totalTicks());
+        int destTick = Math.max(0, Math.min(maxT, targetTick));
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return new KeyframeSyncResult(0, 0, "No active scene.");
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            Object bestTrack = null;
+            int bestOrig = -1;
+            int bestDist = Integer.MAX_VALUE;
+            for (Object tr : tracks) {
+                if (fTrackEnabled != null && !fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!matchesTrackFilter(id, typeFilter)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.isEmpty()) continue;
+                for (Integer tk : kfs.keySet()) {
+                    int d = Math.abs(tk - destTick);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestOrig = tk;
+                        bestTrack = tr;
+                    }
+                }
+            }
+            if (bestTrack == null || bestOrig < 0) {
+                return new KeyframeSyncResult(0, 0, "No keyframes found on the selected track yet (use +KF to add one!).");
+            }
+            if (bestOrig == destTick) {
+                return new KeyframeSyncResult(0, 0, "Closest keyframe is already synced on this exact lyric tick!");
+            }
+            saveKeyframeSnapshotLocked(tracks);
+            java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(bestTrack);
+            if (kfs.containsKey(destTick)) {
+                lastKfSyncSnapshot = null;
+                return new KeyframeSyncResult(0, 0, "A keyframe already exists at that lyric tick.");
+            }
+            Object kf = kfs.remove(bestOrig);
+            kfs.put(destTick, kf);
+            if (mMarkDirty != null) mMarkDirty.invoke(es);
+            return new KeyframeSyncResult(1, 1,
+                    String.format(java.util.Locale.ROOT, "Pulled nearest keyframe (tick %d -> %d) onto lyric!", bestOrig, destTick));
+        } catch (Throwable t) {
+            return new KeyframeSyncResult(0, 0, "Pull failed: " + t.getMessage());
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static final class AudioClipInfo {
         public final String trackName;
         public final int startTick;

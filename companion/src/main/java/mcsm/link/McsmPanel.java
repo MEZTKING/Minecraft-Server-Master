@@ -70,6 +70,8 @@ public final class McsmPanel {
     private static float lyricDistBlocks = 10.0f;
     private static float lyricSize = 1.8f;
     private static final String[] LYRIC_STYLES = {"Clean", "Outline", "Gold 3D", "Sunset", "Glitch"};
+    private static String lyricKfType = "camera"; // "all", "camera", "fov", "camera_shake", "speed", "freeze", "time_of_day"
+    private static boolean showLyricKfBar = true;
     private static boolean allowEditOriginal = false;
     private static String lastGuardUuid = "";
     private static volatile String timelineAudioMsg = "";
@@ -2029,6 +2031,74 @@ public final class McsmPanel {
                 }
             }
 
+            // 2b) Sync Flashback Keyframes with Lyrics bar
+            double spdKf = Math.max(0.5, Math.min(2.0, m.speed));
+            double clipEndKf = m.clip_length > 0.05 ? (m.offset + m.clip_length * spdKf) : Double.POSITIVE_INFINITY;
+            java.util.List<Integer> inClipLyricTicks = new java.util.ArrayList<>();
+            for (SidecarData.LyricLine ll : m.lyrics) {
+                double endS = ll.end_sec > ll.start_sec ? ll.end_sec : (ll.start_sec + 3.5);
+                double effS = ll.start_sec + m.lyric_offset;
+                double effE = endS + m.lyric_offset;
+                if (effE > m.offset + 0.05 && effS < clipEndKf - 0.05) {
+                    inClipLyricTicks.add(WorldCaptionManager.lyricTickForSongSec(m, songStartTick, ll.start_sec));
+                }
+            }
+            int[] lyricTickArr = inClipLyricTicks.stream().mapToInt(Integer::intValue).toArray();
+            int[] existingKfTicks = FlashbackBridge.getKeyframeTicksForType(lyricKfType);
+
+            ImGuiBridge.separator();
+            if (ImGuiBridge.checkbox("Sync Keyframes to Lyrics##lyr_kf_bar", showLyricKfBar)) {
+                showLyricKfBar = !showLyricKfBar;
+            }
+            if (showLyricKfBar) {
+                ImGuiBridge.text("Key:");
+                String[][] kfOpts = {
+                        {"camera", "Cam"}, {"fov", "FOV"}, {"camera_shake", "Shake"},
+                        {"speed", "Speed"}, {"freeze", "Freeze"}, {"time_of_day", "Time"}, {"all", "All"}
+                };
+                for (String[] opt : kfOpts) {
+                    ImGuiBridge.sameLine();
+                    if (modeBtn(opt[1] + "##lkf_" + opt[0], opt[0].equals(lyricKfType))) {
+                        lyricKfType = opt[0];
+                    }
+                }
+
+                if (ImGuiBridge.smallButton("< Prev Lyric")) {
+                    int prev = -1;
+                    for (int t : lyricTickArr) {
+                        if (t < curTick - 2) prev = t;
+                    }
+                    if (prev >= 0) FlashbackBridge.goToTick(prev);
+                    else lyricStatusMsg = "Already at or before the first lyric in this clip.";
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Next Lyric >")) {
+                    int next = -1;
+                    for (int t : lyricTickArr) {
+                        if (t > curTick + 2) { next = t; break; }
+                    }
+                    if (next >= 0) FlashbackBridge.goToTick(next);
+                    else lyricStatusMsg = "No later lyric lines in this clip.";
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Snap KFs -> Lyrics")) {
+                    FlashbackBridge.KeyframeSyncResult r = FlashbackBridge.snapKeyframesToTicks(lyricKfType, lyricTickArr, 50);
+                    lyricStatusMsg = r.message;
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Match KFs 1:1")) {
+                    FlashbackBridge.KeyframeSyncResult r = FlashbackBridge.matchKeyframesOneToOne(lyricKfType, lyricTickArr);
+                    lyricStatusMsg = r.message;
+                }
+                if (FlashbackBridge.hasKeyframeSyncUndo()) {
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Undo KF Sync")) {
+                        String err = FlashbackBridge.undoLastKeyframeSync();
+                        lyricStatusMsg = err.isEmpty() ? "Undid last keyframe-to-lyric sync!" : err;
+                    }
+                }
+            }
+
             // 3) Live synced preview list inside its own scroll pane so the controls above never scroll out of view!
             ImGuiBridge.beginChild("mcsm_lyrics_list", 0f, showBeatsOptional ? 130f : 0f, true);
             double spd = Math.max(0.5, Math.min(2.0, m.speed));
@@ -2039,7 +2109,7 @@ public final class McsmPanel {
                     ? String.format(Locale.ROOT, "Clip %s->%s", fmtSecDec(m.offset), fmtSecDec(clipEndSongSec))
                     : String.format(Locale.ROOT, "Clip %s->end", fmtSecDec(m.offset));
             ImGuiBridge.textColored(0.70f, 0.86f, 1.0f, 1.0f,
-                    String.format(Locale.ROOT, "Song @ %s  (%s) - click line to jump, or 'Sync' at playhead:",
+                    String.format(Locale.ROOT, "Song @ %s  (%s) - click line to jump, '+KF' drops key, 'Pull' snaps nearest:",
                             curElapsed >= -0.05 ? fmtSecDec(Math.max(0.0, curSongSec)) : "before clip",
                             clipSpanTxt));
             for (int i = 0; i < m.lyrics.size(); i++) {
@@ -2051,6 +2121,10 @@ public final class McsmPanel {
                 double effStart = ll.start_sec + m.lyric_offset;
                 double effEnd = endSec + m.lyric_offset;
                 boolean inClip = effEnd > m.offset + 0.05 && effStart < clipEndSongSec - 0.05;
+                boolean hasSyncedKf = false;
+                for (int kt : existingKfTicks) {
+                    if (Math.abs(kt - lt) <= 1) { hasSyncedKf = true; break; }
+                }
                 ImGuiBridge.pushID(62000 + i);
                 if (ImGuiBridge.smallButton("Sync")) {
                     double prevOff = m.lyric_offset;
@@ -2066,6 +2140,21 @@ public final class McsmPanel {
                             ll.text.length() > 26 ? ll.text.substring(0, 26) + "..." : ll.text,
                             newOff,
                             bigShift ? " — click 'Put lyrics in 3D world' to refresh lines in this clip!" : "!");
+                }
+                if (inClip) {
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("+KF")) {
+                        triggerKeyframeAtLyricTick(lyricKfType, lt, ll.text);
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Pull")) {
+                        FlashbackBridge.KeyframeSyncResult r = FlashbackBridge.pullNearestKeyframeToTick(lyricKfType, lt);
+                        lyricStatusMsg = r.message;
+                    }
+                }
+                if (hasSyncedKf) {
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.textColored(0.45f, 0.95f, 0.58f, 1.0f, "[KF]");
                 }
                 ImGuiBridge.sameLine();
                 String row = String.format(Locale.ROOT, "[%s] %s", fmtSec(Math.max(0.0, effStart)), ll.text);
@@ -3639,6 +3728,46 @@ public final class McsmPanel {
 
     private static void triggerAddCameraKeyframe() {
         triggerKeyframeShortcut(KF_SHORTCUTS[0]);
+    }
+
+    private static void triggerKeyframeAtLyricTick(String keyChoice, int tick, String lyricText) {
+        String typeSimple = switch (keyChoice == null ? "camera" : keyChoice) {
+            case "fov" -> "FOVKeyframeType";
+            case "camera_shake" -> "CameraShakeKeyframeType";
+            case "speed" -> "SpeedKeyframeType";
+            case "freeze" -> "FreezeKeyframeType";
+            case "time_of_day" -> "TimeOfDayKeyframeType";
+            default -> "CameraKeyframeType";
+        };
+        String label = switch (keyChoice == null ? "camera" : keyChoice) {
+            case "fov" -> "FOV";
+            case "camera_shake" -> "Camera Shake";
+            case "speed" -> "Speed";
+            case "freeze" -> "Freeze";
+            case "time_of_day" -> "Time of Day";
+            default -> "Camera";
+        };
+        FlashbackBridge.KeyframeTriggerResult res = FlashbackBridge.triggerKeyframeAtTick(typeSimple, tick);
+        if (!res.error.isEmpty()) {
+            lyricStatusMsg = res.error;
+            camKeyToast = res.error;
+            camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+            return;
+        }
+        String shortLyr = lyricText == null ? "" : (lyricText.length() > 24 ? lyricText.substring(0, 24) + "..." : lyricText);
+        if (res.inserted) {
+            lyricStatusMsg = "Dropped " + label + " keyframe on '" + shortLyr + "' (" + fmtTick(res.tick) + ")!";
+            camKeyToast = lyricStatusMsg;
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+            return;
+        }
+        if (res.popup != null) {
+            activeKfPopup = res.popup;
+            activeKfLabel = label + " @ " + shortLyr;
+            activeKfTypeSimple = typeSimple;
+            activeKfTick = res.tick;
+            lyricStatusMsg = "Opening " + label + " keyframe popup at lyric '" + shortLyr + "' (" + fmtTick(res.tick) + ")...";
+        }
     }
 
     private static void triggerKeyframeShortcut(KfShortcut s) {
