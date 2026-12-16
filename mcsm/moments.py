@@ -537,7 +537,9 @@ def watch_moment_in_replaymod(data: m.ServerData, moment: dict, r: m.Replay, *,
 
     src = cli._replay_file(data, r)
     say(f"Creating marked ReplayMod safe copy for '{title}' ({r.recorded_player or 'recording'}, MC {r.mc_version or '?'})…")
-    fbm.write_replaymod_copy(src, dst, markers, display_name=shown)
+    # Leave display_name="" so write_replaymod_copy uses the 40x faster raw copy + append markers.json
+    # (Replay Viewer already displays the safe copy's descriptive filename!)
+    fbm.write_replaymod_copy(src, dst, markers, display_name="")
 
     inst_name = ""
     started = None

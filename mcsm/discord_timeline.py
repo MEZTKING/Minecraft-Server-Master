@@ -678,7 +678,8 @@ def _server_timeline_context(data) -> dict:
 
     all_recs.sort(key=lambda x: x["start_ms"])
     for d in day_recs:
-        day_recs[d].sort(key=lambda x: x["start_ms"])
+        # Put full/main recordings (>= 60s, longest first) ahead of tiny <1 min reconnect blips
+        day_recs[d].sort(key=lambda x: (0 if x["dur_s"] >= 60 else 1, -x["dur_s"], x["start_ms"]))
 
     # Also use Find Moments so the timeline shows meaningful grouped moments (deaths, advancements, first joins, etc.)
     try:
@@ -837,7 +838,7 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
             "nearby": nearby,
         })
 
-    # Trim day_recordings to compact per-day list (up to 12 POVs/recordings per day for direct launch)
+    # Trim day_recordings to compact per-day list (main sessions >= 60s first, up to 15 per day)
     day_recs_compact = {
         d: [
             {
@@ -845,7 +846,7 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
                 "format": r["format"], "mc": r["mc"], "start_ms": r["start_ms"],
                 "end_ms": r["end_ms"], "dur_s": r["dur_s"],
             }
-            for r in lst[:12]
+            for r in lst[:15]
         ]
         for d, lst in day_recs.items()
     }
@@ -1039,6 +1040,41 @@ class DiscordTimelineServer:
                     else:
                         _reveal_in_explorer(full)
                     self._send_json(200, {"ok": True, "message": f"Opened {os.path.basename(full)}"})
+                    return
+
+                if self.path == "/api/stage-day-recordings":
+                    if srv.data is None:
+                        self._send_json(400, {"ok": False, "error": "Load your world in MCSM first."})
+                        return
+                    from . import moments as mo
+                    recs_in = list(body.get("recs") or [])[:12]
+                    day_lbl = str(body.get("day") or "Day")
+                    if not recs_in:
+                        self._send_json(400, {"ok": False, "error": "No recordings specified."})
+                        return
+                    staged = 0
+                    last_res = None
+                    errs = []
+                    for i_r, r_item in enumerate(recs_in):
+                        ts_ms = int(r_item.get("ts_ms") or 0)
+                        end_ms = int(r_item.get("end_ms") or (ts_ms + 60_000))
+                        player = str(r_item.get("player") or "")
+                        title = f"{day_lbl} {player or 'POV'} #{i_r + 1}"
+                        syn = {"start": ts_ms, "end": max(end_ms, ts_ms + 15_000), "title": title,
+                               "players": [player] if player else [], "events": []}
+                        try:
+                            # Launch Minecraft only once (on the last staged recording) so you don't reopen it!
+                            last_res = mo.watch_moment_in_flashback(
+                                srv.data, syn, player=player, launch=(i_r == len(recs_in) - 1), say=lambda _m: None
+                            )
+                            staged += 1
+                        except Exception as exc:
+                            errs.append(str(exc))
+                    if staged == 0:
+                        self._send_json(500, {"ok": False, "error": "; ".join(errs[:2]) or "Failed to stage recordings."})
+                    else:
+                        inst = (last_res or {}).get("instance") or "Minecraft"
+                        self._send_json(200, {"ok": True, "message": f"Staged {staged} main recording(s) for {day_lbl} into {inst} & launched once!"})
                     return
 
                 if self.path == "/api/open-recording":
@@ -1354,6 +1390,27 @@ async function openRecording(actId) {
   }
 }
 
+async function stageDayRecordings(actId) {
+  const info = actionRegistry[actId];
+  if (!info || !info.recs || !info.recs.length) return;
+  if (!DATA.live) {
+    showToast("Open Timeline from MCSM (Find Moments → Discord Timeline) to batch-stage a whole day's recordings into Flashback/ReplayMod in 1 click!", 6500);
+    return;
+  }
+  showToast(`Staging ${info.recs.length} main recording(s) for ${info.day} (launching Minecraft once)…`, 12000);
+  try {
+    const r = await fetch("/api/stage-day-recordings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+      body: JSON.stringify({ day: info.day, recs: info.recs })
+    });
+    const j = await r.json();
+    showToast(j.ok ? j.message : ("Error: " + (j.error || "failed")), 8000);
+  } catch (e) {
+    showToast("Could not reach MCSM: " + e, 6000);
+  }
+}
+
 async function revealRecording(actId) {
   const info = actionRegistry[actId];
   if (!info) return;
@@ -1623,9 +1680,19 @@ function renderDays() {
     const showSide = state.showServer && (sv.length > 0 || drecs.length > 0);
     let sideHtml = "";
     if (showSide) {
+      const mainRecs = drecs.filter(r => r.dur_s >= 60);
+      const shortRecs = drecs.filter(r => r.dur_s < 60);
+      const shownRecs = mainRecs.length ? mainRecs : drecs;
+      const stageAct = mainRecs.length > 1 ? regAct({
+        day,
+        recs: mainRecs.slice(0, 8).map(r => ({ ts_ms: r.start_ms, end_ms: Math.min(r.end_ms, r.start_ms + 60000), player: r.player }))
+      }) : -1;
       const recsHtml = drecs.length ? `<div class="day-recs">
-        <h3>🎬 Recordings on this day (${drecs.length})</h3>
-        ${drecs.map(r => {
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+          <h3 style="margin:0">🎬 Recordings (${mainRecs.length} main${shortRecs.length ? `, ${shortRecs.length} <1m` : ""})</h3>
+          ${stageAct >= 0 ? `<button class="mini-btn" onclick="stageDayRecordings(${stageAct})" title="Copy all main recordings for this day into ReplayMod/Flashback at once &amp; launch Minecraft once">📦 Stage all</button>` : ""}
+        </div>
+        ${shownRecs.map(r => {
           const ra = regAct({ ts_ms: r.start_ms, end_ms: Math.min(r.end_ms, r.start_ms + 60000), player: r.player, format: r.format, path: r.path, abs_path: r.abs_path, title: `${day} ${r.player || "Recording"}` });
           const cls = r.format === "replaymod" ? "rec-rm" : "rec-fb";
           const tag = r.format === "replaymod" ? "RM" : "FB";
