@@ -1321,9 +1321,12 @@ def set_music(flashback_dir: str, uid: str, song_path: str | None, *, sync_timel
 
 
 def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
-                   data: m.ServerData | None = None) -> dict:
-    """Duplicate a Flashback replay into a safe MCSM copy (new UUID, copied edit_state & sidecar,
+                   data: m.ServerData | None = None, *, clean_edit: bool = False) -> dict:
+    """Duplicate a Flashback replay into a safe MCSM copy (new UUID, optional copied edit_state & sidecar,
     registered in ``flashback/mcsm/registry.json``). Original ``.zip`` and ``editor_states`` are never modified.
+
+    When *clean_edit* is True (e.g. creating a fresh Part 2 / Part 3 copy), starts with a blank Flashback
+    timeline and clears prior captions/music while preserving server events & moments.
     """
     import shutil as sh_mod
     rdir = os.path.join(flashback_dir, "replays")
@@ -1346,8 +1349,10 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
 
     new_uid = str(uuid_mod.uuid4())
     orig_name = src_meta.get("name") or os.path.splitext(os.path.basename(src_zip))[0]
-    new_name = f"{orig_name} (mcsm {label})"
-    stem = os.path.splitext(os.path.basename(src_zip))[0]
+    clean_orig_name = re.sub(r"\s*\(mcsm [^)]*\)\s*$", "", orig_name, flags=re.I).strip() or orig_name
+    new_name = f"{clean_orig_name} (mcsm {label})"
+    raw_stem = os.path.splitext(os.path.basename(src_zip))[0]
+    stem = re.sub(r"\s*\(mcsm [^)]*\)\s*$", "", raw_stem, flags=re.I).strip() or raw_stem
     dst_zip = os.path.join(rdir, f"{stem} (mcsm {label}).zip")
     n = 2
     while os.path.exists(dst_zip):
@@ -1355,7 +1360,8 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
         n += 1
 
     # Stream-copy every entry in the replay zip, replacing only metadata.json with the new UUID & name
-    new_meta = {**src_meta, "uuid": new_uid, "name": new_name}
+    orig_root_uid = src_meta.get("original_uuid_mcsm") or replay_uid
+    new_meta = {**src_meta, "uuid": new_uid, "name": new_name, "original_uuid_mcsm": orig_root_uid}
     part = dst_zip + ".part"
     try:
         with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(part, "w") as zout:
@@ -1371,23 +1377,42 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
             os.remove(part)
         raise
 
-    # Copy editor_states/<old>.json -> editor_states/<new>.json (if one exists)
+    # Copy editor_states/<old>.json -> editor_states/<new>.json (unless clean_edit requested)
     est_dir = os.path.join(flashback_dir, "editor_states")
     old_edit = os.path.join(est_dir, f"{replay_uid}.json")
     new_edit = os.path.join(est_dir, f"{new_uid}.json")
-    if os.path.isfile(old_edit) and not os.path.exists(new_edit):
+    if not clean_edit and os.path.isfile(old_edit) and not os.path.exists(new_edit):
         os.makedirs(est_dir, exist_ok=True)
         sh_mod.copyfile(old_edit, new_edit + ".part")
         os.replace(new_edit + ".part", new_edit)
 
     # Copy sidecar (events, moments, captions, music) -> mcsm/<new>.json (new copy starts unsequenced)
     old_doc = read_panel(flashback_dir, replay_uid)
-    new_doc = {**old_doc, "replay": new_uid, "name": new_name, "file": os.path.basename(dst_zip),
-               "copy": True, "seq_order": 0}
+    if clean_edit:
+        new_doc = {
+            "version": VERSION,
+            "replay": new_uid,
+            "name": new_name,
+            "file": os.path.basename(dst_zip),
+            "copy": True,
+            "seq_order": 0,
+            "note": "",
+            "status": "",
+            "exported_file": "",
+            "events": list(old_doc.get("events") or []),
+            "moments": list(old_doc.get("moments") or []),
+            "music": None,
+            "songs": [],
+            "groups": [],
+            "captions": [],
+        }
+    else:
+        new_doc = {**old_doc, "replay": new_uid, "name": new_name, "file": os.path.basename(dst_zip),
+                   "copy": True, "seq_order": 0}
     save_panel(flashback_dir, new_uid, new_doc)
 
     # Register in flashback/mcsm/registry.json so mcsm-link unlocks it as a safe copy
-    fbm.register_copy(dst_zip, new_uid, replay_uid, label, new_name)
+    fbm.register_copy(dst_zip, new_uid, orig_root_uid, label, new_name)
 
     # Auto-sync server events & moments onto the new safe copy when a server is loaded
     if data is not None and not new_doc.get("events"):
@@ -1397,7 +1422,85 @@ def make_safe_copy(flashback_dir: str, replay_uid: str, label: str = "edit",
             pass
 
     return {"uuid": new_uid, "name": new_name, "file": os.path.basename(dst_zip),
-            "path": dst_zip, "flashback": flashback_dir, "original": replay_uid}
+            "path": dst_zip, "flashback": flashback_dir, "original": orig_root_uid}
+
+
+def make_next_part_copy(flashback_dir: str, replay_uid: str, *, part_num: int | None = None,
+                        seq_order: int = 0, attach_handoff: bool = False,
+                        data: m.ServerData | None = None) -> dict:
+    """Create a fresh Safe Copy for returning to a different part of an already-used recording
+    (e.g. ``Part 2``, ``Part 3``, ``Part 4``), cleanly separated from Part 1's keyframes/lyrics.
+
+    Resolves back to the clean Original replay when available, auto-numbers the next Part label,
+    saves ``seq_order`` + Note (``Part N``), and optionally attaches the saved continued song.
+    """
+    reg = fbm.registry(flashback_dir).get("copies") or {}
+    rdir = os.path.join(flashback_dir, "replays")
+    zips_by_uid: dict[str, tuple[str, dict]] = {}
+    for fname in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
+        if not fname.lower().endswith(".zip"):
+            continue
+        zp = os.path.join(rdir, fname)
+        try:
+            with zipfile.ZipFile(zp) as z:
+                meta = json.loads(z.read("metadata.json"))
+            u = meta.get("uuid")
+            if u:
+                zips_by_uid[u] = (zp, meta)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+
+    if replay_uid not in zips_by_uid:
+        raise FileNotFoundError(f"replay {replay_uid} not found in {rdir}")
+
+    # Trace back to original UUID if replay_uid is a Safe Copy
+    cur_meta = zips_by_uid[replay_uid][1]
+    orig_uid = cur_meta.get("original_uuid_mcsm") or (reg.get(replay_uid) or {}).get("original") or replay_uid
+    base_uid = orig_uid if orig_uid in zips_by_uid else replay_uid
+
+    # Count existing parts/copies derived from the same original so Part 2 -> Part 3 -> Part 4 auto-increments
+    if part_num is None:
+        max_part = 1
+        sib_copies = 0
+        for u, (_zp, meta) in zips_by_uid.items():
+            u_orig = meta.get("original_uuid_mcsm") or (reg.get(u) or {}).get("original")
+            if u != orig_uid and (u_orig == orig_uid or u == replay_uid):
+                sib_copies += 1
+                nm = str(meta.get("name") or "")
+                mm = re.search(r"\bpart\s*(\d+)\b", nm, re.I)
+                if mm:
+                    max_part = max(max_part, int(mm.group(1)))
+                d = read_panel(flashback_dir, u)
+                mm2 = re.search(r"\bpart\s*(\d+)\b", str(d.get("note") or ""), re.I)
+                if mm2:
+                    max_part = max(max_part, int(mm2.group(1)))
+        part_n = max(2, max_part + 1, sib_copies + 1)
+    else:
+        part_n = max(2, int(part_num))
+
+    res = make_safe_copy(flashback_dir, base_uid, label=f"part {part_n}", data=data, clean_edit=True)
+    new_uid = res["uuid"]
+    set_note(
+        flashback_dir, new_uid,
+        note=f"Part {part_n}",
+        seq_order=max(0, int(seq_order or 0)),
+        name=res["name"], file=res["file"], copy=True,
+    )
+
+    continued_song = ""
+    if attach_handoff and read_music_handoff():
+        try:
+            hres = attach_handoff_to_copy(flashback_dir, new_uid)
+            continued_song = str(hres.get("name") or "")
+        except Exception:
+            continued_song = ""
+
+    return {
+        **res,
+        "part_num": part_n,
+        "seq_order": max(0, int(seq_order or 0)),
+        "continued_song": continued_song,
+    }
 
 
 def delete_safe_copy(flashback_dir: str, replay_uid: str) -> dict:

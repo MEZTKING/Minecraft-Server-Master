@@ -7747,7 +7747,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             try:
                 app = gui.App(root)
                 tabs = [app.nb.tab(t, "text") for t in app.nb.tabs()]
-                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Montage", "Tools"])
+                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Montage", "Tools", "Extra / Niche"])
                 tool_tabs = [app.tools_nb.tab(t, "text") for t in app.tools_nb.tabs()]
                 self.assertEqual(len(tool_tabs), 5)
                 # Verify Dark Mode & Light Mode toggle cleanly without errors
@@ -8140,5 +8140,41 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             cam3 = st3["scenes"][0]["keyframeTracks"][1]["keyframesByTick"]
             self.assertEqual(sorted(int(k) for k in cam3.keys()), [240, 300, 380, 450])
             self.assertEqual((cam3["240"]["x"], cam3["300"]["x"], cam3["380"]["x"], cam3["450"]["x"]), (10, 20, 30, 40))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_make_next_part_copy(self):
+        import zipfile
+        from mcsm import fbpanel
+        tmp = tempfile.mkdtemp()
+        try:
+            fb = os.path.join(tmp, "flashback")
+            os.makedirs(os.path.join(fb, "replays"), exist_ok=True)
+            os.makedirs(os.path.join(fb, "editor_states"), exist_ok=True)
+            orig_uid = "orig-rec-1"
+            with zipfile.ZipFile(os.path.join(fb, "replays", "2025-11-11 15.19 — Fortress.zip"), "w") as z:
+                z.writestr("metadata.json", json.dumps({"uuid": orig_uid, "name": "Fortress", "total_ticks": 12000}))
+
+            # Part 1 safe copy with camera keyframes & music
+            p1 = fbpanel.make_safe_copy(fb, orig_uid, label="edit")
+            fbpanel.set_note(fb, p1["uuid"], note="Part 1", seq_order=1)
+            with open(os.path.join(fb, "editor_states", f"{p1['uuid']}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"sceneIndex": 0, "scenes": [{"name": "Main", "keyframeTracks": []}]}, fh)
+
+            # Creating next Part copy from Part 1 traces back to Original, cleans edit state, labels Part 2, sets Seq #3!
+            p2 = fbpanel.make_next_part_copy(fb, p1["uuid"], seq_order=3, attach_handoff=False)
+            self.assertEqual(p2["part_num"], 2)
+            self.assertEqual(p2["original"], orig_uid)
+            self.assertIn("part 2", p2["name"].lower())
+            self.assertFalse(os.path.exists(os.path.join(fb, "editor_states", f"{p2['uuid']}.json")))
+            d2 = fbpanel.read_panel(fb, p2["uuid"])
+            self.assertEqual((d2["note"], d2["seq_order"], d2["songs"], d2["captions"]), ("Part 2", 3, [], []))
+
+            # Creating another Part copy automatically advances to Part 3!
+            p3 = fbpanel.make_next_part_copy(fb, p2["uuid"], seq_order=5, attach_handoff=False)
+            self.assertEqual(p3["part_num"], 3)
+            self.assertEqual(p3["original"], orig_uid)
+            self.assertIn("part 3", p3["name"].lower())
+            self.assertEqual(fbpanel.read_panel(fb, p3["uuid"])["seq_order"], 5)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

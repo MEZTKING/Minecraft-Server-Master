@@ -159,6 +159,14 @@ BUTTON_TIPS = {
     "Reset EQ": "Reset Bass, Mid, and Treble back to flat 0.0 dB for the selected clip.",
     "Re-scan loudness": "Re-measure actual RMS & Peak dBFS from the audio/video files on disk.",
     "Sync keyframes now": "Align the selected Flashback track's keyframes onto your synced music lyric timestamps (saves an automatic edit backup first).",
+    "Make next Part copy (Part 2 / Part 3…)": "Create a fresh clean Safe Copy (Part 2, Part 3, Part 4…) from the original recording so you can return to a later part of it with its own Seq # and continued music without overwriting Part 1.",
+    "Continue saved song": "Attach your last split/exported song continuation (exact timestamp, volume, EQ & lyrics) onto the selected Flashback Safe Copy.",
+    "Volume Equaliser (Flashback)…": "Open the visual Volume Equaliser & Loudness Matcher to compare and balance music loudness across all Flashback recordings.",
+    "Volume Equaliser (Montage)…": "Open the visual Volume Equaliser & Loudness Matcher for your active Montage project's exported clips and chapter songs.",
+    "Sync keyframes to lyrics…": "Align existing Flashback keyframes (Camera, FOV, Shake, Speed, Freeze, Time) onto synced music lyrics for the selected recording.",
+    "Auto-number selected in order": "Assign consecutive sequence numbers (#01, #02, #03…) to the recordings currently selected in Flashback Studio.",
+    "Compact sequence (1, 2, 3…)": "Remove any gaps in your saved sequence numbers (e.g. #1, #3, #5 → #1, #2, #3).",
+    "Clear sequence #": "Clear the saved playback sequence number on the selected Flashback recording(s).",
     "Close": "Close this dialog.",
     "Remove": "Remove the selected clip from this montage project (the file on disk is untouched).",
     "+ Add chapter song…": "Assign a continuous song to play smoothly across a range of clips with fade-in and fade-out.",
@@ -915,6 +923,7 @@ class App(ttk.Frame):
         nb.add(self._tab_videos(nb), text="Flashback Studio")
         nb.add(self._tab_montage(nb), text="Montage")
         nb.add(self._tab_tools(nb), text="Tools")
+        nb.add(self._tab_extra_niche(nb), text="Extra / Niche")
 
     def _tab_tools(self, nb) -> ttk.Frame:
         """Secondary utilities grouped cleanly under one Tools tab so the main workflow stays 4 steps."""
@@ -1002,8 +1011,6 @@ class App(ttk.Frame):
         ttk.Button(bottom, text="Load this world (all its backups and recordings)", command=self._lib_load).pack(side="left")
         ttk.Button(bottom, text="Watch the server story", command=self._lib_story).pack(side="left", padx=4)
         ttk.Button(bottom, text="Refresh", command=self._lib_refresh).pack(side="left", padx=4)
-        ttk.Button(bottom, text="Tidy the original folder…", command=self._lib_tidy).pack(side="left", padx=(16, 0))
-        ttk.Button(bottom, text="Undo tidy…", command=self._lib_tidy_undo).pack(side="left", padx=4)
         self.after(50, self._lib_refresh)               # after the window is up
         return f
 
@@ -1721,10 +1728,6 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
-        ttk.Button(fb_btns, text="Volume Equaliser…", command=self._vid_equaliser_dialog).pack(side="left", padx=(0, 4))
-        ttk.Button(fb_btns, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 4))
-        ttk.Button(fb_btns, text="Sync events", command=self._vid_sync_panel).pack(side="left", padx=(0, 4))
-        ttk.Button(fb_btns, text="Install add-on…", command=self._vid_install_link).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
 
@@ -1859,25 +1862,198 @@ class App(ttk.Frame):
 
         ttk.Separator(f, orient="horizontal").grid(row=6, column=0, columnspan=3, sticky="ew", pady=(2, 4))
 
-        # Compact bottom tools: Sequence -> Montage, Join montage clips and Finished-video overlay/subtitle tools
+        # Compact bottom action: Send ordered sequence straight to Montage (niche tools live in 'Extra / Niche' tab)
         tools = ttk.Frame(f)
-        tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 4))
-        ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 8))
-        ttk.Button(tools, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
-        ttk.Label(tools, text="Finished video:").pack(side="left", padx=(0, 4))
-        self.vid_var = tk.StringVar()
-        ttk.Entry(tools, textvariable=self.vid_var, width=28).pack(side="left", padx=(0, 4))
-        ttk.Button(tools, text="Choose…", command=self._vid_pick).pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="Open live editor", command=self._vid_live).pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="Subtitles", command=self._vid_subtitles).pack(side="left")
-
-        self.app_window_var = tk.BooleanVar(value=appwindow.enabled())
-        ttk.Checkbutton(f, text="Open the editor, history viewer and live map in their own window (Edge/Chrome app window); off = browser tab",
-                        variable=self.app_window_var,
-                        command=lambda: appwindow.set_enabled(self.app_window_var.get())).grid(
-            row=8, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 2))
+        ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 10))
+        ttk.Label(tools, text="Need Part 2/3 copies, Volume Equaliser, Lyric-Keyframe Sync, Add-on install or Join/Live Editor? See the 'Extra / Niche' tab.",
+                  foreground="gray", font=("Segoe UI", 8)).pack(side="left")
         self.vid_info = None
         return f
+
+    def _tab_extra_niche(self, nb) -> ttk.Frame:
+        """Extra / Niche tab: multi-part copies (Part 2/3/...), Volume Equaliser, Lyric-Keyframe Sync,
+        sequence cleanup, add-on installer, vault tidy, and standalone finished-video tools."""
+        f = ttk.Frame(nb, padding=10)
+        f.columnconfigure(0, weight=1)
+
+        # Top target recording selector (synced automatically with Flashback Studio selection!)
+        sel_row = ttk.Frame(f)
+        sel_row.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        sel_row.columnconfigure(1, weight=1)
+        ttk.Label(sel_row, text="Target recording:", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.niche_target_var = tk.StringVar(value="(select a recording in Flashback Studio)")
+        self.niche_target_cb = ttk.Combobox(sel_row, textvariable=self.niche_target_var, state="readonly", width=62)
+        self.niche_target_cb.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        self.niche_target_cb.bind("<<ComboboxSelected>>", lambda _e: self._niche_on_target_pick())
+        ttk.Button(sel_row, text="Refresh", command=self._vid_refresh_panels).grid(row=0, column=2)
+        self._niche_target_keys: list[str] = []
+
+        # Card 1: Multi-Part Copies & Recording Helpers
+        c1 = ttk.LabelFrame(f, text="1. Multi-Part Return Copies (Part 2 / Part 3…) & Recording Utilities", padding=(10, 8))
+        c1.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        r1a = ttk.Frame(c1)
+        r1a.pack(fill="x", pady=(0, 6))
+        ttk.Button(r1a, text="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy).pack(side="left", padx=(0, 10))
+        self.niche_part_seq_var = tk.BooleanVar(value=True)
+        self.niche_part_cont_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(r1a, text="Assign next Seq #", variable=self.niche_part_seq_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(r1a, text="Auto-attach continued song (if saved)", variable=self.niche_part_cont_var).pack(side="left")
+
+        r1b = ttk.Frame(c1)
+        r1b.pack(fill="x")
+        ttk.Button(r1b, text="Continue saved song", command=self._vid_continue_handoff).pack(side="left", padx=(0, 6))
+        ttk.Button(r1b, text="Remove song", command=self._vid_panel_clear_music).pack(side="left", padx=(0, 6))
+        ttk.Button(r1b, text="Sync events", command=self._vid_sync_panel).pack(side="left", padx=(0, 6))
+        ttk.Button(r1b, text="Install add-on…", command=self._vid_install_link).pack(side="left")
+
+        # Card 2: Audio Equaliser & Keyframe-to-Lyric Sync
+        c2 = ttk.LabelFrame(f, text="2. Volume Equaliser & Keyframe-to-Lyric Sync", padding=(10, 8))
+        c2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        r2 = ttk.Frame(c2)
+        r2.pack(fill="x")
+        ttk.Button(r2, text="Volume Equaliser (Flashback)…", command=self._vid_equaliser_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(r2, text="Volume Equaliser (Montage)…", command=self._mon_equaliser_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(r2, text="Sync keyframes to lyrics…", command=self._niche_sync_kf_lyrics).pack(side="left")
+
+        # Card 3: Sequence Maintenance & Backup Folder Tidy
+        c3 = ttk.LabelFrame(f, text="3. Sequence Cleanup & Originals Vault Tidy", padding=(10, 8))
+        c3.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        r3 = ttk.Frame(c3)
+        r3.pack(fill="x")
+        ttk.Button(r3, text="Auto-number selected in order", command=self._vid_autonumber_selected).pack(side="left", padx=(0, 6))
+        ttk.Button(r3, text="Compact sequence (1, 2, 3…)", command=self._vid_compact_seq).pack(side="left", padx=(0, 6))
+        ttk.Button(r3, text="Clear sequence #", command=self._vid_clear_seq).pack(side="left", padx=(0, 14))
+        ttk.Button(r3, text="Tidy the original folder…", command=self._lib_tidy).pack(side="left", padx=(0, 6))
+        ttk.Button(r3, text="Undo tidy…", command=self._lib_tidy_undo).pack(side="left")
+
+        # Card 4: Standalone Video Tools (Join / Finished-video Live Editor / Subtitles)
+        c4 = ttk.LabelFrame(f, text="4. Standalone Video Joiner, Finished-Video Live Editor & Subtitles", padding=(10, 8))
+        c4.grid(row=4, column=0, sticky="ew", pady=(0, 8))
+        r4a = ttk.Frame(c4)
+        r4a.pack(fill="x", pady=(0, 6))
+        ttk.Button(r4a, text="Join videos…", command=self._vid_join).pack(side="left", padx=(0, 12))
+        ttk.Label(r4a, text="Finished video:").pack(side="left", padx=(0, 4))
+        self.vid_var = tk.StringVar()
+        ttk.Entry(r4a, textvariable=self.vid_var, width=32).pack(side="left", padx=(0, 4), fill="x", expand=True)
+        ttk.Button(r4a, text="Choose…", command=self._vid_pick).pack(side="left", padx=(0, 6))
+        ttk.Button(r4a, text="Open live editor", command=self._vid_live).pack(side="left", padx=(0, 6))
+        ttk.Button(r4a, text="Subtitles", command=self._vid_subtitles).pack(side="left")
+
+        self.app_window_var = tk.BooleanVar(value=appwindow.enabled())
+        ttk.Checkbutton(
+            c4,
+            text="Open the editor, history viewer and live map in their own window (Edge/Chrome app window); off = browser tab",
+            variable=self.app_window_var,
+            command=lambda: appwindow.set_enabled(self.app_window_var.get()),
+        ).pack(anchor="w")
+
+        self.niche_status_var = tk.StringVar(
+            value="Tip: Pick a recording in Flashback Studio (or above) — then create Part 2/3 copies, equalise volume, or sync keyframes to lyrics."
+        )
+        ttk.Label(f, textvariable=self.niche_status_var, foreground="gray", wraplength=780, justify="left").grid(
+            row=5, column=0, sticky="w", pady=(4, 0)
+        )
+        return f
+
+    def _niche_sync_target_dropdown(self) -> None:
+        """Keep the Extra / Niche tab's target recording combobox in sync with Flashback Studio."""
+        cb = getattr(self, "niche_target_cb", None)
+        if cb is None:
+            return
+        rows = list(getattr(self, "fb_panel_rows", None) or [])
+        labels: list[str] = []
+        keys: list[str] = []
+        for r in rows:
+            seq_s = f"{r['seq_label']} " if int(r.get("seq_order") or 0) > 0 else ""
+            kind = "Copy" if r.get("copy") else "Orig"
+            labels.append(f"{seq_s}[{kind} · {r['instance']}] {r['name']}")
+            keys.append(f"{r['flashback']}|{r['uuid']}")
+        self._niche_target_keys = keys
+        cb.configure(values=labels)
+        cur = self._vid_selected_panel()
+        if cur:
+            cur_k = f"{cur['flashback']}|{cur['uuid']}"
+            if cur_k in keys:
+                idx = keys.index(cur_k)
+                self.niche_target_var.set(labels[idx])
+                return
+        if labels:
+            self.niche_target_var.set(labels[0])
+        else:
+            self.niche_target_var.set("(no Flashback recordings found)")
+
+    def _niche_on_target_pick(self) -> None:
+        cb = getattr(self, "niche_target_cb", None)
+        if cb is None:
+            return
+        idx = cb.current()
+        if 0 <= idx < len(self._niche_target_keys):
+            self._vid_select_by_key(self._niche_target_keys[idx])
+
+    def _niche_make_part_copy(self) -> None:
+        """Create a fresh clean Part 2 / Part 3 / ... Safe Copy for returning to a later part of a recording."""
+        from . import fbpanel
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a recording in Flashback Studio (or Target recording above) first.")
+            return
+        yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else ""
+        if yr == "All years":
+            yr = pick.get("year") or ""
+        seq_n = fbpanel.next_free_seq_order(self.fb_panel_rows, year=yr) if self.niche_part_seq_var.get() else 0
+        want_cont = bool(self.niche_part_cont_var.get())
+        try:
+            res = fbpanel.make_next_part_copy(
+                pick["flashback"], pick["uuid"],
+                seq_order=seq_n,
+                attach_handoff=want_cont,
+                data=getattr(self, "data", None),
+            )
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not create Part copy: {exc}")
+            return
+        self._vid_refresh_panels()
+        new_key = f"{res['flashback']}|{res['uuid']}"
+        self._vid_select_by_key(new_key)
+        parts_msg = [f"Created clean Part {res['part_num']} Safe Copy: '{res['name']}'"]
+        if res.get("seq_order"):
+            parts_msg.append(f"Seq #{res['seq_order']:02d}")
+        if res.get("continued_song"):
+            parts_msg.append(f"continued song '{res['continued_song']}' attached")
+        msg = "  •  ".join(parts_msg) + "!"
+        self.vid_status_var.set(msg)
+        if hasattr(self, "niche_status_var"):
+            self.niche_status_var.set(msg)
+        if messagebox.askyesno(
+            APP_NAME,
+            f"Created clean Part {res['part_num']} Safe Copy:\n{res['name']}\n"
+            + (f"Assigned Sequence: #{res['seq_order']:02d}\n" if res.get("seq_order") else "")
+            + (f"Attached continued song: {res['continued_song']}\n" if res.get("continued_song") else "")
+            + "\nOpen it straight in Flashback now?",
+        ):
+            self._vid_open_flashback()
+
+    def _niche_sync_kf_lyrics(self) -> None:
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a recording in Flashback Studio (or Target recording above) first.")
+            return
+        if not pick.get("lyrics_count"):
+            messagebox.showinfo(
+                APP_NAME,
+                f"'{pick['name']}' has no synced lyrics loaded yet.\n\n"
+                "Open it in Flashback -> MCSM -> Music & Beats -> Lyrics -> 'Auto-find synced' first.",
+            )
+            return
+        if not pick.get("keyframes_total"):
+            messagebox.showinfo(
+                APP_NAME,
+                f"'{pick['name']}' has no Flashback keyframes yet.\n\n"
+                "Drop keyframes inside Flashback (or use the in-game '+KF' button beside each lyric line!).",
+            )
+            return
+        self._vid_sync_kf_lyrics_dialog(pick)
 
     def _vid_join(self) -> None:
         """Join videos (a timelapse's parts, highlight clips) into one, with a transition at each cut and a song
@@ -2346,6 +2522,7 @@ class App(ttk.Frame):
         elif first_real_iid and tree.exists(first_real_iid):
             tree.selection_set(first_real_iid)
         self._vid_on_select(auto_save_prev=False)
+        self._niche_sync_target_dropdown()
 
     @staticmethod
     def _vid_row_values(r: dict) -> tuple:
@@ -2640,6 +2817,7 @@ class App(ttk.Frame):
             nbox.insert("1.0", pick["note"])
         self._vid_note_dirty = False
         self.vid_note_saved_var.set("Saved ✓" if (pick.get("note") or pick.get("status")) else "")
+        self._niche_sync_target_dropdown()
 
     def _vid_selected_panel(self) -> dict | None:
         tree = getattr(self, "fb_panel_tree", None)
@@ -2721,6 +2899,7 @@ class App(ttk.Frame):
         menu.add_command(label="Open organized Montage Clips folder", command=self._vid_open_clips_folder)
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
+        menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
         menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
         menu.add_command(
@@ -4923,7 +5102,6 @@ class App(ttk.Frame):
         ttk.Label(sact, text="Continuous Chapter Songs (span across clips seamlessly):",
                   font=("", 9, "bold")).pack(side="left", padx=(0, 8))
         ttk.Button(sact, text="+ Add chapter song…", command=self._mon_add_song).pack(side="left", padx=(0, 4))
-        ttk.Button(sact, text="Volume Equaliser…", command=self._mon_equaliser_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(sact, text="Remove song", command=self._mon_remove_song).pack(side="left")
 
         # Row 5: Chapter songs table
