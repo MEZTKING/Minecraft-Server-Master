@@ -8472,3 +8472,86 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["LOCALAPPDATA"] = old_local
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_mcpr_to_flashback_conversion_and_splitting(self):
+        from mcsm import fbpanel, flashback as fbm, mcpr_to_flashback as m2f
+
+        tmp = tempfile.mkdtemp()
+        try:
+            # Build a realistic synthetic MC 1.21.5 (protocol 770) .mcpr archive
+            def pkt_rec(ts_ms: int, pid: int, body: bytes = b"") -> bytes:
+                payload = m2f._encode_varint(pid) + body
+                return struct.pack(">ii", ts_ms, len(payload)) + payload
+
+            tmcpr = bytearray()
+            tmcpr += pkt_rec(10, 0x02, b"\x00" * 16 + b"\x05Steve")  # LOGIN success -> CONFIG
+            tmcpr += pkt_rec(20, 0x01, b"brand")                    # CONFIG custom payload (kept)
+            tmcpr += pkt_rec(25, 0x04, b"\x00" * 8)                 # CONFIG KeepAlive (unsupported -> skipped!)
+            tmcpr += pkt_rec(30, 0x07, b"registry")                 # CONFIG registry data (kept)
+            tmcpr += pkt_rec(40, 0x03, b"")                         # CONFIG FinishConfiguration -> PLAY
+            tmcpr += pkt_rec(100, 0x2B, b"login-game")              # PLAY Login 0x2b (ends snapshot)
+            tmcpr += pkt_rec(150, 0x41, b"playerpos")               # PLAY PlayerPosition 0x41 (unsupported -> skipped!)
+            tmcpr += pkt_rec(200, 0x01, b"addentity")               # PLAY AddEntity 0x01 (kept)
+            tmcpr += pkt_rec(10_000, 0x27, b"chunkdata")            # PLAY chunk @ 10s (tick 200)
+            tmcpr += pkt_rec(30_000, 0x01, b"entity30s")            # PLAY entity @ 30s (tick 600)
+
+            src_mcpr = os.path.join(tmp, "2025-04-25--09-01-20.mcpr")
+            with zipfile.ZipFile(src_mcpr, "w") as z:
+                z.writestr("metaData.json", json.dumps({
+                    "serverName": "Main_World", "duration": 30_000, "date": 1745571680000,
+                    "mcversion": "1.21.5", "fileFormat": "MCPR", "fileFormatVersion": 14, "protocol": 770,
+                }))
+                z.writestr("recording.tmcpr", bytes(tmcpr))
+
+            ok, why, _md = m2f.can_convert_mcpr(src_mcpr)
+            self.assertTrue(ok, why)
+
+            # 1. Full conversion
+            dst_full = os.path.join(tmp, "full.zip")
+            res = m2f.convert_mcpr_to_flashback(
+                src_mcpr, dst_full,
+                display_name="2025-04-25 Full Test",
+                markers=[fbm.FlashbackMarker(200, "Diamond!", 0x55FF55)],
+                source_player="Estproguy",
+            )
+            self.assertEqual(res["total_ticks"], 600)
+            self.assertFalse(res["trimmed"])
+            self.assertEqual(res["packets_written"], 6)  # 2 config + 1 login + 3 play
+            self.assertEqual(res["packets_skipped"], 4)  # login_success + config_keepalive + finish_config + playerpos
+            with zipfile.ZipFile(dst_full) as z:
+                meta = json.loads(z.read("metadata.json"))
+                self.assertEqual(meta["version_string"], "1.21.5")
+                self.assertEqual(meta["protocol_version"], 770)
+                self.assertEqual(meta["data_version"], 4325)
+                self.assertEqual(meta["mcsm_source_player"], "Estproguy")
+                self.assertIn("200", meta["markers"])
+                c0 = z.read("c0.flashback")
+                self.assertEqual(struct.unpack_from(">i", c0, 0)[0], m2f.FLASHBACK_MAGIC)
+
+            # 2. End-trimmed conversion (stops after 12s -> skips 30s packet!)
+            dst_trim = os.path.join(tmp, "trimmed.zip")
+            res_t = m2f.convert_mcpr_to_flashback(src_mcpr, dst_trim, max_end_sec=12.0)
+            self.assertTrue(res_t["trimmed"])
+            self.assertEqual(res_t["total_ticks"], 200)
+            self.assertEqual(res_t["packets_written"], 5)
+
+            # 3. Parse split ranges (cut times AND explicit ranges)
+            self.assertEqual(fbpanel.parse_split_ranges("0:10, 0:20", 30.0), [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)])
+            self.assertEqual(fbpanel.parse_split_ranges("0:05-0:15, 0:20-end", 30.0), [(5.0, 15.0), (20.0, 30.0)])
+
+            # 4. Split .mcpr directly into 2 Flashback 1.21.5 Safe Copies with pre-set export ranges
+            fb_dir = os.path.join(tmp, "fb1215")
+            parts = fbpanel.split_mcpr_to_flashback_parts(
+                src_mcpr, fb_dir, [(0.0, 12.0), (12.0, 30.0)],
+                display_base="2025-04-25 Session", source_player="Estproguy", base_seq=5, say=lambda _m: None,
+            )
+            self.assertEqual(len(parts), 2)
+            self.assertTrue(parts[0]["trimmed"])
+            self.assertFalse(parts[1]["trimmed"])
+            # Verify both copies appear in Flashback Studio list_panels under 2025 with Seq #05 & #06
+            panels = fbpanel.list_panels([{"path": fb_dir, "name": "Flashback 1.21.5", "mc": "1.21.5"}])
+            self.assertEqual(len(panels), 2)
+            self.assertEqual({p["year"] for p in panels}, {"2025"})
+            self.assertEqual(sorted(p["seq_order"] for p in panels), [5, 6])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

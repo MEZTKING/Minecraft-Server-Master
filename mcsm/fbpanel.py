@@ -1185,12 +1185,17 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                    for f in flashback_dirs]
     by_id: dict = {}
     by_stem: dict = {}
+    by_path: dict = {}
     if data is not None:
         for r in getattr(data, "replays", None) or ():
             ruid = r.raw_meta.get("uuid") if getattr(r, "raw_meta", None) else None
             if ruid:
                 by_id[str(ruid)] = r
-            by_stem.setdefault(_stem(r.path.replace("\\", "/").rstrip("/").split("/")[-1]), r)
+            norm_p = r.path.replace("\\", "/").rstrip("/")
+            by_stem.setdefault(_stem(norm_p.split("/")[-1]), r)
+            by_path[os.path.normcase(norm_p)] = r
+            if getattr(r, "recorded_player", None):
+                by_stem.setdefault(f"{_stem(norm_p.split('/')[-1])}|{r.recorded_player.lower()}", r)
     rows: list[dict] = []
     for fb in folders:
         fb_path = fb["path"]
@@ -1214,7 +1219,18 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
             if not uid:
                 continue
             orig_uid = meta.get("original_uuid_mcsm") or (reg.get(uid) or {}).get("original")
-            matched_r = by_id.get(uid) or (by_id.get(str(orig_uid)) if orig_uid else None) or by_stem.get(_stem(name))
+            mcpr_name = str(meta.get("mcsm_converted_from_mcpr") or "")
+            mcpr_src = str(meta.get("mcsm_source_path") or "").replace("\\", "/")
+            mcpr_player = str(meta.get("mcsm_source_player") or "").lower()
+            mcpr_stem = _stem(mcpr_name) if mcpr_name else ""
+            matched_r = (
+                by_id.get(uid)
+                or (by_id.get(str(orig_uid)) if orig_uid else None)
+                or (next((rr for k, rr in by_path.items() if mcpr_src and os.path.normcase(mcpr_src).endswith(k)), None) if mcpr_src else None)
+                or (by_stem.get(f"{mcpr_stem}|{mcpr_player}") if (mcpr_stem and mcpr_player) else None)
+                or (by_stem.get(mcpr_stem) if mcpr_stem else None)
+                or by_stem.get(_stem(name))
+            )
             year_txt, date_lbl, sort_ts = _extract_replay_date(name, meta.get("name") or "", meta, zinfo_dt, zpath, matched_r)
             sp = panel_path(fb_path, uid)
             has_sidecar = os.path.isfile(sp)
@@ -1899,8 +1915,13 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
         flashback_dirs = [f["path"] for f in fbm.flashback_folders()]
     by_id = {str(r.raw_meta.get("uuid")): r for r in data.replays if r.raw_meta.get("uuid")}
     by_stem = {}
+    by_path = {}
     for r in data.replays:
-        by_stem.setdefault(_stem(r.path.replace("\\", "/").rstrip("/").split("/")[-1]), r)
+        norm_p = r.path.replace("\\", "/").rstrip("/")
+        by_stem.setdefault(_stem(norm_p.split("/")[-1]), r)
+        by_path[os.path.normcase(norm_p)] = r
+        if getattr(r, "recorded_player", None):
+            by_stem.setdefault(f"{_stem(norm_p.split('/')[-1])}|{r.recorded_player.lower()}", r)
     moments = mo.find_moments(data, tracks=tracks)
     out = {"written": 0, "unknown": 0}
     for fb in flashback_dirs:
@@ -1919,7 +1940,18 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
             if not uid:
                 continue
             copy = reg.get(uid)
-            r = by_id.get(uid) or (by_id.get(str(copy.get("original"))) if copy else None) or by_stem.get(_stem(name))
+            mcpr_name = str(meta.get("mcsm_converted_from_mcpr") or "")
+            mcpr_src = str(meta.get("mcsm_source_path") or "").replace("\\", "/")
+            mcpr_player = str(meta.get("mcsm_source_player") or "").lower()
+            mcpr_stem = _stem(mcpr_name) if mcpr_name else ""
+            r = (
+                by_id.get(uid)
+                or (by_id.get(str(copy.get("original"))) if copy else None)
+                or (next((rr for k, rr in by_path.items() if mcpr_src and os.path.normcase(mcpr_src).endswith(k)), None) if mcpr_src else None)
+                or (by_stem.get(f"{mcpr_stem}|{mcpr_player}") if (mcpr_stem and mcpr_player) else None)
+                or (by_stem.get(mcpr_stem) if mcpr_stem else None)
+                or by_stem.get(_stem(name))
+            )
             if r is None:
                 out["unknown"] += 1
                 continue
@@ -1941,3 +1973,283 @@ def write_all(data: m.ServerData, flashback_dirs: list[str] | None = None, say=p
     say(f"Flashback panel: events for {out['written']} recordings written"
         + (f" ({out['unknown']} recordings not part of the loaded server)" if out["unknown"] else ""))
     return out
+
+
+def parse_timestamp_sec(text: str) -> float:
+    """Parse ``SS``, ``MM:SS``, or ``HH:MM:SS`` into seconds (raises ValueError on invalid text)."""
+    s = (text or "").strip()
+    if not s:
+        raise ValueError("Empty timestamp")
+    parts = [p.strip() for p in s.split(":")]
+    if len(parts) == 1:
+        val = float(parts[0])
+    elif len(parts) == 2:
+        val = int(parts[0]) * 60 + float(parts[1])
+    elif len(parts) == 3:
+        val = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    else:
+        raise ValueError(f"Invalid timestamp: {text!r}")
+    if val < 0 or not math.isfinite(val):
+        raise ValueError(f"Negative or invalid timestamp: {text!r}")
+    return val
+
+
+def parse_split_ranges(spec: str, total_sec: float) -> list[tuple[float, float]]:
+    """Parse split cut points (e.g. ``5:00, 12:30``) or explicit ranges (``0:00-5:00, 10:00-14:00``)
+    into sorted ``[(start_sec, end_sec), ...]`` clipped to ``0..total_sec``."""
+    raw = (spec or "").strip()
+    if not raw:
+        raise ValueError("Enter at least one split time (e.g. 5:00 or 3:30, 8:00) or range (e.g. 2:00-6:00).")
+    tokens = [t.strip() for t in re.split(r"[,;\n]+", raw) if t.strip()]
+    if any("-" in tok for tok in tokens):
+        ranges: list[tuple[float, float]] = []
+        for tok in tokens:
+            if "-" not in tok:
+                raise ValueError(f"Mix of ranges and cut times is unclear: {tok!r}. Use all ranges like '1:00-5:00, 6:00-10:00' or all cut points like '5:00, 10:00'.")
+            a_s, b_s = tok.split("-", 1)
+            a = parse_timestamp_sec(a_s)
+            b = total_sec if b_s.strip().lower() in ("", "end") else parse_timestamp_sec(b_s)
+            if total_sec > 0:
+                a = max(0.0, min(total_sec, a))
+                b = max(0.0, min(total_sec, b))
+            if b <= a + 0.5:
+                raise ValueError(f"Range end must be after start: {tok!r}")
+            ranges.append((a, b))
+        return ranges
+
+    cuts = sorted({parse_timestamp_sec(tok) for tok in tokens})
+    cuts = [c for c in cuts if c > 0.5 and (total_sec <= 0 or c < total_sec - 0.5)]
+    if not cuts:
+        raise ValueError("Split times must be strictly inside the recording's length.")
+    end_pt = total_sec if total_sec > cuts[-1] else (cuts[-1] + 60.0)
+    pts = [0.0, *cuts, end_pt]
+    return [(pts[i], pts[i + 1]) for i in range(len(pts) - 1) if pts[i + 1] > pts[i] + 0.5]
+
+
+def _fmt_range_tag(a: float, b: float) -> str:
+    def _f(sec: float) -> str:
+        s = max(0, int(round(sec)))
+        h, rem = divmod(s, 3600)
+        m_, sc = divmod(rem, 60)
+        return f"{h}:{m_:02d}:{sc:02d}" if h else f"{m_}:{sc:02d}"
+    return f"{_f(a)}-{_f(b)}"
+
+
+def split_replay_at_times(
+    flashback_dir: str,
+    replay_uid: str,
+    ranges_sec: list[tuple[float, float]],
+    *,
+    data: m.ServerData | None = None,
+    base_seq: int = 0,
+    say=print,
+) -> list[dict]:
+    """Split a Flashback replay into clean Safe Copies — one per ``(start_sec, end_sec)`` range.
+
+    - Trims each copy to the exact Flashback chunks covering ``start_sec..end_sec`` (fast & compact!).
+    - Pre-sets each copy's Flashback ``exportStartTicks`` and ``exportEndTicks`` + timeline markers.
+    - Never touches the original replay; registers every created Safe Copy and syncs events if *data* is given.
+    """
+    from . import highlights as hl
+    rdir = os.path.join(flashback_dir, "replays")
+    src_zip = None
+    src_meta = None
+    for name in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
+        if not name.lower().endswith(".zip"):
+            continue
+        p = os.path.join(rdir, name)
+        try:
+            with zipfile.ZipFile(p) as z:
+                meta = json.loads(z.read("metadata.json"))
+            if meta.get("uuid") == replay_uid:
+                src_zip, src_meta = p, meta
+                break
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+    if not src_zip or not src_meta:
+        raise FileNotFoundError(f"Replay {replay_uid} not found in {rdir}")
+
+    total_ticks = int(src_meta.get("total_ticks") or 0)
+    orig_name = str(src_meta.get("name") or os.path.splitext(os.path.basename(src_zip))[0])
+    clean_name = re.sub(r"\s*\(mcsm [^)]*\)\s*$", "", orig_name, flags=re.I).strip() or orig_name
+    raw_stem = os.path.splitext(os.path.basename(src_zip))[0]
+    clean_stem = re.sub(r"\s*\(mcsm [^)]*\)\s*$", "", raw_stem, flags=re.I).strip() or raw_stem
+
+    # If this replay was converted from a .mcpr and we have the original .mcpr on disk,
+    # splitting via mcpr_to_flashback lets us trim the END of each earlier part so Part 1 is tiny & fast!
+    src_mcpr = str(src_meta.get("mcsm_source_path") or "")
+    has_single_chunk = len(src_meta.get("chunks") or {}) <= 1
+    if has_single_chunk and src_mcpr and os.path.isfile(src_mcpr):
+        return split_mcpr_to_flashback_parts(
+            src_mcpr, flashback_dir, ranges_sec,
+            display_base=clean_name,
+            source_player=str(src_meta.get("mcsm_source_player") or ""),
+            data=data,
+            base_seq=base_seq,
+            say=say,
+        )
+
+    created: list[dict] = []
+    for idx, (a_sec, b_sec) in enumerate(ranges_sec, 1):
+        tag = _fmt_range_tag(a_sec, b_sec)
+        part_label = f"Part {idx} [{tag}]"
+        t_a = max(0, int(round(a_sec * 20)))
+        t_b = max(t_a + 20, int(round(b_sec * 20)))
+        if total_ticks > 0:
+            t_a = min(total_ticks, t_a)
+            t_b = min(total_ticks, max(t_a + 20, t_b))
+        dst = os.path.join(rdir, hl._safe(f"{clean_stem} (mcsm part {idx} {tag})") + ".zip")
+        n = 2
+        while os.path.exists(dst):
+            dst = os.path.join(rdir, hl._safe(f"{clean_stem} (mcsm part {idx} {tag} {n})") + ".zip")
+            n += 1
+        marks = [
+            fbm.FlashbackMarker(t_a, f"▶ Part {idx} Start ({tag})", hl.START_COLOUR),
+            fbm.FlashbackMarker(t_b, f"■ Part {idx} End ({tag})", hl.END_COLOUR),
+        ]
+        trim = (t_a, t_b) if not has_single_chunk else None
+        say(f"Creating {part_label}…")
+        new_meta = fbm.write_replay_copy(
+            src_zip, dst, marks, f" (mcsm part {idx})",
+            new_uuid=True, trim=trim, display_name=f"{clean_name} — {part_label}",
+        )
+        off = int((new_meta.get("trimmed_from_mcsm") or {}).get("start_tick") or 0)
+        exp_a = max(0, t_a - off)
+        exp_b = max(exp_a + 20, min(int(new_meta.get("total_ticks") or t_b), t_b - off))
+        fbm.install_editor_state(flashback_dir, new_meta["uuid"], {
+            "scenes": [{
+                "name": part_label[:40],
+                "keyframeTracks": [],
+                "exportStartTicks": exp_a,
+                "exportEndTicks": exp_b,
+                "history": {"entries": [], "position": 0},
+            }],
+            "sceneIndex": 0,
+        })
+        orig_root = src_meta.get("original_uuid_mcsm") or replay_uid
+        fbm.register_copy(dst, new_meta["uuid"], orig_root, f"part {idx}", new_meta.get("name") or part_label)
+        set_note(flashback_dir, new_meta["uuid"], note=part_label, status="Planned")
+        if base_seq > 0:
+            set_sequence_order(flashback_dir, new_meta["uuid"], base_seq + idx - 1)
+        created.append({
+            "uuid": new_meta["uuid"],
+            "file": dst,
+            "name": new_meta.get("name") or part_label,
+            "part": idx,
+            "range": tag,
+        })
+
+    if data is not None:
+        try:
+            write_all(data, [flashback_dir], say=lambda _m: None)
+        except Exception:
+            pass
+    return created
+
+
+def split_mcpr_to_flashback_parts(
+    src_mcpr: str,
+    flashback_dir: str,
+    ranges_sec: list[tuple[float, float]] | None = None,
+    *,
+    display_base: str = "",
+    source_player: str = "",
+    data: m.ServerData | None = None,
+    base_seq: int = 0,
+    say=print,
+) -> list[dict]:
+    """Convert a ReplayMod ``.mcpr`` into one or more Flashback ``1.21.5`` Safe Copies.
+
+    When *ranges_sec* is omitted or empty, converts the full ``.mcpr`` as a single Flashback Safe Copy.
+    When *ranges_sec* has one or more ``(start_sec, end_sec)`` spans, creates one Flashback Safe Copy
+    per span — stopping conversion right at ``end_sec + 5s`` (so early splits of 3-hour ``.mcpr`` files
+    stay small & fast!), adding timeline markers, and pre-setting Flashback's ``exportStartTicks`` /
+    ``exportEndTicks`` to ``start_sec..end_sec``.
+    """
+    from . import highlights as hl, mcpr_to_flashback as m2f
+
+    ok, reason, mcpr_meta = m2f.can_convert_mcpr(src_mcpr)
+    if not ok:
+        raise ValueError(reason)
+
+    rdir = os.path.join(flashback_dir, "replays")
+    os.makedirs(rdir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(src_mcpr))[0]
+    base_name = (display_base or stem).strip() or stem
+    dur_sec = max(1.0, float(mcpr_meta.get("duration") or 0) / 1000.0)
+
+    spans = ranges_sec if ranges_sec else [(0.0, dur_sec)]
+    multi = len(spans) > 1 or (len(spans) == 1 and (spans[0][0] > 1.0 or spans[0][1] < dur_sec - 5.0))
+    created: list[dict] = []
+
+    for idx, (a_sec, b_sec) in enumerate(spans, 1):
+        tag = _fmt_range_tag(a_sec, b_sec)
+        is_trimmed_end = b_sec < dur_sec - 5.0
+        max_end = (b_sec + 5.0) if is_trimmed_end else None
+        if multi:
+            part_label = f"Part {idx} [{tag}]" if len(spans) > 1 else f"Trim [{tag}]"
+            shown = f"{base_name} — {part_label}"
+            fname_base = f"{stem} (mcsm part {idx} {tag})" if len(spans) > 1 else f"{stem} (mcsm {tag})"
+        else:
+            part_label = "Converted from .mcpr"
+            shown = base_name
+            fname_base = f"{stem} (mcsm fb)"
+
+        dst = os.path.join(rdir, hl._safe(fname_base) + ".zip")
+        n = 2
+        while os.path.exists(dst):
+            dst = os.path.join(rdir, hl._safe(f"{fname_base} {n}") + ".zip")
+            n += 1
+
+        t_a = max(0, int(round(a_sec * 20)))
+        t_b = max(t_a + 20, int(round(b_sec * 20)))
+        marks = []
+        if multi:
+            marks = [
+                fbm.FlashbackMarker(t_a, f"▶ {part_label} Start", hl.START_COLOUR),
+                fbm.FlashbackMarker(t_b, f"■ {part_label} End", hl.END_COLOUR),
+            ]
+
+        say(f"Converting .mcpr → Flashback 1.21.5: {shown}…")
+        res = m2f.convert_mcpr_to_flashback(
+            src_mcpr, dst,
+            display_name=shown,
+            markers=marks,
+            max_end_sec=max_end,
+            source_player=source_player,
+        )
+
+        uid = res["uuid"]
+        total_t = int(res["total_ticks"] or t_b)
+        exp_a = max(0, min(total_t, t_a))
+        exp_b = max(exp_a + 20, min(total_t, t_b))
+        fbm.install_editor_state(flashback_dir, uid, {
+            "scenes": [{
+                "name": (part_label if multi else base_name)[:40],
+                "keyframeTracks": [],
+                "exportStartTicks": exp_a,
+                "exportEndTicks": exp_b,
+                "history": {"entries": [], "position": 0},
+            }],
+            "sceneIndex": 0,
+        })
+        fbm.register_copy(dst, uid, None, f"part {idx}" if len(spans) > 1 else "mcpr", shown)
+        set_note(flashback_dir, uid, note=part_label, status="Planned" if multi else "")
+        if base_seq > 0:
+            set_sequence_order(flashback_dir, uid, base_seq + idx - 1)
+        created.append({
+            "uuid": uid,
+            "file": dst,
+            "name": shown,
+            "part": idx,
+            "range": tag,
+            "total_ticks": total_t,
+            "trimmed": res.get("trimmed", False),
+        })
+
+    if data is not None:
+        try:
+            write_all(data, [flashback_dir], say=lambda _m: None)
+        except Exception:
+            pass
+    return created

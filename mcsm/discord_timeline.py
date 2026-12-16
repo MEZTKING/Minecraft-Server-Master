@@ -1099,6 +1099,10 @@ class DiscordTimelineServer:
                             msg = (f"Ready in {res.get('instance') or 'ReplayMod'} (MC {res.get('minecraft')}): "
                                    f"open '{res['name']}' -> jump to {res.get('offset_hms', '00:00:00')}! "
                                    f"({res.get('started') or ''})")
+                        elif res.get("converted_from_mcpr"):
+                            extra = " (trimmed after moment)" if res.get("trimmed") else ""
+                            msg = (f"Converted .mcpr → {res.get('instance') or 'Flashback'} (MC {res.get('minecraft')}){extra}: "
+                                   f"'{res['name']}' ({res.get('started') or ''})")
                         else:
                             msg = (f"Ready in {res.get('instance') or 'Flashback'} (MC {res.get('minecraft')}): "
                                    f"'{res['name']}' ({res.get('started') or ''})")
@@ -1376,7 +1380,7 @@ async function openRecording(actId) {
     showToast(`Open Timeline from MCSM (Find Moments → Discord Timeline) for 1-click Flashback/ReplayMod launch! Path copied: ${p}`, 6500);
     return;
   }
-  showToast(`Opening '${info.title || "moment"}' in ${info.format === "replaymod" ? "ReplayMod" : "Flashback"}…`, 8000);
+  showToast(`Opening '${info.title || "moment"}' in ${info.format === "replaymod" ? "Flashback 1.21.5 (converting .mcpr…)" : "Flashback"}…`, 12000);
   try {
     const r = await fetch("/api/open-recording", {
       method: "POST",

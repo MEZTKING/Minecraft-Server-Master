@@ -574,13 +574,128 @@ def watch_moment_in_replaymod(data: m.ServerData, moment: dict, r: m.Replay, *,
     }
 
 
+def watch_mcpr_in_flashback(data: m.ServerData, moment: dict, r: m.Replay, fb: str, *,
+                            launch: bool = True, trim_mcpr: bool = True, say=print) -> dict:
+    """Convert a ReplayMod ``.mcpr`` into a native Flashback safe copy inside *fb* (e.g. Flashback 1.21.5),
+    pre-mark the moment's export window, sync ``mcsm-link`` events, and optionally launch Flashback."""
+    from datetime import datetime
+    from . import cli, fbpanel, flashback as fbm, highlights as hl, mcpr_to_flashback as m2f
+
+    start_ms = int(moment["start"])
+    end_ms = int(moment.get("end") or start_ms)
+    r0 = hl._ms(r.start)
+    if r0 is None:
+        raise ValueError("The covering ReplayMod recording has no start timestamp.")
+
+    dur_ms = int(r.duration_ms or 0)
+    dur_sec = dur_ms / 1000.0 if dur_ms > 0 else 0.0
+    off_start_ms = max(0, min(dur_ms, start_ms - r0)) if dur_ms else max(0, start_ms - r0)
+    off_end_ms = max(off_start_ms + 2000, min(dur_ms, end_ms - r0)) if dur_ms else max(off_start_ms + 2000, end_ms - r0)
+    t_start = max(0, round(off_start_ms / 50))
+    t_end = max(t_start + 40, round(off_end_ms / 50))
+
+    # Smart end-trim for long (>20 min) .mcpr recordings so huge 3h recordings open in a few seconds
+    max_end_sec = None
+    if trim_mcpr and dur_sec > 20 * 60:
+        want_end = (off_end_ms / 1000.0) + 180.0  # 3 min breathing room past moment end
+        if want_end < dur_sec - 180.0:
+            max_end_sec = max(60.0, want_end)
+
+    when = datetime.fromtimestamp(start_ms / 1000).strftime("%Y-%m-%d %H.%M")
+    title = str(moment.get("title") or "Moment").strip()[:56]
+    shown = f"{when} — {title}" + (f" ({r.recorded_player})" if r.recorded_player else "")
+
+    os.makedirs(os.path.join(fb, "replays"), exist_ok=True)
+    dst = os.path.join(fb, "replays", hl._safe(shown) + " (watch).zip")
+    n = 2
+    while os.path.exists(dst):
+        dst = os.path.join(fb, "replays", hl._safe(shown) + f" (watch {n}).zip")
+        n += 1
+
+    marks = [
+        fbm.FlashbackMarker(t_start, f"▶ {title}", hl.START_COLOUR),
+        fbm.FlashbackMarker(t_end, f"■ End: {title}", hl.END_COLOUR),
+    ]
+    for ev in (moment.get("events") or [])[:10]:
+        try:
+            ev_t = max(0, round((int(ev["t"]) - r0) / 50))
+            txt = str(ev.get("text") or ev.get("kind") or "Event").strip()[:80]
+            marks.append(fbm.FlashbackMarker(ev_t, txt, 0x55AAFF))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    src = cli._replay_file(data, r)
+    trim_note = f", trimmed to 0:00-{int(max_end_sec // 60)}:{int(max_end_sec % 60):02d}" if max_end_sec else ""
+    say(f"Converting ReplayMod .mcpr → Flashback {r.mc_version or '1.21.5'} for '{title}' ({r.recorded_player or 'recording'}{trim_note})…")
+    res = m2f.convert_mcpr_to_flashback(
+        src, dst,
+        display_name=shown,
+        markers=marks,
+        max_end_sec=max_end_sec,
+        source_player=r.recorded_player or "",
+    )
+    uid = res["uuid"]
+    total_t = int(res["total_ticks"] or t_end)
+    exp_a = max(0, min(total_t, t_start))
+    exp_b = max(exp_a + 40, min(total_t, max(t_end, exp_a + 400)))
+    fbm.install_editor_state(fb, uid, {
+        "scenes": [{
+            "name": title[:40] or "Moment",
+            "keyframeTracks": [],
+            "exportStartTicks": exp_a,
+            "exportEndTicks": exp_b,
+            "history": {"entries": [], "position": 0},
+        }],
+        "sceneIndex": 0,
+    })
+    fbm.register_copy(dst, uid, None, "watch", shown)
+    try:
+        fbpanel.write_all(data, [fb], say=lambda _m: None)
+    except Exception:
+        pass
+
+    inst_name = ""
+    started = None
+    pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == os.path.abspath(fb)), None)
+    if pick:
+        inst_name = pick.get("name") or ""
+        if launch:
+            try:
+                open_res = fbpanel.open_in_flashback(fb, dst, instance_name=inst_name)
+                started = open_res.get("message") or f"Starting {inst_name}"
+            except (OSError, ValueError, RuntimeError) as exc:
+                started = f"couldn't start it ({exc})"
+
+    sec = off_start_ms // 1000
+    offset_hms = f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+    return {
+        "format": "flashback",
+        "converted_from_mcpr": True,
+        "trimmed": bool(res.get("trimmed")),
+        "trimmed_end_sec": res.get("trimmed_end_sec"),
+        "uuid": uid,
+        "name": shown,
+        "file": dst,
+        "flashback": fb,
+        "instance": inst_name,
+        "installed": bool(pick),
+        "started": started,
+        "minecraft": r.mc_version or "",
+        "recorded_by": r.recorded_player or "",
+        "offset_ms": off_start_ms,
+        "offset_hms": offset_hms,
+    }
+
+
 def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str = "",
-                              launch: bool = True, say=print) -> dict:
+                              launch: bool = True, say=print,
+                              prefer_flashback: bool = True, trim_mcpr: bool = True) -> dict:
     """Cut a fast trimmed safe copy around *moment* in the exact version-matched Flashback folder
-    (or copy a marked safe ``.mcpr`` into the matching ReplayMod instance for early-2025 recordings),
+    (automatically converting early-2025 ReplayMod ``.mcpr`` files into native Flashback 1.21.5
+    safe copies when Flashback 1.21.5 is installed, or falling back to ReplayMod otherwise),
     auto-sync its MCSM events sidecar, and optionally launch that PrismLauncher Minecraft instance."""
     from datetime import datetime
-    from . import cli, fbpanel, flashback as fbm, highlights as hl
+    from . import cli, fbpanel, flashback as fbm, highlights as hl, mcpr_to_flashback as m2f
 
     start_ms = int(moment["start"])
     end_ms = int(moment.get("end") or start_ms)
@@ -595,6 +710,18 @@ def watch_moment_in_flashback(data: m.ServerData, moment: dict, *, player: str =
         if r is None:
             featured = {p.lower() for p in (moment.get("players") or [])}
             r = next((x for x in rm_reps if (x.recorded_player or "").lower() in featured), None) or rm_reps[0]
+        if prefer_flashback:
+            fb_dir = fbm.find_flashback_dir(None, r.mc_version, exact=True)
+            if fb_dir:
+                try:
+                    src = cli._replay_file(data, r)
+                    ok, _why, _m = m2f.can_convert_mcpr(src)
+                except Exception:
+                    ok = False
+                if ok:
+                    return watch_mcpr_in_flashback(
+                        data, moment, r, fb_dir, launch=launch, trim_mcpr=trim_mcpr, say=say
+                    )
         return watch_moment_in_replaymod(data, moment, r, launch=launch, say=say)
 
     want = (player or "").lower()

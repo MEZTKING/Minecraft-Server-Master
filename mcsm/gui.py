@@ -176,7 +176,7 @@ BUTTON_TIPS = {
     "Select all": "Tick every supported Minecraft instance.",
     "Clear": "Untick all instances.",
     "Install checked": "Install the version-matched mcsm-link mod into every ticked instance.",
-    "▶ Watch in Flashback": "Open this moment in Flashback (trimmed safe copy + events) or ReplayMod (marked .mcpr safe copy for early-2025 1.21.5 recordings) and launch the matching PrismLauncher instance.",
+    "▶ Watch in Flashback": "Open this moment in Flashback (auto-converts early-2025 ReplayMod .mcpr files into native Flashback 1.21.5 safe copies with full mcsm-link music/lyrics/events, smart-trimming huge >20 min files; right-click for full conversion or raw ReplayMod).",
     "Keep": "Mark this moment as Kept and save it as a highlight (shared with the History viewer).",
     "Maybe": "Tag this moment as Maybe so you can review it later (nothing is deleted).",
     "Skip": "Hide this moment from the active queue (you can bring it back anytime under the 'Skipped' filter).",
@@ -197,6 +197,15 @@ BUTTON_TIPS = {
     "Discord Timeline": "Open the interactive Discord Screenshots + Minecraft Server visual timeline in its own window.",
     "Reset saved view": "Clear remembered year, filters, sort order, and active tab back to defaults.",
     "Song Parts…": "Visual timeline of every song and where each split/part is used across your Flashback clips (spot overlaps/gaps & reset 'Continue song' in 1 click).",
+    "Split / Trim…": "Split the selected Flashback (or converted .mcpr) replay into clean Part 1 / Part 2 / Part 3 Safe Copies at specific cut times, equal chunks, or a quick Part 2 copy.",
+    "Convert .mcpr…": "Convert any early-2025 ReplayMod (.mcpr) recording into a native Flashback 1.21.5 Safe Copy (Full, Trim End, or Split into Parts) so you can use Flashback's timeline and mcsm-link music/lyrics/captions.",
+    "Quick Part 2 Copy": "Immediately create a clean Part 2 / Part 3 Safe Copy of this recording (optionally attaching your continued song).",
+    "Half (2 parts)": "Fill the split time right at the midpoint of this recording (creates 2 equal halves).",
+    "Every 5 min": "Fill split times every 5 minutes across this recording.",
+    "Every 10 min": "Fill split times every 10 minutes across this recording.",
+    "Create Split Parts": "Create a clean, pre-marked Flashback Safe Copy for each split time range (originals stay untouched).",
+    "Browse .mcpr…": "Pick any ReplayMod .mcpr file from disk to convert into a native Flashback 1.21.5 Safe Copy.",
+    "Convert to Flashback 1.21.5": "Convert the selected .mcpr recording into native Flashback 1.21.5 Safe Copy file(s) with mcsm-link events synced.",
 }
 
 _DARK_ACTIVE = False
@@ -1866,6 +1875,8 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="▶ Open in Flashback", command=self._vid_open_flashback).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Export…", command=self._vid_export_dialog).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Split / Trim…", command=self._vid_split_trim_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Convert .mcpr…", command=self._vid_convert_mcpr_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Song Parts…", command=self._vid_song_parts_dialog).pack(side="left", padx=(0, 4))
@@ -3211,6 +3222,8 @@ class App(ttk.Frame):
         menu.add_command(label="Open organized Montage Clips folder", command=self._vid_open_clips_folder)
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
+        menu.add_command(label="Split / Trim into parts…", command=self._vid_split_trim_dialog)
+        menu.add_command(label="Convert .mcpr → Flashback 1.21.5…", command=self._vid_convert_mcpr_dialog)
         menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
         menu.add_command(label="View all Song Parts…", command=self._vid_song_parts_dialog)
@@ -3551,6 +3564,376 @@ class App(ttk.Frame):
         cv.bind("<Button-1>", _on_bar_click)
 
         _rebuild_groups(init_song_key)
+
+    def _vid_split_trim_dialog(self) -> None:
+        """Simple 1-stop dialog to split or trim any Flashback (or converted .mcpr) replay into clean Safe Copy parts."""
+        from . import fbpanel
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(
+                APP_NAME,
+                "Select a Flashback recording in the table first — or click 'Convert .mcpr…' to convert & split a ReplayMod (.mcpr) recording.",
+            )
+            return
+
+        total_ticks = int(pick.get("total_ticks") or 0)
+        total_sec = total_ticks / 20.0 if total_ticks > 0 else 0.0
+
+        def _fmt_dur(sec: float) -> str:
+            s = max(0, int(round(sec)))
+            h, rem = divmod(s, 3600)
+            m_, sc = divmod(rem, 60)
+            return f"{h}:{m_:02d}:{sc:02d}" if h else f"{m_}:{sc:02d}"
+
+        win = tk.Toplevel(self.root)
+        win.title("Split / Trim Replay into Parts")
+        win.transient(self.root)
+        win.geometry("620x420")
+        win.minsize(560, 380)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=12)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            outer,
+            text=f"Replay: {pick.get('name') or pick.get('file')}   ({pick.get('instance') or 'Flashback'} · Length: {_fmt_dur(total_sec)})",
+            font=("Segoe UI", 9, "bold"),
+            wraplength=580,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        # Section 1: Quick Part 2 / Part 3 copy
+        qbox = ttk.LabelFrame(outer, text="1. Quick Part 2 / Part 3 Copy (same recording, clean timeline)", padding=8)
+        qbox.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        attach_var = tk.BooleanVar(value=bool(fbpanel.read_music_handoff()))
+        handoff = fbpanel.read_music_handoff()
+        h_txt = (f"Attach continued song ('{(handoff.get('name') or 'song')[:28]}' @ {_fmt_dur(float(handoff.get('next_offset_sec') or 0))})"
+                 if handoff else "Attach continued song (none saved yet)")
+        ttk.Checkbutton(qbox, text=h_txt, variable=attach_var,
+                        state="normal" if handoff else "disabled").pack(side="left", fill="x", expand=True)
+
+        def _do_quick_part() -> None:
+            win.destroy()
+            def work(_data):
+                return fbpanel.make_next_part_copy(
+                    pick["flashback"], pick["uuid"],
+                    attach_handoff=bool(attach_var.get() and handoff),
+                    data=self.data,
+                )
+            def after(res):
+                self._vid_refresh_panels()
+                self.log(f"Created clean Part {res['part_num']} safe copy: {res['name']}\n")
+                messagebox.showinfo(APP_NAME, f"Created Part {res['part_num']} Safe Copy:\n{res['name']}")
+            self._run("Creating Part copy…", work, after)
+
+        ttk.Button(qbox, text="Quick Part 2 Copy", command=_do_quick_part).pack(side="right", padx=(8, 0))
+
+        # Section 2: Split by Cut Times or Time Ranges
+        sbox = ttk.LabelFrame(outer, text="2. Split at Cut Times or Specific Ranges (pre-trims & marks each part)", padding=8)
+        sbox.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        sbox.columnconfigure(0, weight=1)
+        ttk.Label(
+            sbox,
+            text="Enter cut points (e.g.  5:00  or  3:30, 8:15)  OR  explicit ranges (e.g.  0:00-4:30, 7:00-11:00):",
+            wraplength=560,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        spec_var = tk.StringVar(value=_fmt_dur(total_sec / 2.0) if total_sec >= 60 else "")
+        ttk.Entry(sbox, textvariable=spec_var).grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        presets = ttk.Frame(sbox)
+        presets.grid(row=2, column=0, sticky="w", pady=(0, 6))
+        ttk.Label(presets, text="Quick presets:").pack(side="left", padx=(0, 6))
+
+        def _fill_half() -> None:
+            if total_sec >= 10:
+                spec_var.set(_fmt_dur(total_sec / 2.0))
+
+        def _fill_every(mins: int) -> None:
+            step = mins * 60
+            if total_sec <= step + 5:
+                spec_var.set(_fmt_dur(total_sec / 2.0) if total_sec >= 10 else "")
+                return
+            cuts = [_fmt_dur(t) for t in range(step, int(total_sec) - 5, step)]
+            spec_var.set(", ".join(cuts[:12]))
+
+        ttk.Button(presets, text="Half (2 parts)", command=_fill_half).pack(side="left", padx=(0, 4))
+        ttk.Button(presets, text="Every 5 min", command=lambda: _fill_every(5)).pack(side="left", padx=(0, 4))
+        ttk.Button(presets, text="Every 10 min", command=lambda: _fill_every(10)).pack(side="left")
+
+        preview_var = tk.StringVar(value="")
+        ttk.Label(sbox, textvariable=preview_var, foreground=pal.get("muted", "#5b687c"),
+                  wraplength=560).grid(row=3, column=0, sticky="w", pady=(2, 6))
+
+        seq_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(sbox, text="Auto-assign consecutive Sequence # (after current highest #)",
+                        variable=seq_var).grid(row=4, column=0, sticky="w")
+
+        def _update_preview(*_a) -> None:
+            raw = spec_var.get().strip()
+            if not raw:
+                preview_var.set("Preview: enter cut time(s) or click a preset above.")
+                return
+            try:
+                rngs = fbpanel.parse_split_ranges(raw, total_sec)
+                lbls = [f"Part {i}: {_fmt_dur(a)}–{_fmt_dur(b)}" for i, (a, b) in enumerate(rngs, 1)]
+                preview_var.set(f"Will create {len(rngs)} Safe Copies: " + "  |  ".join(lbls[:6]) + (" …" if len(lbls) > 6 else ""))
+            except ValueError as exc:
+                preview_var.set(f"Note: {exc}")
+
+        spec_var.trace_add("write", _update_preview)
+        _update_preview()
+
+        brow = ttk.Frame(outer)
+        brow.grid(row=3, column=0, sticky="ew")
+
+        def _do_split() -> None:
+            try:
+                rngs = fbpanel.parse_split_ranges(spec_var.get(), total_sec)
+            except ValueError as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+                return
+            base_seq = 0
+            if seq_var.get():
+                used = [int(r.get("seq_order") or 0) for r in self.fb_panel_rows if int(r.get("seq_order") or 0) > 0]
+                base_seq = (max(used) + 1) if used else 1
+            win.destroy()
+
+            def work(_data):
+                return fbpanel.split_replay_at_times(
+                    pick["flashback"], pick["uuid"], rngs,
+                    data=self.data, base_seq=base_seq, say=print,
+                )
+
+            def after(created):
+                self._vid_refresh_panels()
+                summary = "\n".join(f"• {c['name']}" for c in created[:8])
+                self.log(f"Split into {len(created)} Flashback Safe Copies!\n")
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Created {len(created)} pre-marked Safe Cop{'y' if len(created) == 1 else 'ies'}:\n\n{summary}\n\n"
+                    "Each part has its Export Start/End pre-set and appears in Flashback Studio!",
+                )
+
+            self._run(f"Splitting into {len(rngs)} parts…", work, after)
+
+        ttk.Button(brow, text="Create Split Parts", command=_do_split).pack(side="left")
+        ttk.Button(brow, text="Close", command=win.destroy).pack(side="right")
+
+    def _vid_convert_mcpr_dialog(self) -> None:
+        """Convert (and optionally trim or split) any 1.21.5 ReplayMod .mcpr into native Flashback 1.21.5 Safe Copies."""
+        from . import fbpanel, flashback as fbm, mcpr_to_flashback as m2f
+
+        fb_1215 = fbm.find_flashback_dir(None, "1.21.5", exact=True)
+        if not fb_1215:
+            messagebox.showwarning(
+                APP_NAME,
+                "No 'Flashback 1.21.5' PrismLauncher instance was found.\n\n"
+                "Create a Fabric 1.21.5 instance with Flashback 0.39.10 + mcsm-link, then click 'Convert .mcpr…' again.",
+            )
+            return
+
+        mcpr_rows: list[dict] = []
+        if self.data is not None:
+            for r in getattr(self.data, "replays", None) or ():
+                if (getattr(r, "format", "") == "replaymod" or str(r.path).lower().endswith(".mcpr")) and not getattr(r, "broken", False):
+                    try:
+                        full_p = cli._replay_file(self.data, r)
+                    except Exception:
+                        continue
+                    if not os.path.isfile(full_p):
+                        continue
+                    dt = r.start.strftime("%Y-%m-%d %H:%M") if r.start else "—"
+                    dur_s = int(round((r.duration_ms or 0) / 1000))
+                    h, rem = divmod(dur_s, 3600)
+                    m_, sc = divmod(rem, 60)
+                    dur_lbl = f"{h}:{m_:02d}:{sc:02d}" if h else f"{m_}:{sc:02d}"
+                    sz_mb = os.path.getsize(full_p) / 1e6
+                    mcpr_rows.append({
+                        "path": full_p,
+                        "date": dt,
+                        "player": r.recorded_player or "—",
+                        "dur_sec": float(dur_s),
+                        "dur_lbl": dur_lbl,
+                        "size_lbl": f"{sz_mb:.1f} MB",
+                        "file": os.path.basename(full_p),
+                        "search": f"{dt} {r.recorded_player or ''} {os.path.basename(full_p)}".lower(),
+                    })
+        mcpr_rows.sort(key=lambda x: (x["date"], x["player"], x["file"]))
+
+        win = tk.Toplevel(self.root)
+        win.title("Convert / Split ReplayMod (.mcpr) → Flashback 1.21.5")
+        win.transient(self.root)
+        win.geometry("760x540")
+        win.minsize(640, 460)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Convert early-2025 ReplayMod (.mcpr) files into native Flashback 1.21.5 replays — "
+                 "so you get Flashback's timeline, mcsm-link music/lyrics/3D captions, Song Splitting & Part 2 copies!",
+            wraplength=720,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        top = ttk.Frame(outer)
+        top.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Search library .mcpr:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        q_var = tk.StringVar()
+        ttk.Entry(top, textvariable=q_var).grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        chosen_path = tk.StringVar(value="")
+        chosen_player = tk.StringVar(value="")
+        chosen_dur = {"sec": 0.0}
+
+        def _browse() -> None:
+            p = filedialog.askopenfilename(
+                parent=win, title="Pick a 1.21.5 ReplayMod .mcpr file",
+                filetypes=[("ReplayMod recordings", "*.mcpr"), ("All files", "*.*")],
+            )
+            if not p:
+                return
+            ok, why, md = m2f.can_convert_mcpr(p)
+            if not ok:
+                messagebox.showerror(APP_NAME, why, parent=win)
+                return
+            chosen_path.set(p)
+            chosen_player.set("")
+            chosen_dur["sec"] = float(md.get("duration") or 0) / 1000.0
+            sel_var.set(f"Selected file: {os.path.basename(p)}  ({int(chosen_dur['sec'] // 60)}m {int(chosen_dur['sec'] % 60):02d}s)")
+
+        ttk.Button(top, text="Browse .mcpr…", command=_browse).grid(row=0, column=2)
+
+        twrap = ttk.Frame(outer)
+        twrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        tree = ttk.Treeview(twrap, columns=("date", "player", "dur", "size", "file"), show="headings", height=10)
+        for cid, hd, w in (("date", "Date & Time", 128), ("player", "Player", 130), ("dur", "Length", 72), ("size", "Size", 76), ("file", "Filename", 240)):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, stretch=(cid == "file"), anchor="e" if cid in ("dur", "size") else "w")
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        shown_rows: list[dict] = []
+
+        def _populate(*_a) -> None:
+            q = q_var.get().strip().lower()
+            tree.delete(*tree.get_children())
+            shown_rows.clear()
+            for r in mcpr_rows:
+                if q and q not in r["search"]:
+                    continue
+                idx = len(shown_rows)
+                shown_rows.append(r)
+                tree.insert("", "end", iid=str(idx), values=(r["date"], r["player"], r["dur_lbl"], r["size_lbl"], r["file"]))
+                if idx >= 400:
+                    break
+
+        q_var.trace_add("write", _populate)
+        _populate()
+
+        sel_var = tk.StringVar(value=f"{len(mcpr_rows)} playable 1.21.5 .mcpr recordings found in library — pick one above or Browse.")
+        ttk.Label(outer, textvariable=sel_var, font=("Segoe UI", 9, "bold")).grid(row=3, column=0, sticky="w", pady=(0, 6))
+
+        def _on_sel(_e=None) -> None:
+            s = tree.selection()
+            if not s:
+                return
+            r = shown_rows[int(s[0])]
+            chosen_path.set(r["path"])
+            chosen_player.set(r["player"] if r["player"] != "—" else "")
+            chosen_dur["sec"] = r["dur_sec"]
+            sel_var.set(f"Selected: {r['date']} · {r['player']} · {r['dur_lbl']} ({r['size_lbl']})")
+
+        tree.bind("<<TreeviewSelect>>", _on_sel)
+
+        opts = ttk.LabelFrame(outer, text="Conversion & Splitting Mode", padding=8)
+        opts.grid(row=4, column=0, sticky="ew", pady=(0, 8))
+        opts.columnconfigure(1, weight=1)
+        mode_var = tk.StringVar(value="full")
+        trim_var = tk.StringVar(value="10:00")
+        split_var = tk.StringVar(value="5:00, 10:00")
+
+        ttk.Radiobutton(opts, text="Convert full recording (1 Flashback replay)", variable=mode_var, value="full").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Radiobutton(opts, text="Trim end at (fast for 3h clips!):", variable=mode_var, value="trim").grid(row=1, column=0, sticky="w", pady=(3, 0))
+        ttk.Entry(opts, textvariable=trim_var, width=16).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(3, 0))
+        ttk.Radiobutton(opts, text="Split at times / ranges:", variable=mode_var, value="split").grid(row=2, column=0, sticky="w", pady=(3, 0))
+        ttk.Entry(opts, textvariable=split_var).grid(row=2, column=1, sticky="ew", padx=(6, 0), pady=(3, 0))
+        open_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, text="Open first created replay in Flashback 1.21.5 when done", variable=open_var).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        brow = ttk.Frame(outer)
+        brow.grid(row=5, column=0, sticky="ew")
+
+        def _do_convert() -> None:
+            p = chosen_path.get().strip()
+            if not p or not os.path.isfile(p):
+                messagebox.showinfo(APP_NAME, "Select a .mcpr recording from the list or click 'Browse .mcpr…' first.", parent=win)
+                return
+            md_mode = mode_var.get()
+            dur_s = chosen_dur["sec"]
+            ranges_sec = None
+            try:
+                if md_mode == "trim":
+                    end_s = fbpanel.parse_timestamp_sec(trim_var.get())
+                    if end_s < 1.0:
+                        raise ValueError("Trim end time must be at least 1 second.")
+                    ranges_sec = [(0.0, end_s)]
+                elif md_mode == "split":
+                    ranges_sec = fbpanel.parse_split_ranges(split_var.get(), dur_s)
+            except ValueError as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+                return
+
+            pl = chosen_player.get().strip()
+            stem = os.path.splitext(os.path.basename(p))[0]
+            disp = f"{stem} ({pl})" if pl else stem
+            do_open = bool(open_var.get())
+            win.destroy()
+
+            def work(_data):
+                created = fbpanel.split_mcpr_to_flashback_parts(
+                    p, fb_1215, ranges_sec,
+                    display_base=disp,
+                    source_player=pl,
+                    data=self.data,
+                    say=print,
+                )
+                started = None
+                if do_open and created:
+                    pick_fb = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == os.path.abspath(fb_1215)), None)
+                    inst = pick_fb.get("name") if pick_fb else "Flashback 1.21.5"
+                    try:
+                        ores = fbpanel.open_in_flashback(fb_1215, created[0]["file"], instance_name=inst)
+                        started = ores.get("message")
+                    except Exception as exc:
+                        started = str(exc)
+                return {"created": created, "started": started}
+
+            def after(res):
+                created = res["created"]
+                self._vid_refresh_panels()
+                names = "\n".join(f"• {c['name']}" for c in created[:8])
+                self.log(f"Converted .mcpr → {len(created)} Flashback 1.21.5 Safe Cop{'y' if len(created) == 1 else 'ies'}!\n")
+                extra = f"\n\n{res['started']}" if res.get("started") else ""
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Ready in Flashback 1.21.5 ({len(created)} Safe Cop{'y' if len(created) == 1 else 'ies'}):\n\n{names}{extra}",
+                )
+
+            self._run("Converting .mcpr → Flashback 1.21.5…", work, after)
+
+        ttk.Button(brow, text="Convert to Flashback 1.21.5", command=_do_convert).pack(side="left")
+        ttk.Button(brow, text="Close", command=win.destroy).pack(side="right")
 
     def _vid_equaliser_dialog(self) -> None:
         """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""
@@ -4827,6 +5210,7 @@ class App(ttk.Frame):
         tree.bind("c", lambda _e: self._fm_set_triage(None))
         tree.bind("<BackSpace>", lambda _e: self._fm_set_triage(None))
         tree.bind("<Delete>", lambda _e: self._fm_set_triage(None))
+        tree.bind("<Button-3>", self._fm_context_menu)
         self.fm_tree = tree
 
         # Row 3: Instant Event / Chat Detail Preview (no waiting, no browser!)
@@ -5169,7 +5553,44 @@ class App(ttk.Frame):
             self.fm_tree.see(next_iid)
             self._fm_on_select()
 
-    def _fm_watch_flashback(self) -> None:
+    def _fm_context_menu(self, event) -> None:
+        iid = self.fm_tree.identify_row(event.y)
+        if iid:
+            self.fm_tree.selection_set(iid)
+            self._fm_on_select()
+        m = self._fm_selected()
+        if m is None:
+            return
+        has_rec = bool(m.get("recordings"))
+        is_rm = any(r.get("format") == "replaymod" for r in (m.get("recordings") or []))
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(
+            label="▶ Watch in Flashback (auto-convert .mcpr)" if is_rm else "▶ Watch in Flashback",
+            command=lambda: self._fm_watch_flashback(prefer_flashback=True, trim_mcpr=True),
+            state="normal" if has_rec else "disabled",
+        )
+        if is_rm:
+            menu.add_command(
+                label="▶ Watch FULL .mcpr in Flashback (no trim)",
+                command=lambda: self._fm_watch_flashback(prefer_flashback=True, trim_mcpr=False),
+                state="normal" if has_rec else "disabled",
+            )
+            menu.add_command(
+                label="🟣 Open raw in ReplayMod (1.21.5)",
+                command=lambda: self._fm_watch_flashback(prefer_flashback=False, trim_mcpr=False),
+                state="normal" if has_rec else "disabled",
+            )
+        menu.add_separator()
+        menu.add_command(label="Keep (K)", command=lambda: self._fm_set_triage("keep"))
+        menu.add_command(label="Maybe (M)", command=lambda: self._fm_set_triage("maybe"))
+        menu.add_command(label="Skip (S)", command=lambda: self._fm_set_triage("skip"))
+        menu.add_command(label="Clear status (C)", command=lambda: self._fm_set_triage(None))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _fm_watch_flashback(self, *, prefer_flashback: bool = True, trim_mcpr: bool = True) -> None:
         if self.data is None:
             messagebox.showinfo(APP_NAME, "Load your server or library world first.")
             return
@@ -5183,13 +5604,20 @@ class App(ttk.Frame):
         from . import moments as mo
 
         def work(data):
-            return mo.watch_moment_in_flashback(data, m, launch=True, say=print)
+            return mo.watch_moment_in_flashback(
+                data, m, launch=True, say=print,
+                prefer_flashback=prefer_flashback, trim_mcpr=trim_mcpr,
+            )
 
         def after(res):
             if res.get("format") == "replaymod":
                 msg = (f"Ready in {res['instance'] or res['replaymod_dir']} (MC {res['minecraft'] or '?'} ReplayMod): "
                        f"open '{res['name']}' in Replay Viewer — jump to {res.get('offset_hms', '00:00:00')} "
                        f"(timeline marker added!).")
+            elif res.get("converted_from_mcpr"):
+                t_info = " (smart-trimmed after moment)" if res.get("trimmed") else ""
+                msg = (f"Converted .mcpr → {res['instance'] or res['flashback']} (MC {res['minecraft'] or '?'}){t_info}: "
+                       f"open '{res['name']}' in Flashback — mcsm-link music/lyrics/events ready!")
             else:
                 msg = (f"Ready in {res['instance'] or res['flashback']} (MC {res['minecraft'] or '?'}): "
                        f"open replay '{res['name']}' in Flashback.")
