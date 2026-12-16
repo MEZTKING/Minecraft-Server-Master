@@ -4311,6 +4311,7 @@ class App(ttk.Frame):
         self.fm_tri_var = tk.StringVar(value="Active (no skip)")
         self.fm_who_var = tk.StringVar(value="Everyone")
         self.fm_ver_var = tk.StringVar(value="Any MC")
+        self.fm_fmt_var = tk.StringVar(value="All formats")
         self.fm_ord_var = tk.StringVar(value="Oldest first")
         self.fm_search_var = tk.StringVar()
         self.fm_rec_var = tk.BooleanVar(value=True)
@@ -4328,8 +4329,13 @@ class App(ttk.Frame):
         self.fm_who_cb.pack(side="left", padx=(0, 3))
         self.fm_ver_cb = ttk.Combobox(flt, textvariable=self.fm_ver_var, state="readonly", width=9, values=["Any MC"])
         self.fm_ver_cb.pack(side="left", padx=(0, 3))
-        self.fm_ord_cb = ttk.Combobox(flt, textvariable=self.fm_ord_var, state="readonly", width=11,
-                                      values=["Oldest first", "Newest first", "Best score"])
+        self.fm_fmt_cb = ttk.Combobox(flt, textvariable=self.fm_fmt_var, state="readonly", width=13,
+                                      values=["All formats", "Flashback only", "ReplayMod only"])
+        self.fm_fmt_cb.pack(side="left", padx=(0, 3))
+        self.fm_ord_cb = ttk.Combobox(flt, textvariable=self.fm_ord_var, state="readonly", width=19,
+                                      values=["Oldest first", "Newest first", "Best score",
+                                              "Flashback first (Oldest)", "Flashback first (Newest)",
+                                              "ReplayMod first (Oldest)", "ReplayMod first (Newest)"])
         self.fm_ord_cb.pack(side="left", padx=(0, 3))
         s_ent = ttk.Entry(flt, textvariable=self.fm_search_var, width=14)
         s_ent.pack(side="left", padx=(0, 4), fill="x", expand=True)
@@ -4337,7 +4343,7 @@ class App(ttk.Frame):
         ttk.Button(flt, text="Scan", command=self._fm_scan).pack(side="left")
 
         self.fm_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_on_year_changed())
-        for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_ord_cb):
+        for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_fmt_cb, self.fm_ord_cb):
             cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_apply_filter())
         self.fm_search_var.trace_add("write", lambda *_: self._fm_apply_filter())
 
@@ -4361,7 +4367,7 @@ class App(ttk.Frame):
             ("score", "Score", 48, False),
             ("title", "Moment", 260, True),
             ("players", "Players", 115, False),
-            ("mc", "MC Ver", 58, False),
+            ("mc", "MC Ver", 78, False),
             ("recs", "Recs", 42, False),
         ):
             tree.heading(col, text=heading)
@@ -4470,9 +4476,21 @@ class App(ttk.Frame):
         tri = self.fm_tri_var.get()
         who = self.fm_who_var.get()
         ver = self.fm_ver_var.get()
+        fmt_f = self.fm_fmt_var.get() if hasattr(self, "fm_fmt_var") else "All formats"
         ord_v = self.fm_ord_var.get()
         q = self.fm_search_var.get().strip().lower()
         rec_only = self.fm_rec_var.get()
+
+        def _rec_kind(m: dict) -> str:
+            recs = m.get("recordings") or []
+            if not recs:
+                return "none"
+            fmts = {r.get("format") or "flashback" for r in recs}
+            if "flashback" in fmts:
+                return "flashback"
+            if "replaymod" in fmts:
+                return "replaymod"
+            return "flashback"
 
         kind_key = {
             "Deaths": "death", "Advancements": "advancement", "First joins": "first_join",
@@ -4483,6 +4501,11 @@ class App(ttk.Frame):
         out = []
         for m in moms:
             if rec_only and not m.get("recordings"):
+                continue
+            rk = _rec_kind(m)
+            if fmt_f == "Flashback only" and rk != "flashback":
+                continue
+            if fmt_f == "ReplayMod only" and rk != "replaymod":
                 continue
             if yr != "All years" and str(datetime.fromtimestamp(m["start"] / 1000).year) != yr:
                 continue
@@ -4518,6 +4541,14 @@ class App(ttk.Frame):
             out.sort(key=lambda x: x["start"])
         elif ord_v == "Newest first":
             out.sort(key=lambda x: x["start"], reverse=True)
+        elif ord_v == "Flashback first (Oldest)":
+            out.sort(key=lambda x: ({"flashback": 0, "replaymod": 1, "none": 2}[_rec_kind(x)], x["start"]))
+        elif ord_v == "Flashback first (Newest)":
+            out.sort(key=lambda x: ({"flashback": 0, "replaymod": 1, "none": 2}[_rec_kind(x)], -x["start"]))
+        elif ord_v == "ReplayMod first (Oldest)":
+            out.sort(key=lambda x: ({"replaymod": 0, "flashback": 1, "none": 2}[_rec_kind(x)], x["start"]))
+        elif ord_v == "ReplayMod first (Newest)":
+            out.sort(key=lambda x: ({"replaymod": 0, "flashback": 1, "none": 2}[_rec_kind(x)], -x["start"]))
         else:
             out.sort(key=lambda x: (-float(x.get("score") or 0), x["start"]))
 
