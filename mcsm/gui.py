@@ -180,6 +180,7 @@ BUTTON_TIPS = {
     "Keep": "Mark this moment as Kept and save it as a highlight (shared with the History viewer).",
     "Maybe": "Tag this moment as Maybe so you can review it later (nothing is deleted).",
     "Skip": "Hide this moment from the active queue (you can bring it back anytime under the 'Skipped' filter).",
+    "Clear status": "Remove Keep, Maybe, or Skip from the selected moment (also removes it from Kept highlights). Shortcut: C, Backspace, or Delete.",
     "+ Send to Montage": "Add this moment straight into your currently selected Montage project.",
     "Export Kept to Flashback": "Batch-export all Kept highlights as version-matched Flashback safe copies with server events synced.",
     "Scan": "Refresh the native Moments & Timeline list from the loaded server.",
@@ -4382,6 +4383,9 @@ class App(ttk.Frame):
         tree.bind("k", lambda _e: self._fm_set_triage("keep"))
         tree.bind("m", lambda _e: self._fm_set_triage("maybe"))
         tree.bind("s", lambda _e: self._fm_set_triage("skip"))
+        tree.bind("c", lambda _e: self._fm_set_triage(None))
+        tree.bind("<BackSpace>", lambda _e: self._fm_set_triage(None))
+        tree.bind("<Delete>", lambda _e: self._fm_set_triage(None))
         self.fm_tree = tree
 
         # Row 3: Instant Event / Chat Detail Preview (no waiting, no browser!)
@@ -4395,7 +4399,8 @@ class App(ttk.Frame):
         ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 6))
         ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Maybe", command=lambda: self._fm_set_triage("maybe")).pack(side="left", padx=(0, 3))
-        ttk.Button(acts, text="Skip", command=lambda: self._fm_set_triage("skip")).pack(side="left", padx=(0, 8))
+        ttk.Button(acts, text="Skip", command=lambda: self._fm_set_triage("skip")).pack(side="left", padx=(0, 3))
+        ttk.Button(acts, text="Clear status", command=lambda: self._fm_set_triage(None)).pack(side="left", padx=(0, 8))
         ttk.Button(acts, text="+ Send to Montage", command=self._fm_send_to_montage).pack(side="left", padx=(0, 6))
         ttk.Button(acts, text="Export Kept to Flashback", command=self._fm_export_kept).pack(side="left", padx=(0, 8))
         self.fm_count_var = tk.StringVar(value="Load your library world at the top to see moments instantly.")
@@ -4417,7 +4422,7 @@ class App(ttk.Frame):
         self.hist_stop_btn = ttk.Button(bbar, text="Stop", command=self._history_stop, state="disabled")
         self.hist_stop_btn.pack(side="left", padx=(0, 8))
         ttk.Button(bbar, text="Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 8))
-        self.hist_status_var = tk.StringVar(value="Keys in table: K = Keep, M = Maybe, S = Skip, Enter/Double-Click = Watch in Flashback.")
+        self.hist_status_var = tk.StringVar(value="Keys in table: K = Keep, M = Maybe, S = Skip, C/Del = Clear status, Enter/Double-Click = Watch in Flashback.")
         ttk.Label(bbar, textvariable=self.hist_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
         self.fm_all_moments: list[dict] = []
@@ -4676,7 +4681,7 @@ class App(ttk.Frame):
             self.fm_tree.see(best["id"])
             self._fm_on_select()
 
-    def _fm_set_triage(self, status: str) -> None:
+    def _fm_set_triage(self, status: str | None) -> None:
         if self.data is None:
             return
         m = self._fm_selected()
@@ -4685,7 +4690,9 @@ class App(ttk.Frame):
         from . import moments as mo
         hl_store, tri_store = mo.world_stores(self.data)
         cur = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
-        nxt = None if (cur == status and status != "keep") else status
+        if m["id"] in self.fm_kept_ids and not cur:
+            cur = "keep"
+        nxt = None if (status is None or cur == status) else status
         self.fm_triage_map = tri_store.set(m["id"], nxt)
         if nxt == "keep":
             span = m.get("clip") or [m["start"], m["end"]]
@@ -4695,6 +4702,13 @@ class App(ttk.Frame):
                 self.fm_kept_ids.add(m["id"])
             except ValueError:
                 pass
+        else:
+            # If clearing Keep or switching Keep -> Maybe/Skip, also remove it from saved highlights!
+            if m["id"] in self.fm_kept_ids:
+                for h in hl_store.list():
+                    if h.get("moment") == m["id"]:
+                        hl_store.delete(h["id"])
+                self.fm_kept_ids.discard(m["id"])
         # Advance selection to the next visible row when skipping so keyboard triaging flies!
         children = list(self.fm_tree.get_children())
         next_iid = None
