@@ -8555,3 +8555,92 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(sorted(p["seq_order"] for p in panels), [5, 6])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_music_match_scene_vibes_and_recommendations(self):
+        import math as _math
+        from mcsm import fbpanel, music_match as mm
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        old_loc = os.environ.get("LOCALAPPDATA")
+        os.environ["APPDATA"] = tmp
+        os.environ["LOCALAPPDATA"] = tmp
+        try:
+            # 1. Scene vibe detection across distinct Minecraft moments
+            self.assertEqual(mm.detect_scene_vibe(title="MEZTKING defeats Ender Dragon", tags=["boss"])["primary"], "epic")
+            self.assertEqual(mm.detect_scene_vibe(title="FirstMirror dies after 17 hours alive", tags=["long_life"], mood="sad")["primary"], "emotional")
+            self.assertEqual(mm.detect_scene_vibe(title="Player tames their first pet", tags=["pet"])["primary"], "chill")
+            self.assertEqual(mm.detect_scene_vibe(title="Death streak in lava", tags=["death_streak"])["primary"], "chaotic")
+            self.assertEqual(mm.detect_scene_vibe(title="Exploring Deep Dark Ancient City")["primary"], "tense")
+
+            # 2. Pure-PCM Audio DNA analyzer (verify calm vs energetic separation)
+            sr = 8000
+            calm_pcm = b"".join(struct.pack("<h", int(1200 * _math.sin(2 * _math.pi * 220 * i / sr))) for i in range(sr * 3))
+            loud_pcm = b"".join(struct.pack("<h", int(18000 * _math.sin(2 * _math.pi * 880 * i / sr))) for i in range(sr * 3))
+            dna_calm = mm._compute_audio_dna_from_pcm(calm_pcm, sr=sr)
+            dna_loud = mm._compute_audio_dna_from_pcm(loud_pcm, sr=sr)
+            self.assertGreater(dna_loud["energy"], dna_calm["energy"])
+            self.assertGreater(dna_loud["brightness"], dna_calm["brightness"])
+
+            # 3. Recommendations, Drop-to-Climax alignment, filters, and taste learning
+            p_epic = os.path.join(tmp, "epic_boss.mp3")
+            p_sad = os.path.join(tmp, "sad_ending.mp3")
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(p_epic): {
+                        "path": p_epic, "name": "epic_boss.mp3", "title": "Final Boss Theme", "artist": "OST",
+                        "category": "Game", "duration_sec": 210.0, "bpm": 145.0, "drop_sec": 60.0,
+                        "drop_strength": 0.8, "instrumental": 0.9,
+                        "vibes": {"epic": 92.0, "hype": 74.0, "emotional": 35.0, "adventure": 60.0, "tense": 55.0, "chill": 15.0, "chaotic": 62.0},
+                    },
+                    os.path.normcase(p_sad): {
+                        "path": p_sad, "name": "sad_ending.mp3", "title": "Farewell Piano", "artist": "Anime",
+                        "category": "Anime", "duration_sec": 240.0, "bpm": 76.0, "drop_sec": 95.0,
+                        "drop_strength": 0.7, "instrumental": 0.4,
+                        "vibes": {"epic": 35.0, "hype": 25.0, "emotional": 91.0, "adventure": 52.0, "tense": 40.0, "chill": 70.0, "chaotic": 12.0},
+                    },
+                },
+            }
+            sc = mm.detect_scene_vibe(title="Free the End", tags=["boss"], climax_in_clip_sec=20.0)
+            res = mm.recommend_music(sc, index=idx)
+            self.assertEqual(res["recommendations"][0]["track"]["title"], "Final Boss Theme")
+            self.assertAlmostEqual(res["recommendations"][0]["align_offset_sec"], 40.0, places=1)  # 60s drop - 20s climax
+
+            # Filter instrumental only -> hides vocal Anime track
+            res_inst = mm.recommend_music(sc, instrumental_only=True, index=idx)
+            self.assertEqual(len(res_inst["recommendations"]), 1)
+
+            # Taste learning: dislike Final Boss Theme for epic + favorite Farewell Piano
+            mm.mark_disliked(p_epic, "epic")
+            mm.toggle_favorite(p_sad)
+            mm.toggle_custom_vibe(p_sad, "epic")
+            res2 = mm.recommend_music(sc, index=idx)
+            self.assertEqual(res2["recommendations"][0]["track"]["title"], "Farewell Piano")
+
+            # Verify GUI dialog opens cleanly in Light & Dark Mode
+            import tkinter as tk
+            from mcsm import gui
+            mm.save_index(idx)
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_music_recommender(mode="moment", scene=sc, scene_title="Free the End", target={"title": "Free the End"})
+                    r_tk.update_idletasks()
+                finally:
+                    mm.stop_preview()
+                    r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
+            if old_loc is None:
+                os.environ.pop("LOCALAPPDATA", None)
+            else:
+                os.environ["LOCALAPPDATA"] = old_loc
+            shutil.rmtree(tmp, ignore_errors=True)

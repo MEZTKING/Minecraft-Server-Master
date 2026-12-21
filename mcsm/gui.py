@@ -206,6 +206,19 @@ BUTTON_TIPS = {
     "Create Split Parts": "Create a clean, pre-marked Flashback Safe Copy for each split time range (originals stay untouched).",
     "Browse .mcpr…": "Pick any ReplayMod .mcpr file from disk to convert into a native Flashback 1.21.5 Safe Copy.",
     "Convert to Flashback 1.21.5": "Convert the selected .mcpr recording into native Flashback 1.21.5 Safe Copy file(s) with mcsm-link events synced.",
+    "Suggest Music…": "Analyze this scene's mood & climax and recommend the best matching tracks from your local music library (F:\\Rakib\\Music) with instant audio preview, Drop-to-Climax alignment, and 1-click attach.",
+    "Scan / Refresh Library": "Scan your local music folders (cached after the first run) to extract BPM, energy, dynamics, climax/drop time, and vibe scores.",
+    "Add Folder…": "Add another local music folder to scan and include in recommendations.",
+    "↪ Continue Current Song": "Continue your last split/exported song seamlessly onto this Flashback clip at its exact handoff timestamp.",
+    "▶ Play Start": "Play a quick 15-second audio preview from the beginning of the selected song.",
+    "⚡ Play Drop": "Jump straight to the selected song's detected climax/drop and play a 15-second preview.",
+    "■ Stop": "Stop the currently playing audio preview.",
+    "★ Favorite": "Star or unstar the selected song (starred tracks get a boost in matching vibes).",
+    "+ Tag to Vibe": "Pin or unpin the selected song into the currently selected vibe so it always ranks near the top.",
+    "👎 Not for Vibe": "Hide/demote this song for the current vibe (won't affect other vibes).",
+    "Attach to Clip": "Attach the selected song onto this Flashback clip (protects Originals, optionally aligns the drop to the clip's climax, and learns your taste).",
+    "Open in Flashback + Attach": "Open this moment in Flashback (auto-converting .mcpr if needed) and automatically attach the selected song.",
+    "Add as Chapter Song": "Add the selected song as a continuous chapter song in your active Montage project.",
 }
 
 _DARK_ACTIVE = False
@@ -1879,6 +1892,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Convert .mcpr…", command=self._vid_convert_mcpr_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="Suggest Music…", command=self._vid_suggest_music).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Song Parts…", command=self._vid_song_parts_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
@@ -3226,6 +3240,7 @@ class App(ttk.Frame):
         menu.add_command(label="Convert .mcpr → Flashback 1.21.5…", command=self._vid_convert_mcpr_dialog)
         menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
+        menu.add_command(label="Suggest Music for this scene…", command=self._vid_suggest_music)
         menu.add_command(label="View all Song Parts…", command=self._vid_song_parts_dialog)
         menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
         menu.add_command(
@@ -3934,6 +3949,472 @@ class App(ttk.Frame):
 
         ttk.Button(brow, text="Convert to Flashback 1.21.5", command=_do_convert).pack(side="left")
         ttk.Button(brow, text="Close", command=win.destroy).pack(side="right")
+
+    def _vid_suggest_music(self) -> None:
+        """Open the Scene-Aware Soundtrack Recommender for the selected Flashback Studio clip."""
+        from . import fbpanel, music_match as mm
+        pick = self._vid_selected_panel()
+        if not pick:
+            messagebox.showinfo(APP_NAME, "Select a Flashback recording in the table first.")
+            return
+        doc = fbpanel.read_panel(pick["flashback"], pick["uuid"])
+        ed = fbpanel.editor_state_summary(pick["flashback"], pick["uuid"])
+        exp_start = int(ed.get("export_start") or 0)
+        exp_end = int(ed.get("export_end") or 0)
+        clip_dur = max(0.0, (exp_end - exp_start) / 20.0) if (exp_end > exp_start) else float((pick.get("total_ticks") or 0) / 20.0)
+        events = list(doc.get("events") or [])
+        moments_in = list(doc.get("moments") or [])
+        climax_sec = None
+        if moments_in:
+            best_m = max(moments_in, key=lambda x: float(x.get("score") or 0.0))
+            mt = int(best_m.get("tick") or 0)
+            if exp_end > exp_start and exp_start <= mt <= exp_end:
+                climax_sec = max(0.0, (mt - exp_start) / 20.0)
+            elif mt > 0:
+                climax_sec = mt / 20.0
+        elif events:
+            key_ev = next((e for e in events if e.get("kind") in ("death", "advancement")), events[0])
+            et = int(key_ev.get("tick") or 0)
+            if exp_end > exp_start and exp_start <= et <= exp_end:
+                climax_sec = max(0.0, (et - exp_start) / 20.0)
+
+        scene = mm.detect_scene_vibe(
+            title=pick.get("name") or pick.get("file") or "",
+            events=events + moments_in,
+            note=pick.get("note") or "",
+            clip_duration_sec=clip_dur,
+            climax_in_clip_sec=climax_sec,
+        )
+        self._open_music_recommender(mode="flashback", scene=scene, scene_title=pick.get("name") or pick.get("file") or "Replay", target=pick)
+
+    def _fm_suggest_music(self) -> None:
+        """Open the Scene-Aware Soundtrack Recommender for the selected Find Moments entry."""
+        from . import music_match as mm
+        m = self._fm_selected()
+        if m is None:
+            messagebox.showinfo(APP_NAME, "Select a moment in the list first.")
+            return
+        start_ms = int(m.get("start") or 0)
+        end_ms = int(m.get("end") or start_ms)
+        dur_s = max(15.0, (end_ms - start_ms) / 1000.0)
+        evs = list(m.get("events") or [])
+        climax_s = None
+        if evs:
+            top_ev = max(evs, key=lambda x: float(x.get("points") or 0.0))
+            climax_s = max(0.0, (int(top_ev.get("t") or start_ms) - start_ms) / 1000.0)
+        scene = mm.detect_scene_vibe(
+            title=m.get("title") or "",
+            tags=m.get("tags") or [],
+            mood=m.get("mood"),
+            events=evs,
+            clip_duration_sec=dur_s,
+            climax_in_clip_sec=climax_s if (climax_s is not None and climax_s > 1.0) else min(dur_s * 0.45, 25.0),
+        )
+        self._open_music_recommender(mode="moment", scene=scene, scene_title=m.get("title") or "Moment", target=m)
+
+    def _mon_suggest_music(self) -> None:
+        """Open the Scene-Aware Soundtrack Recommender for the active Montage project."""
+        from . import music_match as mm
+        if not self.mon_current:
+            messagebox.showinfo(APP_NAME, "Create or pick a Montage project first.")
+            return
+        clips = list(self.mon_current.get("clips") or [])
+        sel_idxs = []
+        if hasattr(self, "mon_tree"):
+            sel_idxs = [int(i) for i in self.mon_tree.selection() if str(i).isdigit()]
+        focus_clips = [clips[i] for i in sel_idxs if 0 <= i < len(clips)] if sel_idxs else clips
+        titles = " ".join(str(c.get("title") or "") for c in focus_clips[:20])
+        scene = mm.detect_scene_vibe(
+            title=f"{self.mon_current.get('name', 'Montage')} {titles}",
+            events=[{"text": str(c.get("title") or "")} for c in focus_clips[:30]],
+            clip_duration_sec=max(60.0, len(focus_clips) * 25.0),
+        )
+        span_info = (min(sel_idxs), max(sel_idxs)) if sel_idxs else (0, max(0, len(clips) - 1))
+        self._open_music_recommender(
+            mode="montage", scene=scene,
+            scene_title=f"Montage: {self.mon_current.get('name', 'Project')} (clips #{span_info[0] + 1}–#{span_info[1] + 1})",
+            target={"span": span_info},
+        )
+
+    def _open_music_recommender(self, *, mode: str, scene: dict, scene_title: str, target) -> None:
+        """Unified Scene-Aware Soundtrack Recommender dialog (Flashback Studio, Find Moments, and Montage)."""
+        from . import fbpanel, montage as mo_proj, music_match as mm
+
+        win = tk.Toplevel(self.root)
+        win.title("Suggest Music — Scene Soundtrack Matcher")
+        win.transient(self.root)
+        win.geometry("980x650")
+        win.minsize(820, 540)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        cancel_scan = threading.Event()
+
+        def _on_close() -> None:
+            cancel_scan.set()
+            mm.stop_preview()
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(4, weight=1)
+
+        # Row 0: Scene detection summary + Vibe override
+        hdr = ttk.Frame(outer)
+        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        hdr.columnconfigure(0, weight=1)
+        ttk.Label(hdr, text=f"Scene: {scene_title}", font=("Segoe UI", 10, "bold"),
+                  wraplength=650).grid(row=0, column=0, sticky="w")
+        ttk.Label(hdr, text=scene.get("reason") or "", foreground=pal.get("muted", "#5b687c"),
+                  wraplength=650).grid(row=1, column=0, sticky="w")
+
+        vibe_box = ttk.Frame(hdr)
+        vibe_box.grid(row=0, column=1, rowspan=2, sticky="e", padx=(10, 0))
+        ttk.Label(vibe_box, text="Vibe:").pack(side="left", padx=(0, 4))
+        vibe_labels = ["Auto (Detected)"] + [v["label"] for v in mm.VIBES]
+        vibe_ids = [""] + [v["id"] for v in mm.VIBES]
+        vibe_var = tk.StringVar(value="Auto (Detected)")
+        vibe_cb = ttk.Combobox(vibe_box, textvariable=vibe_var, state="readonly", width=28, values=vibe_labels)
+        vibe_cb.pack(side="left")
+
+        # Row 1: Music Library status + Scan / Add Folder
+        libbar = ttk.Frame(outer)
+        libbar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        libbar.columnconfigure(0, weight=1)
+        lib_status_var = tk.StringVar(value="Loading music index…")
+        ttk.Label(libbar, textvariable=lib_status_var, foreground=pal.get("muted", "#5b687c")).grid(row=0, column=0, sticky="w")
+        scan_btn = ttk.Button(libbar, text="Scan / Refresh Library")
+        scan_btn.grid(row=0, column=1, padx=(8, 4))
+        add_folder_btn = ttk.Button(libbar, text="Add Folder…")
+        add_folder_btn.grid(row=0, column=2)
+
+        # Row 2: Optional Continue Current Song banner (Flashback Studio mode)
+        cont_frame = ttk.LabelFrame(outer, text="Seamless Continuity Suggestion", padding=6)
+        cont_var = tk.StringVar(value="")
+        cont_lbl = ttk.Label(cont_frame, textvariable=cont_var, wraplength=740)
+        cont_lbl.pack(side="left", fill="x", expand=True)
+        cont_btn = ttk.Button(cont_frame, text="↪ Continue Current Song")
+        cont_btn.pack(side="right", padx=(8, 0))
+
+        # Row 3: Filters
+        flt = ttk.Frame(outer)
+        flt.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(flt, text="Category:").pack(side="left", padx=(0, 4))
+        cat_var = tk.StringVar(value="All")
+        cat_cb = ttk.Combobox(flt, textvariable=cat_var, state="readonly", width=14,
+                              values=["All", "Anime", "Game", "Movie", "Mainstream", "Rock / Hi-Fi", "Other"])
+        cat_cb.pack(side="left", padx=(0, 10))
+        unused_var = tk.BooleanVar(value=False)
+        instr_var = tk.BooleanVar(value=False)
+        fav_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(flt, text="Unused only", variable=unused_var).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(flt, text="Instrumental", variable=instr_var).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(flt, text="★ Favorites", variable=fav_var).pack(side="left", padx=(0, 10))
+        q_var = tk.StringVar(value="")
+        ttk.Entry(flt, textvariable=q_var, width=24).pack(side="left", fill="x", expand=True)
+
+        # Row 4: Ranked recommendations table
+        twrap = ttk.Frame(outer)
+        twrap.grid(row=4, column=0, sticky="nsew", pady=(0, 6))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        cols = ("match", "title", "artist", "cat", "bpm", "dur", "drop", "why")
+        tree = ttk.Treeview(twrap, columns=cols, show="headings", height=12, selectmode="browse")
+        for cid, hd, w, anc, st in (
+            ("match", "Match", 58, "center", False),
+            ("title", "Track Title", 220, "w", True),
+            ("artist", "Artist / Folder", 150, "w", False),
+            ("cat", "Category", 86, "w", False),
+            ("bpm", "BPM", 52, "e", False),
+            ("dur", "Len", 52, "e", False),
+            ("drop", "Drop @", 58, "e", False),
+            ("why", "Audio DNA & Status", 240, "w", True),
+        ):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, anchor=anc, stretch=st)
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        # Row 5: Audition & Taste Controls
+        aud = ttk.Frame(outer)
+        aud.grid(row=5, column=0, sticky="ew", pady=(0, 6))
+        play_status_var = tk.StringVar(value="Tip: Double-click any track to audition its Climax / Drop immediately!")
+        ttk.Button(aud, text="▶ Play Start", command=lambda: _audition(False)).pack(side="left", padx=(0, 4))
+        ttk.Button(aud, text="⚡ Play Drop", command=lambda: _audition(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 12))
+        ttk.Button(aud, text="★ Favorite", command=lambda: _taste("fav")).pack(side="left", padx=(0, 4))
+        ttk.Button(aud, text="+ Tag to Vibe", command=lambda: _taste("tag")).pack(side="left", padx=(0, 4))
+        ttk.Button(aud, text="👎 Not for Vibe", command=lambda: _taste("dislike")).pack(side="left", padx=(0, 10))
+        ttk.Label(aud, textvariable=play_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+
+        # Row 6: Primary action footer
+        foot = ttk.Frame(outer)
+        foot.grid(row=6, column=0, sticky="ew")
+        align_var = tk.BooleanVar(value=bool(scene.get("climax_in_clip_sec")))
+        align_lbl_var = tk.StringVar(value="Align song drop to scene climax")
+        if mode in ("flashback", "moment"):
+            ttk.Checkbutton(foot, textvariable=align_lbl_var, variable=align_var).pack(side="left", padx=(0, 12))
+
+        primary_lbl = {"flashback": "Attach to Clip", "moment": "Open in Flashback + Attach", "montage": "Add as Chapter Song"}[mode]
+        ttk.Button(foot, text=primary_lbl, command=lambda: _apply_selected()).pack(side="left")
+        ttk.Button(foot, text="Close", command=_on_close).pack(side="right")
+
+        state = {"index": mm.load_index(), "recs": [], "vibe_id": scene.get("primary", "adventure"), "cont": None, "scanning": False}
+
+        def _fmt_t(sec: float) -> str:
+            s = max(0, int(round(sec)))
+            return f"{s // 60}:{s % 60:02d}"
+
+        def _selected_rec() -> dict | None:
+            sel = tree.selection()
+            if not sel:
+                return None
+            idx_i = int(sel[0])
+            return state["recs"][idx_i] if 0 <= idx_i < len(state["recs"]) else None
+
+        def _update_align_label(_e=None) -> None:
+            rec = _selected_rec()
+            if rec and rec.get("align_offset_sec", 0.0) > 0.5:
+                align_lbl_var.set(f"Align drop ({_fmt_t(rec['drop_sec'])}) to climax -> start song @ {_fmt_t(rec['align_offset_sec'])}")
+            else:
+                align_lbl_var.set("Align song drop to scene climax (starts @ 0:00)")
+
+        def _refresh_list(*_a) -> None:
+            vi = vibe_cb.current()
+            v_over = vibe_ids[vi] if 0 <= vi < len(vibe_ids) else ""
+            yr = self.vid_year_var.get() if hasattr(self, "vid_year_var") else "All years"
+            res = mm.recommend_music(
+                scene,
+                vibe_override=v_over or None,
+                category_filter=cat_var.get(),
+                unused_only=bool(unused_var.get()),
+                instrumental_only=bool(instr_var.get()),
+                favorites_only=bool(fav_var.get()),
+                search=q_var.get(),
+                panel_rows=self.fb_panel_rows,
+                year=yr,
+                limit=60,
+                index=state["index"],
+            )
+            state["recs"] = res["recommendations"]
+            state["vibe_id"] = res["vibe_id"]
+            state["cont"] = res.get("continue_suggestion")
+
+            prefs = mm.load_prefs()
+            f_list = ", ".join(prefs.get("folders") or [])
+            if not state["scanning"]:
+                lib_status_var.set(f"Library: {res['total_indexed']} tracks indexed ({f_list}) · Showing top {len(state['recs'])} for {res['vibe_label']}")
+
+            if mode == "flashback" and state["cont"]:
+                cont_var.set(state["cont"]["summary"])
+                cont_frame.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+            else:
+                cont_frame.grid_forget()
+
+            # Update category filter dropdown with discovered categories
+            cats = sorted({(t.get("category") or "Other") for t in (state["index"].get("tracks") or {}).values()})
+            if cats:
+                cat_cb.configure(values=["All", *cats])
+
+            tree.delete(*tree.get_children())
+            for i, rec in enumerate(state["recs"]):
+                tr = rec["track"]
+                star = "★ " if rec["favorite"] else ""
+                tree.insert("", "end", iid=str(i), values=(
+                    f"{int(round(rec['score']))}%",
+                    star + (tr.get("title") or tr.get("name") or ""),
+                    tr.get("artist") or "—",
+                    tr.get("category") or "Other",
+                    f"{int(round(float(tr.get('bpm', 0))))}",
+                    _fmt_t(float(tr.get("duration_sec") or 0)),
+                    _fmt_t(float(rec.get("drop_sec") or 0)),
+                    rec["reasons"],
+                ))
+            if state["recs"]:
+                tree.selection_set("0")
+                _update_align_label()
+
+        def _audition(at_drop: bool) -> None:
+            rec = _selected_rec()
+            if not rec:
+                return
+            tr = rec["track"]
+            st = max(0.0, float(rec.get("drop_sec") or 0.0) - 2.0) if at_drop else 0.0
+            play_status_var.set(f"Decoding preview for '{tr['title'][:36]}' @ {_fmt_t(st)}…")
+
+            def _bg():
+                try:
+                    mm.preview_track(tr["path"], start_sec=st, duration_sec=15.0)
+                    win.after(0, lambda: play_status_var.set(f"Playing '{tr['title'][:36]}' @ {_fmt_t(st)} (15s preview)"))
+                except Exception as exc:
+                    win.after(0, lambda e=str(exc): play_status_var.set(f"Preview failed: {e}"))
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _taste(kind: str) -> None:
+            rec = _selected_rec()
+            if not rec:
+                return
+            fp = rec["track"]["path"]
+            vid = state["vibe_id"]
+            if kind == "fav":
+                st = mm.toggle_favorite(fp)
+                play_status_var.set(f"{'Starred' if st else 'Unstarred'} '{rec['track']['title'][:32]}'.")
+            elif kind == "tag":
+                st = mm.toggle_custom_vibe(fp, vid)
+                play_status_var.set(f"{'Pinned to' if st else 'Removed from'} {mm.VIBE_BY_ID[vid]['short']}.")
+            elif kind == "dislike":
+                mm.mark_disliked(fp, vid)
+                play_status_var.set(f"Demoted '{rec['track']['title'][:32]}' for {mm.VIBE_BY_ID[vid]['short']}.")
+            _refresh_list()
+
+        def _run_scan(force: bool = False) -> None:
+            if state["scanning"]:
+                return
+            state["scanning"] = True
+            scan_btn.configure(state="disabled")
+            lib_status_var.set("Scanning music library (first scan takes ~25s for 1,100 tracks; instant afterwards)…")
+
+            def _prog(done, total, msg):
+                win.after(0, lambda d=done, t=total, m_=msg: lib_status_var.set(f"Scanning {d}/{t} ({int(100 * d / max(1, t))}%) — {m_[:55]}"))
+
+            def _bg():
+                try:
+                    res = mm.scan_music_folders(force_rescan=force, workers=8, progress=_prog, cancel_event=cancel_scan)
+                    def _done():
+                        state["scanning"] = False
+                        state["index"] = res["index"]
+                        if win.winfo_exists():
+                            scan_btn.configure(state="normal")
+                            lib_status_var.set(f"Indexed {res['total']} tracks ({res['scanned']} new, {res['cached']} cached).")
+                            _refresh_list()
+                    win.after(0, _done)
+                except Exception as exc:
+                    def _err(e=str(exc)):
+                        state["scanning"] = False
+                        if win.winfo_exists():
+                            scan_btn.configure(state="normal")
+                            lib_status_var.set(f"Scan error: {e}")
+                    win.after(0, _err)
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _add_folder() -> None:
+            d = filedialog.askdirectory(parent=win, title="Choose a music folder to add")
+            if not d:
+                return
+            prefs = mm.load_prefs()
+            folders = list(prefs.get("folders") or [])
+            if all(os.path.normcase(x) != os.path.normcase(d) for x in folders):
+                folders.append(d)
+                prefs["folders"] = folders
+                mm.save_prefs(prefs)
+            _run_scan(force=False)
+
+        def _do_continue() -> None:
+            if mode != "flashback" or not target:
+                return
+            _on_close()
+            self._vid_continue_handoff()
+
+        def _apply_selected() -> None:
+            rec = _selected_rec()
+            if not rec:
+                messagebox.showinfo(APP_NAME, "Select a track from the list first.", parent=win)
+                return
+            tr = rec["track"]
+            song_path = tr["path"]
+            offset_s = float(rec.get("align_offset_sec") or 0.0) if align_var.get() else 0.0
+            mm.record_user_pick(song_path, state["vibe_id"])
+            _on_close()
+
+            if mode == "flashback":
+                pick = target
+                make_copy = False
+                if not pick.get("copy"):
+                    ans = messagebox.askyesnocancel(
+                        APP_NAME,
+                        f"'{pick['name']}' is an ORIGINAL replay.\n\n"
+                        "Make a safe copy first and attach the song to the copy instead? (Recommended)\n\n"
+                        "Yes = Make safe copy & attach song\nNo = Attach to this replay anyway\nCancel = Do nothing",
+                    )
+                    if ans is None:
+                        return
+                    make_copy = bool(ans)
+
+                def work(_data):
+                    fb, uid, rname = pick["flashback"], pick["uuid"], pick["name"]
+                    if make_copy:
+                        cp = fbpanel.make_safe_copy(fb, uid, label="music", data=self.data)
+                        uid, rname = cp["uuid"], cp["name"]
+                    mus = fbpanel.set_music(fb, uid, song_path, start=0.0, offset=offset_s, volume=0.55)
+                    return {"name": rname, "music": mus}
+
+                def after(res):
+                    self._vid_refresh_panels()
+                    self.log(f"Attached recommended song '{tr['title']}' @ {_fmt_t(offset_s)} to {res['name']}\n")
+                    messagebox.showinfo(APP_NAME, f"Attached '{tr['title']}' (@ {_fmt_t(offset_s)}) to:\n{res['name']}")
+
+                self._run(f"Attaching '{tr['title'][:28]}'…", work, after)
+                return
+
+            if mode == "moment":
+                m_obj = target
+                from . import moments as mo
+
+                def work(data):
+                    res = mo.watch_moment_in_flashback(data, m_obj, launch=False, say=print)
+                    if res.get("format") == "flashback" and res.get("uuid") and res.get("flashback"):
+                        fbpanel.set_music(res["flashback"], res["uuid"], song_path, start=0.0, offset=offset_s, volume=0.55)
+                        if res.get("installed") and res.get("instance"):
+                            try:
+                                ores = fbpanel.open_in_flashback(res["flashback"], res["file"], instance_name=res["instance"])
+                                res["started"] = ores.get("message")
+                            except Exception as exc:
+                                res["started"] = str(exc)
+                    return res
+
+                def after(res):
+                    self._vid_refresh_panels()
+                    msg = f"Opened '{res['name']}' in {res.get('instance') or 'Flashback'} with '{tr['title']}' attached (@ {_fmt_t(offset_s)})!"
+                    self.hist_status_var.set(msg)
+                    self.log(msg + "\n")
+
+                self._run(f"Opening moment with '{tr['title'][:24]}'…", work, after)
+                return
+
+            if mode == "montage" and self.mon_current:
+                s_idx, e_idx = target.get("span") or (0, max(0, len(self.mon_current.get("clips") or []) - 1))
+                self.mon_current["songs"].append(mo_proj.new_song(
+                    song_path, start_clip=s_idx, end_clip=e_idx, offset=offset_s, volume=0.9, fade_in=1.0, fade_out=2.0,
+                ))
+                mo_proj.save_project(self.mon_current)
+                self._mon_render_tables()
+                self.log(f"Added chapter song '{tr['title']}' to '{self.mon_current['name']}'.\n")
+
+        scan_btn.configure(command=lambda: _run_scan(force=False))
+        add_folder_btn.configure(command=_add_folder)
+        cont_btn.configure(command=_do_continue)
+        vibe_cb.bind("<<ComboboxSelected>>", _refresh_list)
+        cat_cb.bind("<<ComboboxSelected>>", _refresh_list)
+        for v_bool in (unused_var, instr_var, fav_var):
+            v_bool.trace_add("write", _refresh_list)
+        q_var.trace_add("write", _refresh_list)
+        tree.bind("<<TreeviewSelect>>", _update_align_label)
+        tree.bind("<Double-1>", lambda _e: _audition(True))
+
+        _refresh_list()
+        # Automatically trigger initial background scan if index is empty
+        if not (state["index"].get("tracks") or {}):
+            _run_scan(force=False)
 
     def _vid_equaliser_dialog(self) -> None:
         """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""
@@ -5222,6 +5703,7 @@ class App(ttk.Frame):
         acts = ttk.Frame(f)
         acts.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="Suggest Music…", command=self._fm_suggest_music).pack(side="left", padx=(0, 6))
         ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Maybe", command=lambda: self._fm_set_triage("maybe")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Skip", command=lambda: self._fm_set_triage("skip")).pack(side="left", padx=(0, 3))
@@ -5580,6 +6062,8 @@ class App(ttk.Frame):
                 command=lambda: self._fm_watch_flashback(prefer_flashback=False, trim_mcpr=False),
                 state="normal" if has_rec else "disabled",
             )
+        menu.add_separator()
+        menu.add_command(label="🎵 Suggest Music for this moment…", command=self._fm_suggest_music)
         menu.add_separator()
         menu.add_command(label="Keep (K)", command=lambda: self._fm_set_triage("keep"))
         menu.add_command(label="Maybe (M)", command=lambda: self._fm_set_triage("maybe"))
@@ -6197,6 +6681,7 @@ class App(ttk.Frame):
         ttk.Label(sact, text="Continuous Chapter Songs (span across clips seamlessly):",
                   font=("", 9, "bold")).pack(side="left", padx=(0, 8))
         ttk.Button(sact, text="+ Add chapter song…", command=self._mon_add_song).pack(side="left", padx=(0, 4))
+        ttk.Button(sact, text="Suggest Music…", command=self._mon_suggest_music).pack(side="left", padx=(0, 4))
         ttk.Button(sact, text="Remove song", command=self._mon_remove_song).pack(side="left")
 
         # Row 5: Chapter songs table
