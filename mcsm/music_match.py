@@ -237,7 +237,7 @@ def _clamp01(v: float) -> float:
     return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
 
 
-def _compute_audio_dna_from_pcm(raw_pcm: bytes, sr: int = 8000) -> dict:
+def _compute_audio_dna_from_pcm(raw_pcm: bytes, sr: int = 4000) -> dict:
     """Compute compact Audio DNA (BPM, energy, dynamics, brightness, climax/drop) from mono 16-bit PCM."""
     samples = array.array("h")
     n_bytes = (len(raw_pcm) // 2) * 2
@@ -259,27 +259,27 @@ def _compute_audio_dna_from_pcm(raw_pcm: bytes, sr: int = 8000) -> dict:
 
     dur_sec = n / float(sr)
 
-    # Frame analysis: ~32ms frames (256 samples @ 8 kHz => 31.25 fps)
-    hop = 256
+    # Frame analysis: ~32ms frames (128 samples @ 4 kHz => 31.25 fps)
+    hop = max(32, int(round(sr * 0.032)))
     n_frames = n // hop
     energies: list[float] = []
     zcr_sum = 0.0
     zcr_weight = 0.0
     total_sq = 0.0
+    step_s = 4 if hop >= 128 else 2
+    n_step = max(1, (hop - 1) // step_s)
 
     for fi in range(n_frames):
         off = fi * hop
         sq = 0.0
         zc = 0
         prev = samples[off]
-        # Stride by 2 inside frame for ~2x faster Python loop with accurate RMS & ZCR
-        for j in range(off + 2, off + hop, 2):
+        for j in range(off + step_s, off + hop, step_s):
             s = samples[j]
             sq += s * s
             if (s ^ prev) < 0:
                 zc += 1
             prev = s
-        n_step = hop // 2
         rms = math.sqrt(sq / n_step) / 32768.0
         energies.append(rms)
         total_sq += sq
@@ -287,7 +287,7 @@ def _compute_audio_dna_from_pcm(raw_pcm: bytes, sr: int = 8000) -> dict:
             zcr_sum += (zc / float(n_step)) * rms
             zcr_weight += rms
 
-    overall_rms = math.sqrt(total_sq / max(1, n_frames * (hop // 2))) / 32768.0
+    overall_rms = math.sqrt(total_sq / max(1, n_frames * n_step)) / 32768.0
     rms_db = 20.0 * math.log10(max(overall_rms, 1e-6))
 
     # Active frames (skip leading/trailing silence)
@@ -490,25 +490,25 @@ def analyze_track(path: str, roots: list[str] | None = None, ffmpeg_exe: str | N
     except OSError:
         return None
 
-    # Decode mono 8 kHz s16le PCM (capped at 7 minutes to stay ultra-fast on 1-hour mixes)
+    # Decode mono 4 kHz s16le PCM (capped at 4 min for ultra-fast full-library scanning)
     cmd = [
         exe, "-hide_banner", "-i", path,
-        "-t", "420", "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+        "-t", "240", "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
     ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, timeout=25, creationflags=_WIN_NO_WINDOW,
+            cmd, capture_output=True, timeout=20, creationflags=_WIN_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
 
     pcm = proc.stdout or b""
-    if len(pcm) < 4000:
+    if len(pcm) < 2000:
         return None
 
     stderr_txt = (proc.stderr or b"").decode("utf-8", "replace")
     meta = _parse_ffmpeg_meta(stderr_txt)
-    dna = _compute_audio_dna_from_pcm(pcm, sr=8000)
+    dna = _compute_audio_dna_from_pcm(pcm, sr=4000)
 
     # Read true full duration from ffmpeg stderr if track was > 7 min
     m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr_txt)
@@ -637,6 +637,12 @@ def scan_music_folders(
                     scanned_cnt += 1
                 else:
                     failed_cnt += 1
+                if scanned_cnt > 0 and scanned_cnt % 100 == 0:
+                    idx["tracks"] = dict(kept)
+                    try:
+                        save_index(idx)
+                    except OSError:
+                        pass
                 if progress and (done % 5 == 0 or done == total):
                     try:
                         progress(done, max(1, total), f"Analyzed {done}/{total}: {os.path.basename(fp)}")
