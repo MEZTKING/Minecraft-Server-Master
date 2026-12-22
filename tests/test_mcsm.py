@@ -8912,3 +8912,106 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 else:
                     os.environ[k] = v
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_recreate_missing_moment_mp4_and_world_stage(self):
+        import tkinter as tk
+        from mcsm import gui, nbt, recreate as rc
+
+        tmp = tempfile.mkdtemp()
+        try:
+            # 1. Build a mini library world with 1 backup (level.dat + playerdata) and 1 Discord screenshot
+            wdir = os.path.join(tmp, "Main_world")
+            bdir = os.path.join(wdir, "backups", "2025-04-21 17-50")
+            wsave = os.path.join(bdir, "Main_world")
+            pdir = os.path.join(wsave, "playerdata")
+            os.makedirs(pdir, exist_ok=True)
+            ts_moment = 1744987200000  # 2025-04-18 14:40 UTC
+            with open(os.path.join(bdir, "mcsm-backup.json"), "w", encoding="utf-8") as fh:
+                json.dump({"snapshot_ms": 1745254236000, "level_name": "Main_world", "version": "1.21.5", "seed": 123}, fh)
+            with open(os.path.join(bdir, "usercache.json"), "w", encoding="utf-8") as fh:
+                json.dump([{"name": "D_HumanCrafter", "uuid": "00000000-0000-0000-0000-000000000001"}], fh)
+            with open(os.path.join(wsave, "level.dat"), "wb") as fh:
+                fh.write(nbt.dumps({"Data": {"SpawnX": 12, "SpawnY": 68, "SpawnZ": -24}}, compress=True))
+            with open(os.path.join(pdir, "00000000-0000-0000-0000-000000000001.dat"), "wb") as fh:
+                fh.write(nbt.dumps({"Pos": [140.5, 71.0, -320.2], "Dimension": "minecraft:the_nether"}, compress=True))
+
+            # Fake Discord screenshot on the same day (1x1 valid PNG via ffmpeg or raw PNG bytes)
+            ddir = os.path.join(wdir, "discord", "media")
+            os.makedirs(ddir, exist_ok=True)
+            png_path = os.path.join(ddir, "shot1.png")
+            # Minimal valid 2x2 solid blue PNG
+            import zlib as _zlib
+            def _png_chunk(tag, payload):
+                return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", _zlib.crc32(tag + payload) & 0xFFFFFFFF)
+            ihdr = struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)
+            raw_scan = b"".join(b"\x00" + b"\x20\x60\xb0" * 4 for _ in range(4))
+            png_bytes = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", _zlib.compress(raw_scan)) + _png_chunk(b"IEND", b"")
+            with open(png_path, "wb") as fh:
+                fh.write(png_bytes)
+            from mcsm import discord_timeline as dt_mod
+            dt_mod.save_store(wdir, {"messages": [{"id": "d1", "ts_ms": ts_moment + 3600000, "author": "MEZTKING", "content": "First Nether!", "attachments": [{"kind": "image", "name": "shot1.png", "file": "media/shot1.png"}]}]})
+
+            moment = {
+                "id": "m-nether",
+                "title": "D_HumanCrafter: the first trip to the Nether on the server",
+                "start": ts_moment,
+                "end": ts_moment + 30000,
+                "players": ["D_HumanCrafter"],
+                "recordings": [],
+                "events": [
+                    {"t": ts_moment, "kind": "advancement", "player": "D_HumanCrafter", "text": "D_HumanCrafter has made the advancement [We Need to Go Deeper]"},
+                    {"t": ts_moment + 4000, "kind": "chat", "player": "D_HumanCrafter", "text": "WHOA we made it!"},
+                ],
+            }
+
+            ctx = rc.gather_moment_context(wdir, moment)
+            self.assertEqual(len(ctx["discord_images"]), 1)
+            self.assertIsNotNone(ctx["backup"])
+            self.assertEqual(ctx["backup"]["version"], "1.21.5")
+            self.assertEqual(ctx["coords"][0]["player"], "D_HumanCrafter")
+            self.assertIn("minecraft:the_nether", ctx["coords"][0]["tp_cmd"])
+            self.assertEqual(ctx["toast"]["kind"], "advancement")
+
+            # 2. Test staging world backup into a fake PrismLauncher Flashback instance (launch=False)
+            inst_fb = os.path.join(tmp, "Prism", "Flashback 1.21.5", "minecraft", "flashback")
+            os.makedirs(inst_fb, exist_ok=True)
+            sres = rc.stage_flashback_world(wdir, moment, instance_info={"path": inst_fb, "name": "Flashback 1.21.5", "mc": "1.21.5"}, launch=False)
+            self.assertTrue(os.path.isdir(sres["save_dir"]))
+            self.assertTrue(os.path.isfile(sres["script_path"]))
+            self.assertIn("We Need to Go Deeper", open(sres["script_path"], encoding="utf-8").read())
+
+            # 3. Test real ffmpeg MP4 rendering (both Ken Burns screenshot + Dark Memory Card)
+            if rc._find_ffmpeg():
+                out1 = os.path.join(tmp, "rec_kb.mp4")
+                r1 = rc.render_recreation_video(
+                    moment, out1, style="ken_burns", images=[png_path],
+                    duration_sec=4.0, fps=24, width=640, height=360,
+                    date_label=ctx["date_label"], script_lines=ctx["script"], toast=ctx["toast"],
+                )
+                self.assertTrue(os.path.isfile(r1["video"]))
+                self.assertGreater(os.path.getsize(r1["video"]), 2000)
+                self.assertEqual(r1["used_images"], 1)
+
+                out2 = os.path.join(tmp, "rec_dark.mp4")
+                r2 = rc.render_recreation_video(
+                    moment, out2, style="cinematic_dark",
+                    duration_sec=4.0, fps=24, width=640, height=360,
+                    date_label=ctx["date_label"], script_lines=ctx["script"], toast=ctx["toast"],
+                )
+                self.assertTrue(os.path.isfile(r2["video"]))
+                self.assertGreater(os.path.getsize(r2["video"]), 2000)
+
+            # 4. Light & Dark Mode Tk UI smoke test for Re-create Moment Studio dialog
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_recreate_moment_dialog(moment)
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

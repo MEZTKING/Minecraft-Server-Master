@@ -261,6 +261,15 @@ BUTTON_TIPS = {
     "🛡 Copyright Test Plan": "Send every unique song in this Master Plan straight into the Copyright Test Video Maker.",
     "📄 Export Shot Sheet…": "Export a clean, printable Production Shot Sheet (.html or .md) with timestamps, song splits, camera directions, and YouTube status.",
     "Generate Master Plan": "Build a complete Master Plan draft right now using the selected story arc and options.",
+    "🎬 Re-create…": "Re-create a moment that has no recording — either render an instant 1080p cinematic MP4 (using nearby Discord screenshots + live Minecraft chat/advancement overlay + music) or stage the closest world backup in Flashback to film it live.",
+    "+ Add Image(s)…": "Add one or more screenshots or images from disk for the Ken Burns re-creation backdrop.",
+    "Remove Image": "Remove the selected screenshot from the re-creation backdrop list.",
+    "Clear Images": "Clear all backdrop images (uses a clean stylized Minecraft memory card instead).",
+    "Pick Song…": "Choose a background song file from disk for this re-creation clip.",
+    "Clear Song": "Remove the background song (renders with a clean silent audio track).",
+    "🎬 Render Re-creation Clip (.mp4)": "Render a ready-to-edit 1080p H.264 MP4 re-creation clip with smooth Ken Burns motion, Minecraft event/chat overlay, and optional music.",
+    "Copy /tp Command": "Copy the exact Minecraft teleport command (extracted from the closest backup's playerdata) to your clipboard.",
+    "🌍 Stage World Copy in Flashback": "Safely copy the closest server world backup into your PrismLauncher Flashback instance's saves/ folder (originals untouched) with a filming script + /tp command.",
 }
 
 _DARK_ACTIVE = False
@@ -6599,6 +6608,7 @@ class App(ttk.Frame):
         acts = ttk.Frame(f)
         acts.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="🎬 Re-create…", command=self._fm_recreate_moment).pack(side="left", padx=(0, 6))
         ttk.Button(acts, text="Suggest Music…", command=self._fm_suggest_music).pack(side="left", padx=(0, 6))
         ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Maybe", command=lambda: self._fm_set_triage("maybe")).pack(side="left", padx=(0, 3))
@@ -6959,6 +6969,10 @@ class App(ttk.Frame):
                 state="normal" if has_rec else "disabled",
             )
         menu.add_separator()
+        menu.add_command(
+            label="🎬 Re-create this moment (MP4 or Flashback World Stage)…" if not has_rec else "🎬 Re-create / Archive Card…",
+            command=self._fm_recreate_moment,
+        )
         menu.add_command(label="🎵 Suggest Music for this moment…", command=self._fm_suggest_music)
         menu.add_separator()
         menu.add_command(label="Keep (K)", command=lambda: self._fm_set_triage("keep"))
@@ -6979,7 +6993,15 @@ class App(ttk.Frame):
             messagebox.showinfo(APP_NAME, "Select a moment first.")
             return
         if not m.get("recordings"):
-            messagebox.showinfo(APP_NAME, "No playable Flashback or ReplayMod recording covers this moment.")
+            go_rec = messagebox.askyesno(
+                APP_NAME,
+                f"No Flashback or ReplayMod recording covers:\n'{m.get('title', 'this moment')}'\n\n"
+                "Open Re-create Moment Studio to either:\n"
+                "• Render an instant 1080p MP4 re-creation (Discord screenshots + live Minecraft event feed + music), OR\n"
+                "• Stage the closest world backup in Flashback so you can film it live?",
+            )
+            if go_rec:
+                self._open_recreate_moment_dialog(m)
             return
         from . import moments as mo
 
@@ -7008,6 +7030,363 @@ class App(ttk.Frame):
             self._vid_refresh_panels()
 
         self._run(f"Opening '{m['title'][:30]}'…", work, after)
+
+    def _fm_recreate_moment(self) -> None:
+        m = self._fm_selected()
+        if m is None:
+            messagebox.showinfo(APP_NAME, "Select a moment in the table first (untick 'Rec only' to see moments without recordings).")
+            return
+        self._open_recreate_moment_dialog(m)
+
+    def _open_recreate_moment_dialog(self, moment: dict, *, plan_item: dict | None = None) -> None:
+        """Unified Re-create Moment Studio: Instant 1080p MP4 Re-creation + In-Game Flashback World Stage."""
+        from . import copyright_test as cpy, masterplan as mp_mod, montage as mo_proj, music_match as mm, recreate as rc
+
+        world_dir = self._vid_world_dir() or ""
+        ctx = rc.gather_moment_context(world_dir, moment, data=self.data)
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Re-create Moment Studio — {(moment.get('title') or 'Moment')[:48]}")
+        win.transient(self.root)
+        win.geometry("900x670")
+        win.minsize(760, 560)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        # Header summary
+        hdr = ttk.Frame(outer)
+        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        hdr.columnconfigure(0, weight=1)
+        ttk.Label(
+            hdr,
+            text=f"Re-creating: {moment.get('title') or 'Moment'}",
+            font=("Segoe UI", 10, "bold"), wraplength=840,
+        ).grid(row=0, column=0, sticky="w")
+        pls = ", ".join(moment.get("players") or []) or "Server"
+        d_cnt = len(ctx["discord_images"])
+        bk_txt = f"Closest backup: {ctx['backup']['backup_name']} (MC {ctx['backup']['version'] or '?'})" if ctx["backup"] else "No world backup found"
+        ttk.Label(
+            hdr,
+            text=f"Date: {ctx['date_label'] or '—'}  ·  Players: {pls}  ·  Nearby Discord screenshots: {d_cnt}  ·  {bk_txt}",
+            foreground=pal.get("muted", "#5b687c"), wraplength=840,
+        ).grid(row=1, column=0, sticky="w")
+
+        nb = ttk.Notebook(outer)
+        nb.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
+
+        # ── TAB 1: Instant Cinematic Re-creation Clip (.mp4) ──
+        t_mp4 = ttk.Frame(nb, padding=10)
+        t_mp4.columnconfigure(1, weight=1)
+        t_mp4.rowconfigure(4, weight=1)
+        nb.add(t_mp4, text="🎬 Instant Re-creation Clip (.mp4)")
+
+        ttk.Label(t_mp4, text="Visual style:").grid(row=0, column=0, sticky="w", pady=4)
+        st_labels = [lbl for _, lbl in rc.STYLE_OPTIONS]
+        st_ids = [sid for sid, _ in rc.STYLE_OPTIONS]
+        default_st = st_labels[0] if ctx["discord_images"] else st_labels[1]
+        style_var = tk.StringVar(value=default_st)
+        style_cb = ttk.Combobox(t_mp4, textvariable=style_var, state="readonly", values=st_labels)
+        style_cb.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(t_mp4, text="Title text:").grid(row=1, column=0, sticky="w", pady=4)
+        title_var = tk.StringVar(value=moment.get("title") or "Server Memory")
+        ttk.Entry(t_mp4, textvariable=title_var).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(t_mp4, text="Subtitle / Caption:").grid(row=2, column=0, sticky="w", pady=4)
+        sub_var = tk.StringVar(value=f"Players: {pls}" if pls != "Server" else "Main_world Archive")
+        ttk.Entry(t_mp4, textvariable=sub_var).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        opt_r = ttk.Frame(t_mp4)
+        opt_r.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 6))
+        ttk.Label(opt_r, text="Duration (s):").pack(side="left", padx=(0, 4))
+        dur_var = tk.DoubleVar(value=max(10.0, min(24.0, 12.0 + len(ctx["discord_images"][:4]) * 3.0)))
+        ttk.Spinbox(opt_r, from_=5, to=60, width=5, textvariable=dur_var).pack(side="left", padx=(0, 12))
+        badge_var = tk.BooleanVar(value=True)
+        chat_var = tk.BooleanVar(value=True)
+        add_mon_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_r, text="Show 'RE-CREATION' badge", variable=badge_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(opt_r, text="Show live Minecraft chat / event feed", variable=chat_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(opt_r, text="Add .mp4 to active Montage", variable=add_mon_var).pack(side="left")
+
+        # Backdrop screenshots list (pre-populated with nearby Discord screenshots!)
+        img_box = ttk.LabelFrame(t_mp4, text="Backdrop Screenshots (auto-matched from Discord ±3 days; Ken Burns zoom/pan)", padding=6)
+        img_box.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
+        img_box.columnconfigure(0, weight=1)
+        img_box.rowconfigure(0, weight=1)
+
+        img_list: list[dict] = list(ctx["discord_images"][:6])
+        img_tree = ttk.Treeview(img_box, columns=("name", "when", "author", "delta"), show="headings", height=6, selectmode="extended")
+        for cid, hd, w, st in (("name", "Screenshot File", 280, True), ("when", "Date", 120, False), ("author", "Author / Source", 130, False), ("delta", "Time Diff", 90, False)):
+            img_tree.heading(cid, text=hd)
+            img_tree.column(cid, width=w, stretch=st)
+        img_tree.grid(row=0, column=0, sticky="nsew")
+        isb = ttk.Scrollbar(img_box, orient="vertical", command=img_tree.yview)
+        isb.grid(row=0, column=1, sticky="ns")
+        img_tree.configure(yscrollcommand=isb.set)
+
+        def _ref_imgs() -> None:
+            img_tree.delete(*img_tree.get_children())
+            for i, im in enumerate(img_list):
+                dh = im.get("delta_hours")
+                d_txt = f"{dh:.1f}h away" if isinstance(dh, (int, float)) else "Custom"
+                img_tree.insert("", "end", iid=str(i), values=(im.get("name") or os.path.basename(im["path"]), im.get("date_str") or "—", im.get("author") or "Custom", d_txt))
+
+        def _add_imgs() -> None:
+            fs = filedialog.askopenfilenames(
+                parent=win, title="Add Screenshot(s) for Re-creation Backdrop",
+                filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("All files", "*.*")],
+            )
+            if fs:
+                for fp in fs:
+                    img_list.append({"path": os.path.abspath(fp), "name": os.path.basename(fp), "author": "Custom", "date_str": "—", "delta_hours": None})
+                style_var.set(st_labels[0])
+                _ref_imgs()
+
+        def _rem_imgs() -> None:
+            drop = {int(i) for i in img_tree.selection() if str(i).isdigit()}
+            if drop:
+                img_list[:] = [im for idx_i, im in enumerate(img_list) if idx_i not in drop]
+                _ref_imgs()
+
+        ib = ttk.Frame(img_box)
+        ib.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        ttk.Button(ib, text="+ Add Image(s)…", command=_add_imgs).pack(side="left", padx=(0, 4))
+        ttk.Button(ib, text="Remove Image", command=_rem_imgs).pack(side="left", padx=(0, 4))
+        ttk.Button(ib, text="Clear Images", command=lambda: (img_list.clear(), _ref_imgs())).pack(side="left")
+        _ref_imgs()
+
+        # Optional soundtrack row
+        s_box = ttk.LabelFrame(t_mp4, text="Optional Background Music", padding=6)
+        s_box.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        s_box.columnconfigure(0, weight=1)
+        song_path_var = tk.StringVar(value=(plan_item.get("song_file") or "") if isinstance(plan_item, dict) else "")
+        song_disp_var = tk.StringVar(value=cpy.clean_song_title(song_path_var.get()) if song_path_var.get() else "No song (silent AAC — add chapter music in Montage later)")
+        song_off_var = tk.DoubleVar(value=float(plan_item.get("song_offset_sec") or 0.0) if isinstance(plan_item, dict) else 0.0)
+        ttk.Label(s_box, textvariable=song_disp_var).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ttk.Label(s_box, text="Start @ (s):").grid(row=0, column=1, padx=(0, 3))
+        ttk.Spinbox(s_box, from_=0, to=600, width=6, textvariable=song_off_var).grid(row=0, column=2, padx=(0, 6))
+
+        def _pick_song_file() -> None:
+            fp = filedialog.askopenfilename(
+                parent=win, title="Choose background song for Re-creation Clip",
+                filetypes=[("Audio", "*.mp3 *.flac *.wav *.ogg *.m4a *.opus *.aac"), ("All files", "*.*")],
+            )
+            if fp:
+                song_path_var.set(fp)
+                song_disp_var.set(cpy.clean_song_title(fp))
+
+        def _suggest_song_for_rec() -> None:
+            sc = mm.detect_scene_vibe(
+                title=title_var.get(),
+                tags=moment.get("tags") or [],
+                mood=moment.get("mood"),
+                events=moment.get("events") or [],
+                clip_duration_sec=float(dur_var.get() or 16.0),
+            )
+
+            def _picked(sp: str, stitle: str, off_s: float) -> None:
+                song_path_var.set(sp)
+                song_disp_var.set(stitle)
+                song_off_var.set(round(off_s, 1))
+
+            self._open_music_recommender(mode="masterplan", scene=sc, scene_title=title_var.get(), target={"on_pick": _picked})
+
+        s_btns = ttk.Frame(s_box)
+        s_btns.grid(row=0, column=3, sticky="e")
+        ttk.Button(s_btns, text="Pick Song…", command=_pick_song_file).pack(side="left", padx=(0, 4))
+        ttk.Button(s_btns, text="Suggest Music…", command=_suggest_song_for_rec).pack(side="left", padx=(0, 4))
+        ttk.Button(s_btns, text="Clear Song", command=lambda: (song_path_var.set(""), song_disp_var.set("No song (silent AAC)"))).pack(side="left")
+
+        r_bar = ttk.Frame(t_mp4)
+        r_bar.grid(row=6, column=0, columnspan=2, sticky="ew")
+        mp4_status_var = tk.StringVar(value="Renders 1080p 30fps H.264 + AAC MP4 directly into your Montage Clips folder.")
+        ttk.Label(r_bar, textvariable=mp4_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+
+        def _do_render_mp4() -> None:
+            clips_dir = mo_proj.project_clips_folder(self.mon_current)
+            os.makedirs(clips_dir, exist_ok=True)
+            dtag = (ctx["date_label"][:10] if ctx["date_label"] else "archive")
+            def_name = rc._safe_filename(f"Recreation - {dtag} - {title_var.get()}", max_len=64) + ".mp4"
+            out_p = filedialog.asksaveasfilename(
+                parent=win, title="Save Re-creation Clip (.mp4)",
+                initialdir=clips_dir, initialfile=def_name,
+                defaultextension=".mp4", filetypes=[("MP4 video", "*.mp4")],
+            )
+            if not out_p:
+                return
+            si = style_cb.current()
+            sid = st_ids[si] if 0 <= si < len(st_ids) else "cinematic_dark"
+            imgs_p = [im["path"] for im in img_list]
+            if sid == "ken_burns" and not imgs_p:
+                sid = "cinematic_dark"
+
+            def _prog(msg: str) -> None:
+                win.after(0, lambda m_=msg: mp4_status_var.set(m_))
+
+            def work(_d):
+                return rc.render_recreation_video(
+                    moment, out_p,
+                    style=sid,
+                    images=imgs_p,
+                    duration_sec=float(dur_var.get() or 16.0),
+                    title_override=title_var.get().strip(),
+                    subtitle_override=sub_var.get().strip(),
+                    date_label=ctx["date_label"],
+                    script_lines=ctx["script"],
+                    toast=ctx["toast"],
+                    show_badge=bool(badge_var.get()),
+                    show_chat_feed=bool(chat_var.get()),
+                    song_path=song_path_var.get().strip(),
+                    song_offset_sec=float(song_off_var.get() or 0.0),
+                    progress=_prog,
+                )
+
+            def after(res):
+                mp4_status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB, {res['duration_sec']}s)!")
+                self.log(f"Rendered Re-creation MP4: {res['video']} ({res['size_mb']} MB)\n")
+                if add_mon_var.get() and self.mon_current:
+                    self.mon_current["clips"].append(mo_proj.new_clip(
+                        title=f"[Re-creation] {title_var.get().strip()}",
+                        date=ctx["date_label"],
+                        video_path=res["video"],
+                        notes=f"MCSM Re-creation ({res['used_images']} screenshot(s))",
+                        done=True,
+                    ))
+                    mo_proj.save_project(self.mon_current)
+                    self._mon_render_tables()
+                if isinstance(plan_item, dict) and getattr(self, "mp_current", None):
+                    plan_item["done"] = True
+                    plan_item["notes"] = f"Re-created MP4: {os.path.basename(res['video'])}"
+                    mp_mod.save_plan(self.mp_current)
+                    self._mp_render()
+                if messagebox.askyesno(
+                    APP_NAME,
+                    f"Re-creation clip ready!\n\nFile: {res['video']}\nLength: {res['duration_sec']}s ({res['size_mb']} MB)\n\n"
+                    "Open in Explorer now?",
+                    parent=win,
+                ):
+                    show_in_folder(res["video"])
+
+            self._run(f"Rendering Re-creation MP4…", work, after)
+
+        ttk.Button(r_bar, text="🎬 Render Re-creation Clip (.mp4)", command=_do_render_mp4).pack(side="right")
+
+        # ── TAB 2: Stage World Backup in Flashback (Film Live Re-enactment / Pan) ──
+        t_stg = ttk.Frame(nb, padding=10)
+        t_stg.columnconfigure(1, weight=1)
+        t_stg.rowconfigure(3, weight=1)
+        nb.add(t_stg, text="🌍 Stage World Backup in Flashback (Film Live)")
+
+        bk = ctx.get("backup")
+        ttk.Label(
+            t_stg,
+            text="Safely copies the closest server world backup into your PrismLauncher Flashback saves/ folder (originals stay untouched), "
+                 "extracts exact player coordinates from playerdata, writes a filming script, and launches Flashback so you can record a live re-enactment or pan!",
+            wraplength=840,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        ttk.Label(t_stg, text="Closest server backup:").grid(row=1, column=0, sticky="w", pady=4)
+        bk_desc = (
+            f"{bk['backup_name']}  ·  World: {bk['level_name']}  ·  MC {bk['version'] or '?'}  ({bk['delta_days']:+.1f} days from moment)"
+            if bk else "No world backup found in this library."
+        )
+        ttk.Label(t_stg, text=bk_desc, font=("Segoe UI", 9, "bold")).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        ttk.Label(t_stg, text="Flashback instance:").grid(row=2, column=0, sticky="w", pady=4)
+        all_insts = ctx.get("all_instances") or []
+        inst_labels = [f"{fb.get('name') or fb['path']}  (MC {fb.get('mc') or '?'})" for fb in all_insts]
+        matched = ctx.get("matched_instance")
+        def_i = next((i for i, fb in enumerate(all_insts) if matched and fb["path"] == matched["path"]), 0) if all_insts else -1
+        inst_var = tk.StringVar(value=inst_labels[def_i] if def_i >= 0 else "No PrismLauncher Flashback instance found")
+        inst_cb = ttk.Combobox(t_stg, textvariable=inst_var, state="readonly", values=inst_labels)
+        inst_cb.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        # Teleport commands + chronological event script preview
+        sc_box = ttk.LabelFrame(t_stg, text="Player Coordinates (/tp Commands) & Exact Moment Script", padding=6)
+        sc_box.grid(row=3, column=0, columnspan=2, sticky="nsew", pady=(6, 8))
+        sc_box.columnconfigure(0, weight=1)
+        sc_box.rowconfigure(0, weight=1)
+        sc_txt = tk.Text(sc_box, wrap="word", font=("Consolas", 9),
+                         bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"))
+        sc_txt.grid(row=0, column=0, sticky="nsew")
+        sc_sb = ttk.Scrollbar(sc_box, orient="vertical", command=sc_txt.yview)
+        sc_sb.grid(row=0, column=1, sticky="ns")
+        sc_txt.configure(yscrollcommand=sc_sb.set)
+
+        tp_default = ctx["coords"][0]["tp_cmd"] if ctx["coords"] else "/gamemode spectator"
+        preview_lines = ["TELEPORT COMMANDS (from backup playerdata):"]
+        if ctx["coords"]:
+            for c in ctx["coords"]:
+                preview_lines.append(f"  {c['player']:18s} ->  {c['tp_cmd']}")
+        else:
+            preview_lines.append("  (No playerdata coords found; start at World Spawn)")
+        preview_lines += ["", "EXACT SERVER LOG EVENTS TO RE-CREATE:"]
+        for ev in ctx["script"]:
+            preview_lines.append(f"  +{ev['offset_sec']:5.1f}s  {ev['display']}")
+        sc_txt.insert("1.0", "\n".join(preview_lines))
+
+        stg_bar = ttk.Frame(t_stg)
+        stg_bar.grid(row=4, column=0, columnspan=2, sticky="ew")
+        launch_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(stg_bar, text="Launch PrismLauncher after staging", variable=launch_var).pack(side="left", padx=(0, 8))
+
+        def _copy_tp() -> None:
+            win.clipboard_clear()
+            win.clipboard_append(tp_default)
+            stg_status_var.set(f"Copied: {tp_default}")
+
+        def _do_stage_world() -> None:
+            if not bk:
+                messagebox.showinfo(APP_NAME, "No world backup is available to stage in this library.", parent=win)
+                return
+            ii = inst_cb.current()
+            if ii < 0 or ii >= len(all_insts):
+                messagebox.showinfo(APP_NAME, "No PrismLauncher Flashback instance detected.", parent=win)
+                return
+            inst = all_insts[ii]
+
+            def _prog(msg: str) -> None:
+                win.after(0, lambda m_=msg: stg_status_var.set(m_))
+
+            def work(_d):
+                return rc.stage_flashback_world(
+                    world_dir, moment, instance_info=inst, data=self.data,
+                    launch=bool(launch_var.get()), progress=_prog,
+                )
+
+            def after(res):
+                win.clipboard_clear()
+                win.clipboard_append(res["tp_cmd"])
+                msg = f"Staged '{res['save_name']}' in {res['instance']} — /tp command copied to clipboard!"
+                stg_status_var.set(msg)
+                self.log(msg + "\n")
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"World stage ready in {res['instance']}!\n\n"
+                    f"Singleplayer save: {res['save_name']}\n"
+                    f"Based on backup: {res['backup_name']} (MC {res['mc_version'] or '?'})\n"
+                    f"Teleport command (copied to clipboard!):\n  {res['tp_cmd']}\n\n"
+                    "Open Singleplayer -> choose this world -> paste /tp -> hit Flashback Record!",
+                    parent=win,
+                )
+
+            self._run("Staging world backup copy for Flashback…", work, after)
+
+        ttk.Button(stg_bar, text="Copy /tp Command", command=_copy_tp).pack(side="left", padx=(0, 6))
+        ttk.Button(stg_bar, text="🌍 Stage World Copy in Flashback", command=_do_stage_world).pack(side="right")
+
+        stg_status_var = tk.StringVar(value="")
+        foot = ttk.Frame(outer)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Label(foot, textvariable=stg_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        add_button_tips(win)
 
     def _fm_send_to_montage(self) -> None:
         from datetime import datetime
@@ -8512,6 +8891,9 @@ class App(ttk.Frame):
         if m_match is None:
             m_match = next((m for m in moms if (m.get("title") or "").strip().lower() == (it.get("title") or "").strip().lower()), None)
         if m_match is not None and self.data is not None:
+            if not m_match.get("recordings"):
+                self._open_recreate_moment_dialog(m_match, plan_item=it)
+                return
             from . import moments as mo_mod
 
             def work(data):
@@ -8531,12 +8913,14 @@ class App(ttk.Frame):
             self._run(f"Opening moment '{it['title'][:28]}' in Flashback…", work, after)
             return
 
-        messagebox.showinfo(
-            APP_NAME,
-            f"'{it.get('title')}' is a Custom / Planned shot ({r['kind_label']}).\n\n"
-            "Camera / Direction:\n"
-            f"{it.get('camera_notes') or 'Record or open any base replay in Flashback, frame this shot, then link it here.'}",
-        )
+        synth_moment = {
+            "id": it.get("id") or "custom",
+            "title": it.get("title") or "Custom Shot",
+            "players": [],
+            "start": 0,
+            "events": [{"t": 0, "kind": "moment", "player": "", "text": it.get("camera_notes") or it.get("title") or ""}],
+        }
+        self._open_recreate_moment_dialog(synth_moment, plan_item=it)
 
     def _mp_export_sheet(self) -> None:
         import webbrowser
