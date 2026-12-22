@@ -8828,6 +8828,26 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             moved = cpy.move_in_queue(s_hype, -1)
             self.assertEqual(os.path.basename(moved[0]), "Blow Me Away.flac")
 
+            # Verify Ignore / Un-ignore hides songs from library & queue cleanly and restores on demand
+            cpy.set_ignored([s_hype], ignored=True)
+            self.assertTrue(cpy.is_ignored(s_hype))
+            visible_after_ign = [r["title"] for r in cpy.list_library_tracks(music_index=idx)]
+            self.assertNotIn("Blow Me Away", visible_after_ign)
+            ignored_only = [r["title"] for r in cpy.list_library_tracks(music_index=idx, status_filter="ignored")]
+            self.assertEqual(ignored_only, ["Blow Me Away"])
+            cpy.set_ignored([s_hype], ignored=False)
+            self.assertFalse(cpy.is_ignored(s_hype))
+
+            # Verify AudioPlayer seek / skip / volume persistence
+            pl = mm.AudioPlayer()
+            pl.load(s_chill, title="Dawn Breeze", duration_sec=210.0, drop_sec=80.0)
+            self.assertEqual(pl.seek(45.0), 45.0)
+            self.assertEqual(pl.skip(10.0), 55.0)
+            self.assertEqual(pl.skip(-20.0), 35.0)
+            self.assertEqual(pl.set_volume(28.0), 28.0)
+            pl.stop()
+            self.assertEqual(pl.current_position(), 0.0)
+
             # 3. Auto-build Master Plan with fake Flashback edits + moments + peaceful outro
             fb_dir = os.path.join(tmp, "fb_replays")
             os.makedirs(fb_dir, exist_ok=True)

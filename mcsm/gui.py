@@ -270,6 +270,11 @@ BUTTON_TIPS = {
     "🎬 Render Re-creation Clip (.mp4)": "Render a ready-to-edit 1080p H.264 MP4 re-creation clip with smooth Ken Burns motion, Minecraft event/chat overlay, and optional music.",
     "Copy /tp Command": "Copy the exact Minecraft teleport command (extracted from the closest backup's playerdata) to your clipboard.",
     "🌍 Stage World Copy in Flashback": "Safely copy the closest server world backup into your PrismLauncher Flashback instance's saves/ folder (originals untouched) with a filming script + /tp command.",
+    "⏮ -10s": "Jump back 10 seconds in the currently loaded song.",
+    "▶ Play": "Play or resume the selected song from the current timeline slider position.",
+    "⏸ Pause": "Pause playback at the current timestamp so you can resume right here.",
+    "+10s ⏭": "Jump forward 10 seconds in the currently loaded song.",
+    "⚡ Drop": "Jump straight to this song's detected climax / beat drop timestamp.",
 }
 
 _DARK_ACTIVE = False
@@ -4756,16 +4761,25 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         win.title("Copyright Test Video Maker — Music Library & YouTube Content ID Checker")
         win.transient(self.root)
-        win.geometry("1240x710")
-        win.minsize(960, 560)
+        win.geometry("1240x760")
+        win.minsize(980, 600)
         pal = _DARK if _DARK_ACTIVE else _LIGHT
         win.configure(bg=pal["bg"])
 
         def _on_close() -> None:
             try:
-                mm.stop_preview()
+                if q_state.get("tick_job"):
+                    win.after_cancel(q_state["tick_job"])
+                    q_state["tick_job"] = None
             except Exception:
                 pass
+            try:
+                player.stop()
+            except Exception:
+                try:
+                    mm.stop_preview()
+                except Exception:
+                    pass
             if win.winfo_exists():
                 win.destroy()
 
@@ -4813,7 +4827,7 @@ class App(ttk.Frame):
         lib_st_var = tk.StringVar(value="All statuses")
         lib_st_cb = ttk.Combobox(
             lflt2, textvariable=lib_st_var, state="readonly", width=16,
-            values=["All statuses", "Untested only", "✅ Safe", "⚠ Claimed", "🌍 Region-Blocked", "🚫 Blocked"],
+            values=["All statuses", "Untested only", "✅ Safe", "⚠ Claimed", "🌍 Region-Blocked", "🚫 Blocked", "🙈 Ignored"],
         )
         lib_st_cb.pack(side="left", padx=(0, 8))
         ttk.Label(lflt2, text="Sort:").pack(side="left", padx=(0, 4))
@@ -4868,41 +4882,8 @@ class App(ttk.Frame):
         lbtns.grid(row=3, column=0, sticky="ew")
         ttk.Button(lbtns, text="+ Add to Queue", command=lambda: _add_lib_sel()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 6))
-        ttk.Button(lbtns, text="▶ Preview", command=lambda: _preview_sel()).pack(side="left", padx=(0, 3))
-        ttk.Button(lbtns, text="■ Stop", command=lambda: mm.stop_preview()).pack(side="left", padx=(0, 6))
         ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
-
-        pvol_row = ttk.Frame(lib_box)
-        pvol_row.grid(row=4, column=0, sticky="ew", pady=(5, 0))
-        pvol_row.columnconfigure(1, weight=1)
-        ttk.Label(pvol_row, text="Preview Vol (smooth dB):").grid(row=0, column=0, sticky="w", padx=(0, 6))
-        cpy_vol_var = tk.DoubleVar(value=mm.get_preview_volume_pct())
-        cpy_vol_lbl_var = tk.StringVar(value="")
-
-        def _fmt_cvol(pct_v: float) -> str:
-            g, db = mm.preview_volume_gain(pct_v)
-            return "Muted" if g <= 0.0 else f"{pct_v:.0f}% ({db:.0f} dB)"
-
-        cpy_vol_lbl_var.set(_fmt_cvol(cpy_vol_var.get()))
-
-        def _on_cpy_vol_drag(val=None) -> None:
-            cpy_vol_lbl_var.set(_fmt_cvol(float(cpy_vol_var.get())))
-
-        def _on_cpy_vol_release(_e=None) -> None:
-            p = mm.set_preview_volume_pct(cpy_vol_var.get())
-            cpy_vol_lbl_var.set(_fmt_cvol(p))
-            if mm.is_preview_playing() and q_state.get("last_preview"):
-                lp = q_state["last_preview"]
-                threading.Thread(
-                    target=lambda: mm.preview_track(lp, start_sec=0.0, duration_sec=15.0, volume_pct=p),
-                    daemon=True,
-                ).start()
-
-        cpy_vol_scale = ttk.Scale(pvol_row, from_=0.0, to=100.0, length=260, variable=cpy_vol_var, command=_on_cpy_vol_drag)
-        cpy_vol_scale.grid(row=0, column=1, sticky="ew", padx=(0, 6))
-        cpy_vol_scale.bind("<ButtonRelease-1>", _on_cpy_vol_release)
-        ttk.Label(pvol_row, textvariable=cpy_vol_lbl_var, width=14).grid(row=0, column=2, sticky="e")
 
         # ── RIGHT PANE: Test Queue, Verdict Controls, Video Builder & Tracklist ──
         q_box = ttk.LabelFrame(pane, text="YouTube Test Video Queue & Tracklist", padding=6)
@@ -4972,8 +4953,50 @@ class App(ttk.Frame):
                          bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"))
         tl_txt.grid(row=0, column=0, sticky="ew")
 
+        # ── AUDIO PLAYER BAR (Full-Track Scrubbable Timeline + Transport + Smooth Perceptual dB Volume) ──
+        player = mm.AudioPlayer()
+        p_box = ttk.LabelFrame(outer, text="Music Player (Scrub anywhere · Right-click any song for Ignore / Add / Delete)", padding=(8, 5))
+        p_box.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        p_box.columnconfigure(0, weight=1)
+
+        p_top = ttk.Frame(p_box)
+        p_top.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(p_top, text="⏮ -10s", width=7, command=lambda: _player_skip(-10.0)).pack(side="left", padx=(0, 3))
+        play_btn = ttk.Button(p_top, text="▶ Play", width=9, command=lambda: _player_toggle())
+        play_btn.pack(side="left", padx=(0, 3))
+        ttk.Button(p_top, text="■ Stop", width=7, command=lambda: _player_stop()).pack(side="left", padx=(0, 3))
+        ttk.Button(p_top, text="+10s ⏭", width=7, command=lambda: _player_skip(10.0)).pack(side="left", padx=(0, 3))
+        ttk.Button(p_top, text="⚡ Drop", width=7, command=lambda: _player_jump_drop()).pack(side="left", padx=(0, 10))
+        now_lbl_var = tk.StringVar(value="Select a song and press ▶ Play (or Space) — drag the slider below to scrub anywhere.")
+        ttk.Label(p_top, textvariable=now_lbl_var, font=("Segoe UI", 9, "bold")).pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        ttk.Label(p_top, text="Vol:").pack(side="left", padx=(0, 4))
+        cpy_vol_var = tk.DoubleVar(value=mm.get_preview_volume_pct())
+        cpy_vol_lbl_var = tk.StringVar(value="")
+
+        def _fmt_cvol(pct_v: float) -> str:
+            g, db = mm.preview_volume_gain(pct_v)
+            return "Muted" if g <= 0.0 else f"{pct_v:.0f}% ({db:.0f} dB)"
+
+        cpy_vol_lbl_var.set(_fmt_cvol(cpy_vol_var.get()))
+        cpy_vol_scale = ttk.Scale(p_top, from_=0.0, to=100.0, length=180, variable=cpy_vol_var,
+                                  command=lambda _v=None: cpy_vol_lbl_var.set(_fmt_cvol(float(cpy_vol_var.get()))))
+        cpy_vol_scale.pack(side="left", padx=(0, 5))
+        ttk.Label(p_top, textvariable=cpy_vol_lbl_var, width=13).pack(side="left")
+
+        p_seek_row = ttk.Frame(p_box)
+        p_seek_row.grid(row=1, column=0, sticky="ew")
+        p_seek_row.columnconfigure(1, weight=1)
+        pos_lbl_var = tk.StringVar(value="00:00")
+        dur_lbl_var = tk.StringVar(value="00:00")
+        seek_var = tk.DoubleVar(value=0.0)
+        ttk.Label(p_seek_row, textvariable=pos_lbl_var, font=("Consolas", 9), width=6).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        seek_scale = ttk.Scale(p_seek_row, from_=0.0, to=180.0, variable=seek_var)
+        seek_scale.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        ttk.Label(p_seek_row, textvariable=dur_lbl_var, font=("Consolas", 9), width=6).grid(row=0, column=2, sticky="e")
+
         foot = ttk.Frame(outer)
-        foot.grid(row=2, column=0, sticky="ew")
+        foot.grid(row=3, column=0, sticky="ew")
         ttk.Button(foot, text="Copy Tracklist", command=lambda: _copy_tl()).pack(side="left", padx=(0, 5))
         ttk.Button(foot, text="Open YouTube Studio", command=lambda: webbrowser.open(cpy.YOUTUBE_UPLOAD_URL)).pack(side="left", padx=(0, 5))
         ttk.Button(foot, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="left", padx=(0, 10))
@@ -4988,6 +5011,8 @@ class App(ttk.Frame):
             "lib_rows": [],
             "lib_rev": False,
             "last_focus": "lib",
+            "dragging_seek": False,
+            "tick_job": None,
         }
 
         def _cap_sec() -> float | None:
@@ -5033,6 +5058,7 @@ class App(ttk.Frame):
                 "⚠ Claimed": cpy.STATUS_CLAIMED,
                 "🌍 Region-Blocked": cpy.STATUS_REGION_BLOCKED,
                 "🚫 Blocked": cpy.STATUS_BLOCKED,
+                "🙈 Ignored": "ignored",
             }
             v_val = lib_vibe_var.get()
             rows = cpy.list_library_tracks(
@@ -5127,20 +5153,243 @@ class App(ttk.Frame):
             _refresh_all()
             status_var.set(f"Queued {len(picked)} untested song(s) fitting neatly under 14 minutes!")
 
-        def _preview_sel() -> None:
+        def _track_meta(path: str) -> tuple[str, float, float]:
+            ap = os.path.abspath(path)
+            nk = os.path.normcase(ap)
+            tr = (q_state["index"].get("tracks") or {}).get(nk)
+            if isinstance(tr, dict):
+                title = str(tr.get("title") or cpy.clean_song_title(ap))
+                dur = float(tr.get("duration_sec") or 0.0) or float(q_state["durs"].get(ap) or 0.0)
+                drop = float(tr.get("drop_sec") or 0.0)
+                return title, dur, drop
+            return cpy.clean_song_title(ap), float(q_state["durs"].get(ap) or 0.0), 0.0
+
+        def _active_selected_path() -> str:
             sels = _selected_q_paths() if q_state["last_focus"] == "q" else _selected_lib_paths()
             if not sels:
                 sels = _selected_lib_paths() or _selected_q_paths()
-            if not sels:
-                status_var.set("Select a song first to preview it.")
+            return sels[0] if sels else ""
+
+        def _sync_player_ui() -> None:
+            if not win.winfo_exists():
                 return
+            pos = player.current_position()
+            dur = max(1.0, float(player.duration_sec or 1.0))
+            if not q_state["dragging_seek"]:
+                seek_scale.configure(to=dur)
+                seek_var.set(min(dur, pos))
+                pos_lbl_var.set(cpy.format_yt_timestamp(pos))
+            dur_lbl_var.set(cpy.format_yt_timestamp(player.duration_sec or 0.0))
+            play_btn.configure(text="⏸ Pause" if player.playing else "▶ Play")
+
+        def _schedule_tick() -> None:
+            if q_state.get("tick_job"):
+                try:
+                    win.after_cancel(q_state["tick_job"])
+                except Exception:
+                    pass
+                q_state["tick_job"] = None
+            if win.winfo_exists() and player.playing:
+                _sync_player_ui()
+                q_state["tick_job"] = win.after(200, _schedule_tick)
+            elif win.winfo_exists():
+                _sync_player_ui()
+
+        def _play_path(path: str, *, start_sec: float | None = 0.0) -> None:
+            if not path or not os.path.isfile(path):
+                status_var.set("Select a song first to play it.")
+                return
+            title, dur, drop = _track_meta(path)
+            player.load(path, title=title, duration_sec=dur, drop_sec=drop)
             pvol = mm.set_preview_volume_pct(cpy_vol_var.get())
-            q_state["last_preview"] = sels[0]
+            player.volume_pct = pvol
+            now_lbl_var.set(f"Loading: {player.title[:48]}…")
+
+            def _bg():
+                try:
+                    pos = player.play(start_sec=start_sec)
+                    def _ok():
+                        if win.winfo_exists():
+                            now_lbl_var.set(f"♪ {player.title[:54]}")
+                            status_var.set(f"Playing '{player.title[:36]}' @ {cpy.format_yt_timestamp(pos)} ({_fmt_cvol(pvol)})")
+                            _schedule_tick()
+                    self.root.after(0, _ok)
+                except Exception as exc:
+                    def _err(e=str(exc)):
+                        if win.winfo_exists():
+                            now_lbl_var.set("Playback error")
+                            status_var.set(f"Preview error: {e}")
+                            _sync_player_ui()
+                    self.root.after(0, _err)
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _player_toggle(_e=None) -> None:
+            sel_p = _active_selected_path()
+            if player.playing:
+                if sel_p and os.path.abspath(sel_p) != player.track_path:
+                    _play_path(sel_p, start_sec=0.0)
+                else:
+                    pos = player.pause()
+                    _sync_player_ui()
+                    status_var.set(f"Paused '{player.title[:36]}' @ {cpy.format_yt_timestamp(pos)}")
+                return
+            if sel_p and os.path.abspath(sel_p) != player.track_path:
+                _play_path(sel_p, start_sec=0.0)
+            elif player.track_path and os.path.isfile(player.track_path):
+                _play_path(player.track_path, start_sec=None)
+            elif sel_p:
+                _play_path(sel_p, start_sec=0.0)
+            else:
+                status_var.set("Click any song in the Library or Queue first.")
+
+        def _player_stop() -> None:
+            player.stop()
+            _sync_player_ui()
+            status_var.set("Stopped.")
+
+        def _player_skip(delta: float) -> None:
+            if not player.track_path:
+                sel_p = _active_selected_path()
+                if not sel_p:
+                    return
+                title, dur, drop = _track_meta(sel_p)
+                player.load(sel_p, title=title, duration_sec=dur, drop_sec=drop)
+            target = max(0.0, min(max(0.0, (player.duration_sec or 0.0) - 0.5), player.current_position() + delta))
+            if player.playing:
+                _play_path(player.track_path, start_sec=target)
+            else:
+                player.seek(target)
+                _sync_player_ui()
+
+        def _player_jump_drop() -> None:
+            sel_p = _active_selected_path() or player.track_path
+            if not sel_p:
+                status_var.set("Select a song first to jump to its drop.")
+                return
+            title, dur, drop = _track_meta(sel_p)
+            start_d = max(0.0, drop - 2.0) if drop > 2.0 else max(0.0, (dur or 60.0) * 0.35)
+            _play_path(sel_p, start_sec=start_d)
+
+        def _on_seek_press(_e=None) -> None:
+            q_state["dragging_seek"] = True
+
+        def _on_seek_drag(_v=None) -> None:
+            if q_state["dragging_seek"]:
+                pos_lbl_var.set(cpy.format_yt_timestamp(float(seek_var.get())))
+
+        def _on_seek_release(_e=None) -> None:
+            q_state["dragging_seek"] = False
+            target = float(seek_var.get())
+            if not player.track_path:
+                sel_p = _active_selected_path()
+                if not sel_p:
+                    return
+                title, dur, drop = _track_meta(sel_p)
+                player.load(sel_p, title=title, duration_sec=dur, drop_sec=drop)
+            if player.playing:
+                _play_path(player.track_path, start_sec=target)
+            else:
+                player.seek(target)
+                _sync_player_ui()
+
+        def _on_cpy_vol_release(_e=None) -> None:
+            p = mm.set_preview_volume_pct(cpy_vol_var.get())
+            cpy_vol_lbl_var.set(_fmt_cvol(p))
+            player.volume_pct = p
+            if player.playing and player.track_path:
+                cur_pos = player.current_position()
+                _play_path(player.track_path, start_sec=cur_pos)
+
+        seek_scale.configure(command=_on_seek_drag)
+        seek_scale.bind("<ButtonPress-1>", _on_seek_press)
+        seek_scale.bind("<ButtonRelease-1>", _on_seek_release)
+        cpy_vol_scale.bind("<ButtonRelease-1>", _on_cpy_vol_release)
+
+        def _ignore_paths(paths_in: list[str], ignore_flag: bool = True) -> None:
+            if not paths_in:
+                return
+            cpy.set_ignored(paths_in, ignored=ignore_flag)
+            _refresh_all()
+            verb = "Ignored (hidden from library)" if ignore_flag else "Restored to library"
+            status_var.set(f"{verb}: {len(paths_in)} song(s). Use Verdict -> '🙈 Ignored' to view/restore anytime.")
+
+        def _delete_paths(paths_in: list[str]) -> None:
+            if not paths_in:
+                return
+            preview_names = "\n".join(f"• {os.path.basename(p)}" for p in paths_in[:8])
+            if len(paths_in) > 8:
+                preview_names += f"\n…and {len(paths_in) - 8} more"
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"Move {len(paths_in)} audio file(s) to the Windows Recycle Bin?\n\n"
+                f"{preview_names}\n\n"
+                "(You can restore deleted files from your Recycle Bin if needed; use 'Ignore' instead if you only want to hide them inside MCSM.)",
+                parent=win,
+            ):
+                return
+            deleted_n = 0
+            errs: list[str] = []
+            for p in paths_in:
+                if player.track_path and os.path.normcase(os.path.abspath(p)) == os.path.normcase(player.track_path):
+                    _player_stop()
+                try:
+                    cpy.delete_music_file(p)
+                    deleted_n += 1
+                except Exception as exc:
+                    errs.append(f"{os.path.basename(p)}: {exc}")
+            q_state["index"] = mm.load_index()
+            _refresh_cats()
+            _refresh_all()
+            if errs:
+                messagebox.showwarning(APP_NAME, "Some files could not be moved to Recycle Bin:\n" + "\n".join(errs[:5]), parent=win)
+            if deleted_n:
+                status_var.set(f"Moved {deleted_n} song file(s) to Recycle Bin.")
+
+        def _show_context_menu(ev, which: str) -> None:
+            tv = lib_tree if which == "lib" else tree
+            iid = tv.identify_row(ev.y)
+            if iid and iid not in tv.selection():
+                tv.selection_set(iid)
+            q_state["last_focus"] = which
+            sels = _selected_lib_paths() if which == "lib" else _selected_q_paths()
+            if not sels:
+                return
+            first = sels[0]
+            cdb = cpy.load_db()
+            q_set = {os.path.normcase(os.path.abspath(x)) for x in (cdb.get("queue") or [])}
+            in_q = os.path.normcase(os.path.abspath(first)) in q_set
+            is_ign = cpy.is_ignored(first, cdb)
+            menu = tk.Menu(win, tearoff=0)
+            menu.add_command(label="▶ Play from Start", command=lambda: _play_path(first, start_sec=0.0))
+            menu.add_command(label="⚡ Play from Drop", command=lambda: _player_jump_drop())
+            menu.add_separator()
+            if which == "lib":
+                if in_q:
+                    menu.add_command(label="➖ Remove from Test Queue", command=lambda: (cpy.remove_from_queue(sels), _refresh_all()))
+                else:
+                    menu.add_command(label="➕ Add to Test Queue", command=lambda: _add_lib_sel())
+            else:
+                menu.add_command(label="▲ Move Up in Queue", command=lambda: _move_q(-1))
+                menu.add_command(label="▼ Move Down in Queue", command=lambda: _move_q(1))
+                menu.add_command(label="➖ Remove from Test Queue", command=lambda: _remove_sel())
+            menu.add_separator()
+            menu.add_command(label="✅ Mark Safe", command=lambda: _mark("safe"))
+            menu.add_command(label="⚠ Mark Claimed (OK)", command=lambda: _mark("claimed"))
+            menu.add_command(label="🌍 Mark Region-Blocked…", command=lambda: _mark("region_blocked"))
+            menu.add_command(label="🚫 Mark Blocked (Worldwide)", command=lambda: _mark("blocked"))
+            menu.add_command(label="Clear Verdict", command=lambda: _mark(""))
+            menu.add_separator()
+            if is_ign:
+                menu.add_command(label="👁 Un-ignore (Show in Library)", command=lambda: _ignore_paths(sels, False))
+            else:
+                menu.add_command(label="🙈 Ignore (Hide from Library & Suggest)", command=lambda: _ignore_paths(sels, True))
+            menu.add_command(label="📂 Show File in Explorer", command=lambda: show_in_folder(first))
+            menu.add_command(label="🗑 Delete File (Move to Recycle Bin)…", command=lambda: _delete_paths(sels))
             try:
-                mm.preview_track(sels[0], start_sec=0.0, duration_sec=15.0, volume_pct=pvol)
-                status_var.set(f"Playing 15s preview: {cpy.clean_song_title(sels[0])} ({_fmt_cvol(pvol)})")
-            except Exception as exc:
-                status_var.set(f"Preview error: {exc}")
+                menu.tk_popup(ev.x_root, ev.y_root)
+            finally:
+                menu.grab_release()
 
         def _rescan_lib() -> None:
             status_var.set("Scanning music folders…")
@@ -5309,9 +5558,23 @@ class App(ttk.Frame):
 
             self._run(f"Building Copyright Test Video ({len(paths)} songs)…", work, after)
 
+        def _on_select_song(which: str) -> None:
+            q_state["last_focus"] = which
+            sel_p = _active_selected_path()
+            if sel_p and not player.playing:
+                title, dur, drop = _track_meta(sel_p)
+                player.load(sel_p, title=title, duration_sec=dur, drop_sec=drop)
+                now_lbl_var.set(f"Ready: {player.title[:54]}")
+                _sync_player_ui()
+
         lib_tree.bind("<Double-1>", _add_lib_sel)
-        lib_tree.bind("<<TreeviewSelect>>", lambda _e: q_state.__setitem__("last_focus", "lib"))
-        tree.bind("<<TreeviewSelect>>", lambda _e: q_state.__setitem__("last_focus", "q"))
+        lib_tree.bind("<Button-3>", lambda e: _show_context_menu(e, "lib"))
+        tree.bind("<Button-3>", lambda e: _show_context_menu(e, "q"))
+        tree.bind("<Double-1>", lambda _e: _play_path(_active_selected_path(), start_sec=0.0))
+        lib_tree.bind("<<TreeviewSelect>>", lambda _e: _on_select_song("lib"))
+        tree.bind("<<TreeviewSelect>>", lambda _e: _on_select_song("q"))
+        lib_tree.bind("<space>", lambda _e: (_player_toggle(), "break")[1])
+        tree.bind("<space>", lambda _e: (_player_toggle(), "break")[1])
         lib_q_var.trace_add("write", _refresh_lib)
         for cb in (lib_cat_cb, lib_vibe_cb, lib_st_cb, lib_sort_cb):
             cb.bind("<<ComboboxSelected>>", _refresh_lib)

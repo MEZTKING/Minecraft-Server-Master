@@ -896,6 +896,8 @@ def recommend_music(
             continue
 
         c_info = cpy.get_status(fp, cpy_db)
+        if cpy.is_ignored(fp, cpy_db):
+            continue
         c_st = c_info["status"]
         if hide_blocked and c_st == cpy.STATUS_BLOCKED:
             continue
@@ -1116,10 +1118,10 @@ def preview_track(
     track_path: str,
     *,
     start_sec: float = 0.0,
-    duration_sec: float = 15.0,
+    duration_sec: float | None = 15.0,
     volume_pct: float | None = None,
 ) -> str:
-    """Render a short 15s WAV snippet via ``ffmpeg`` at perceptual preview volume and play via ``winsound``."""
+    """Render a WAV snippet (or full remaining track if ``duration_sec is None``) via ``ffmpeg`` and play via ``winsound``."""
     stop_preview()
     if not os.path.isfile(track_path):
         raise FileNotFoundError(f"Audio file not found: {track_path}")
@@ -1133,16 +1135,22 @@ def preview_track(
     fd, wav_path = tempfile.mkstemp(prefix="mcsm-prev-", suffix=".wav")
     os.close(fd)
     ss = max(0.0, float(start_sec))
-    dur = max(3.0, min(30.0, float(duration_sec)))
-    af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.5, dur - 0.8):.2f}:d=0.75"
-    cmd = [
-        exe, "-y", "-hide_banner", "-loglevel", "error",
-        "-ss", f"{ss:.2f}", "-t", f"{dur:.2f}", "-i", track_path,
+    cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ss:.2f}"]
+    if duration_sec is not None:
+        dur = max(1.0, min(600.0, float(duration_sec)))
+        cmd += ["-t", f"{dur:.2f}"]
+        af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.15,afade=t=out:st={max(0.3, dur - 0.6):.2f}:d=0.55"
+    else:
+        dur = 600.0
+        cmd += ["-t", "600"]
+        af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.12"
+    cmd += [
+        "-i", track_path,
         "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
         "-af", af_chain,
         wav_path,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, creationflags=_WIN_NO_WINDOW)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=25, creationflags=_WIN_NO_WINDOW)
     if res.returncode != 0 or not os.path.isfile(wav_path):
         try:
             os.remove(wav_path)
@@ -1158,3 +1166,103 @@ def preview_track(
             import winsound
             winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
     return wav_path
+
+
+class AudioPlayer:
+    """Seekable full-track audio player for MCSM dialogs (play/pause, scrub timeline, -10s/+10s, drop jump, live dB volume)."""
+
+    def __init__(self) -> None:
+        self.track_path: str = ""
+        self.title: str = ""
+        self.duration_sec: float = 0.0
+        self.drop_sec: float = 0.0
+        self.volume_pct: float = get_preview_volume_pct()
+        self._pos_base: float = 0.0
+        self._started_mono: float = 0.0
+        self.playing: bool = False
+        self.paused: bool = False
+        self._gen: int = 0
+
+    def load(self, track_path: str, *, title: str = "", duration_sec: float = 0.0, drop_sec: float = 0.0) -> None:
+        ap = os.path.abspath(track_path)
+        if ap != self.track_path:
+            self.stop()
+            self.track_path = ap
+            self.title = title or os.path.splitext(os.path.basename(ap))[0]
+            if duration_sec and duration_sec > 0:
+                self.duration_sec = float(duration_sec)
+            else:
+                from . import copyright_test as cpy
+                self.duration_sec = float(cpy.probe_duration_sec(ap) or 180.0)
+            self.drop_sec = max(0.0, min(self.duration_sec, float(drop_sec or 0.0)))
+            self._pos_base = 0.0
+
+    def current_position(self) -> float:
+        if not self.playing:
+            return max(0.0, min(self.duration_sec or 0.0, self._pos_base))
+        elapsed = max(0.0, time.monotonic() - self._started_mono)
+        pos = self._pos_base + elapsed
+        if self.duration_sec > 0 and pos >= self.duration_sec:
+            self.playing = False
+            self.paused = False
+            self._pos_base = self.duration_sec
+            return self.duration_sec
+        return pos
+
+    def play(self, start_sec: float | None = None) -> float:
+        if not self.track_path or not os.path.isfile(self.track_path):
+            raise FileNotFoundError("Load a valid audio track first.")
+        if start_sec is not None:
+            pos = max(0.0, min(max(0.0, self.duration_sec - 0.5), float(start_sec)))
+        else:
+            pos = self._pos_base
+            if self.duration_sec > 0 and pos >= self.duration_sec - 0.5:
+                pos = 0.0
+        self._gen += 1
+        preview_track(self.track_path, start_sec=pos, duration_sec=None, volume_pct=self.volume_pct)
+        self._pos_base = pos
+        self._started_mono = time.monotonic()
+        self.playing = True
+        self.paused = False
+        return pos
+
+    def pause(self) -> float:
+        if self.playing:
+            self._pos_base = self.current_position()
+            self.playing = False
+            self.paused = True
+            stop_preview()
+        return self._pos_base
+
+    def toggle_play(self) -> bool:
+        if self.playing:
+            self.pause()
+            return False
+        self.play()
+        return True
+
+    def seek(self, sec: float) -> float:
+        pos = max(0.0, min(max(0.0, self.duration_sec - 0.25) if self.duration_sec > 0 else max(0.0, sec), float(sec)))
+        if self.playing:
+            return self.play(start_sec=pos)
+        self._pos_base = pos
+        return pos
+
+    def skip(self, delta_sec: float) -> float:
+        return self.seek(self.current_position() + float(delta_sec))
+
+    def set_volume(self, pct: float, *, live_apply: bool = False) -> float:
+        p = set_preview_volume_pct(pct)
+        self.volume_pct = p
+        if live_apply and self.playing:
+            pos = self.current_position()
+            self.play(start_sec=pos)
+        return p
+
+    def stop(self) -> None:
+        self._gen += 1
+        stop_preview()
+        self.playing = False
+        self.paused = False
+        self._pos_base = 0.0
+        self._started_mono = 0.0

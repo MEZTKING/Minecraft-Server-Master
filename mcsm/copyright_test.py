@@ -62,11 +62,12 @@ def load_db() -> dict:
         if isinstance(d, dict):
             d.setdefault("statuses", {})
             d.setdefault("queue", [])
+            d.setdefault("ignored", [])
             d.setdefault("last_video", "")
             return d
     except (OSError, ValueError):
         pass
-    return {"statuses": {}, "queue": [], "last_video": ""}
+    return {"statuses": {}, "queue": [], "ignored": [], "last_video": ""}
 
 
 def save_db(db: dict) -> str:
@@ -176,6 +177,112 @@ def clear_queue() -> None:
     save_db(db)
 
 
+def is_ignored(path_or_name: str, db: dict | None = None) -> bool:
+    """Return True if *path_or_name* is on the user's ignored/hidden music list."""
+    d = db if db is not None else load_db()
+    ign = set(d.get("ignored") or [])
+    if not ign:
+        return False
+    return (_norm_key(path_or_name) in ign) or (_base_key(path_or_name) in ign)
+
+
+def set_ignored(paths: list[str], ignored: bool = True) -> list[str]:
+    """Add or remove *paths* from the ignored/hidden music list (never touches files on disk)."""
+    db = load_db()
+    ign = set(db.get("ignored") or [])
+    drop_q: set[str] = set()
+    for p in paths:
+        if not p:
+            continue
+        kf = _norm_key(p)
+        kb = _base_key(p)
+        if ignored:
+            if kf:
+                ign.add(kf)
+                drop_q.add(kf)
+            if kb:
+                ign.add(kb)
+        else:
+            ign.discard(kf)
+            ign.discard(kb)
+    db["ignored"] = sorted(ign)
+    if ignored and drop_q:
+        db["queue"] = [
+            q for q in (db.get("queue") or [])
+            if _norm_key(q) not in drop_q
+        ]
+    save_db(db)
+    return db["ignored"]
+
+
+def delete_music_file(path: str) -> dict:
+    """Move *path* safely to the OS Recycle Bin (recoverable on Windows) and clean up MCSM queues & index."""
+    ap = os.path.abspath(path)
+    if not os.path.isfile(ap):
+        raise FileNotFoundError(f"Audio file not found: {ap}")
+
+    # Stop preview in case this exact file was playing
+    try:
+        from . import music_match as mm
+        mm.stop_preview()
+    except Exception:
+        pass
+
+    recycled = False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", ctypes.c_uint16),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 3
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+        op = _SHFILEOPSTRUCTW()
+        op.wFunc = FO_DELETE
+        op.pFrom = ap + "\0\0"
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if rc != 0 or op.fAnyOperationsAborted or os.path.exists(ap):
+            raise OSError(f"Could not move '{os.path.basename(ap)}' to Recycle Bin (code {rc}).")
+        recycled = True
+    else:
+        os.remove(ap)
+
+    # Clean up queue, statuses, ignored, and music index cache
+    db = load_db()
+    kf, kb = _norm_key(ap), _base_key(ap)
+    db["queue"] = [q for q in (db.get("queue") or []) if _norm_key(q) != kf]
+    (db.get("statuses") or {}).pop(kf, None)
+    (db.get("statuses") or {}).pop(kb, None)
+    db["ignored"] = [x for x in (db.get("ignored") or []) if x not in (kf, kb)]
+    save_db(db)
+
+    try:
+        from . import music_match as mm
+        idx = mm.load_index()
+        tracks = idx.get("tracks") or {}
+        if kf in tracks:
+            tracks.pop(kf, None)
+            mm.save_index(idx)
+    except Exception:
+        pass
+
+    return {"deleted": ap, "recycled": recycled}
+
+
 def move_in_queue(path: str, delta: int) -> list[str]:
     """Move *path* up (delta < 0) or down (delta > 0) in the test queue."""
     db = load_db()
@@ -212,6 +319,7 @@ def list_library_tracks(
     status_filter: str = "all",
     sort_by: str = "cat_title",
     reverse: bool = False,
+    include_ignored: bool = False,
 ) -> list[dict]:
     """Return all music library tracks merged with YouTube verdicts, filtered & sorted for 1-click queueing."""
     from . import music_match as mm
@@ -258,6 +366,13 @@ def list_library_tracks(
         bpm = float(tr.get("bpm") or 0.0)
         st_info = get_status(p, cdb)
         st = st_info["status"]
+        ign = is_ignored(p, cdb)
+
+        if st_flt == "ignored":
+            if not ign:
+                continue
+        elif not include_ignored and ign:
+            continue
 
         if cat_low and cat_low not in ("all", "all categories") and cat.lower() != cat_low:
             continue
@@ -282,9 +397,11 @@ def list_library_tracks(
             "category": cat,
             "top_vibe": top_vibe,
             "duration_sec": dur,
+            "drop_sec": float(tr.get("drop_sec") or 0.0),
             "bpm": bpm,
             "status": st,
-            "status_label": st_info["label"],
+            "status_label": ("🙈 Ignored" if ign else st_info["label"]),
+            "ignored": ign,
             "in_queue": os.path.normcase(ap) in q_keys,
         })
 
