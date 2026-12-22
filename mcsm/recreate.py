@@ -142,6 +142,7 @@ def find_nearby_discord_images(world_dir: str, ts_ms: int, *, window_days: float
                 if k in seen:
                     continue
                 seen.add(k)
+                is_gif = fp.lower().endswith(".gif")
                 found.append({
                     "path": fp,
                     "name": att.get("name") or os.path.basename(fp),
@@ -149,9 +150,11 @@ def find_nearby_discord_images(world_dir: str, ts_ms: int, *, window_days: float
                     "caption": (msg.get("content") or "").strip(),
                     "ts_ms": mts,
                     "delta_hours": round(delta / 3600000.0, 1),
+                    "is_gif": is_gif,
                     "date_str": datetime.fromtimestamp(mts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M"),
                 })
-        found.sort(key=lambda x: (x["delta_hours"], x["ts_ms"]))
+        # Prefer actual static Minecraft screenshots (.png/.jpg) ahead of reaction .gifs
+        found.sort(key=lambda x: (1 if x.get("is_gif") else 0, x["delta_hours"], x["ts_ms"]))
         return found[:limit]
 
     hits = _collect(window_days * 86400000.0)
@@ -464,23 +467,62 @@ def render_recreation_video(
             for idx_i, img_p in enumerate(valid_imgs[:6]):
                 seg = os.path.join(stage, f"kb_{idx_i:02d}.mp4")
                 frames_n = max(1, int(round(per_img * fps_i)))
-                # Gentle alternating slow zoom-in / pan so every screenshot feels alive
-                if idx_i % 2 == 0:
-                    zp = f"zoompan=z='min(zoom+0.0006,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames_n}:s={w_i}x{h_i}:fps={fps_i}"
+                ext_low = os.path.splitext(img_p)[1].lower()
+                if ext_low == ".gif":
+                    # Animated GIFs use the gif demuxer (-ignore_loop 0), NOT image2's -loop 1
+                    vf_gif = (
+                        f"scale={w_i}:{h_i}:force_original_aspect_ratio=increase,"
+                        f"crop={w_i}:{h_i},setsar=1,fps={fps_i},format=yuv420p"
+                    )
+                    cmd = [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-ignore_loop", "0", "-i", img_p,
+                        "-vf", vf_gif, "-t", f"{per_img:.3f}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        seg,
+                    ]
                 else:
-                    zp = f"zoompan=z='if(lte(zoom,1.0),1.14,max(1.0,zoom-0.0006))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames_n}:s={w_i}x{h_i}:fps={fps_i}"
-                vf_img = (
-                    f"scale={w_i}:{h_i}:force_original_aspect_ratio=increase,"
-                    f"crop={w_i}:{h_i},setsar=1,{zp},format=yuv420p"
-                )
-                cmd = [
-                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                    "-loop", "1", "-i", img_p,
-                    "-vf", vf_img, "-t", f"{per_img:.3f}",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                    seg,
-                ]
+                    # Normalize non-standard image formats (e.g. .webp/.avif) to PNG first so image2 -loop 1 never fails
+                    src_img = img_p
+                    if ext_low not in (".png", ".jpg", ".jpeg", ".bmp"):
+                        norm_png = os.path.join(stage, f"norm_{idx_i:02d}.png")
+                        nr = subprocess.run(
+                            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", img_p, "-frames:v", "1", norm_png],
+                            capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW,
+                        )
+                        if nr.returncode == 0 and os.path.isfile(norm_png):
+                            src_img = norm_png
+                    # Gentle alternating slow zoom-in / pan so every screenshot feels alive
+                    if idx_i % 2 == 0:
+                        zp = f"zoompan=z='min(zoom+0.0006,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames_n}:s={w_i}x{h_i}:fps={fps_i}"
+                    else:
+                        zp = f"zoompan=z='if(lte(zoom,1.0),1.14,max(1.0,zoom-0.0006))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames_n}:s={w_i}x{h_i}:fps={fps_i}"
+                    vf_img = (
+                        f"scale={w_i}:{h_i}:force_original_aspect_ratio=increase,"
+                        f"crop={w_i}:{h_i},setsar=1,{zp},format=yuv420p"
+                    )
+                    cmd = [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-loop", "1", "-i", src_img,
+                        "-vf", vf_img, "-t", f"{per_img:.3f}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        seg,
+                    ]
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW)
+                if (res.returncode != 0 or not os.path.isfile(seg)) and ext_low == ".gif":
+                    # Fallback for quirky GIFs: extract first frame to PNG and animate via image2
+                    norm_png = os.path.join(stage, f"gif_fb_{idx_i:02d}.png")
+                    nr = subprocess.run(
+                        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", img_p, "-frames:v", "1", norm_png],
+                        capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW,
+                    )
+                    if nr.returncode == 0 and os.path.isfile(norm_png):
+                        res = subprocess.run(
+                            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-i", norm_png,
+                             "-vf", f"scale={w_i}:{h_i}:force_original_aspect_ratio=increase,crop={w_i}:{h_i},setsar=1,fps={fps_i},format=yuv420p",
+                             "-t", f"{per_img:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", seg],
+                            capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW,
+                        )
                 if res.returncode != 0 or not os.path.isfile(seg):
                     raise RuntimeError(f"Failed animating screenshot '{os.path.basename(img_p)}': {res.stderr.strip()[:220]}")
                 seg_files.append(seg)

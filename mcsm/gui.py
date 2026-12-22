@@ -7226,7 +7226,10 @@ class App(ttk.Frame):
                 sid = "cinematic_dark"
 
             def _prog(msg: str) -> None:
-                win.after(0, lambda m_=msg: mp4_status_var.set(m_))
+                def _upd(m_=msg):
+                    if win.winfo_exists():
+                        mp4_status_var.set(m_)
+                self.root.after(0, _upd)
 
             def work(_d):
                 return rc.render_recreation_video(
@@ -7247,7 +7250,8 @@ class App(ttk.Frame):
                 )
 
             def after(res):
-                mp4_status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB, {res['duration_sec']}s)!")
+                if win.winfo_exists():
+                    mp4_status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB, {res['duration_sec']}s)!")
                 self.log(f"Rendered Re-creation MP4: {res['video']} ({res['size_mb']} MB)\n")
                 if add_mon_var.get() and self.mon_current:
                     self.mon_current["clips"].append(mo_proj.new_clip(
@@ -7264,11 +7268,12 @@ class App(ttk.Frame):
                     plan_item["notes"] = f"Re-created MP4: {os.path.basename(res['video'])}"
                     mp_mod.save_plan(self.mp_current)
                     self._mp_render()
+                par = win if win.winfo_exists() else self.root
                 if messagebox.askyesno(
                     APP_NAME,
                     f"Re-creation clip ready!\n\nFile: {res['video']}\nLength: {res['duration_sec']}s ({res['size_mb']} MB)\n\n"
                     "Open in Explorer now?",
-                    parent=win,
+                    parent=par,
                 ):
                     show_in_folder(res["video"])
 
@@ -7351,7 +7356,10 @@ class App(ttk.Frame):
             inst = all_insts[ii]
 
             def _prog(msg: str) -> None:
-                win.after(0, lambda m_=msg: stg_status_var.set(m_))
+                def _upd(m_=msg):
+                    if win.winfo_exists():
+                        stg_status_var.set(m_)
+                self.root.after(0, _upd)
 
             def work(_d):
                 return rc.stage_flashback_world(
@@ -7360,11 +7368,13 @@ class App(ttk.Frame):
                 )
 
             def after(res):
-                win.clipboard_clear()
-                win.clipboard_append(res["tp_cmd"])
+                self.root.clipboard_clear()
+                self.root.clipboard_append(res["tp_cmd"])
                 msg = f"Staged '{res['save_name']}' in {res['instance']} — /tp command copied to clipboard!"
-                stg_status_var.set(msg)
+                if win.winfo_exists():
+                    stg_status_var.set(msg)
                 self.log(msg + "\n")
+                par = win if win.winfo_exists() else self.root
                 messagebox.showinfo(
                     APP_NAME,
                     f"World stage ready in {res['instance']}!\n\n"
@@ -7372,7 +7382,7 @@ class App(ttk.Frame):
                     f"Based on backup: {res['backup_name']} (MC {res['mc_version'] or '?'})\n"
                     f"Teleport command (copied to clipboard!):\n  {res['tp_cmd']}\n\n"
                     "Open Singleplayer -> choose this world -> paste /tp -> hit Flashback Record!",
-                    parent=win,
+                    parent=par,
                 )
 
             self._run("Staging world backup copy for Flashback…", work, after)
