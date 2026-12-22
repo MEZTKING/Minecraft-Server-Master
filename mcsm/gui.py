@@ -280,6 +280,14 @@ BUTTON_TIPS = {
     "Load Batch 1 → Queue": "Load Batch 01's songs into the Copyright Test Queue so you can preview or tweak them before rendering.",
     "Load All → Queue": "Load all selected useful songs into the Copyright Test Queue.",
     "🎬 Render All Batch MP4s…": "Render every numbered Copyright Test Batch MP4 + a combined ALL_BATCHES_TRACKLIST.txt into one folder ready to upload to YouTube Studio.",
+    "🌐 Pull Playlist…": "Pull songs from any YouTube Music, YouTube, SoundCloud, or Bandcamp playlist URL — automatically ranks which songs are good montage options, lets you pick tracks yourself, downloads them to your library, and optionally queues them for Copyright Testing!",
+    "Fetch Playlist": "Fetch all tracks from the pasted YouTube Music / YouTube playlist URL and rank which ones are strong montage options.",
+    "⭐ Select Good Options": "Automatically highlight all tracks ranked as strong montage options (skipping blocked tracks and long mixes).",
+    "Select All Visible": "Select every track currently shown in the playlist table.",
+    "Clear Selection": "Clear the current track selection.",
+    "🌐 Open in Browser": "Open the highlighted track directly in YouTube Music / YouTube in your browser so you can listen before downloading.",
+    "⬇ Download Selected → Library": "Download the selected playlist tracks as MP3 into your music library and automatically analyze their Audio DNA (skips tracks you already have locally).",
+    "⬇ Download + Copyright Test": "Download the selected playlist tracks, index their Audio DNA, and drop them straight into your Copyright Test Queue!",
 }
 
 _DARK_ACTIVE = False
@@ -4314,7 +4322,16 @@ class App(ttk.Frame):
         scan_btn = ttk.Button(libbar, text="Scan / Refresh Library")
         scan_btn.grid(row=0, column=1, padx=(8, 4))
         add_folder_btn = ttk.Button(libbar, text="Add Folder…")
-        add_folder_btn.grid(row=0, column=2)
+        add_folder_btn.grid(row=0, column=2, padx=(0, 4))
+        pull_pl_btn = ttk.Button(
+            libbar, text="🌐 Pull Playlist…",
+            command=lambda: self._open_playlist_import_dialog(
+                parent=win,
+                target_vibe=state.get("vibe_id") or "auto",
+                on_imported=lambda _res: (state.__setitem__("index", mm.load_index()), _refresh_list()),
+            ),
+        )
+        pull_pl_btn.grid(row=0, column=3)
 
         # Row 2: Optional Continue Current Song banner (Flashback Studio mode)
         cont_frame = ttk.LabelFrame(outer, text="Seamless Continuity Suggestion", padding=6)
@@ -4887,6 +4904,14 @@ class App(ttk.Frame):
         lbtns.grid(row=3, column=0, sticky="ew")
         ttk.Button(lbtns, text="+ Add to Queue", command=lambda: _add_lib_sel()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="⚡ Smart Batch Test…", command=lambda: _open_smart_batch()).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            lbtns, text="🌐 Pull Playlist…",
+            command=lambda: self._open_playlist_import_dialog(
+                parent=win,
+                target_vibe="auto",
+                on_imported=lambda _res: (q_state.__setitem__("index", mm.load_index()), _refresh_cats(), _refresh_all()),
+            ),
+        ).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
@@ -5837,6 +5862,384 @@ class App(ttk.Frame):
 
         _refresh_cats()
         _refresh_all()
+        add_button_tips(win)
+
+    def _open_playlist_import_dialog(self, *, parent=None, target_vibe: str = "auto", on_imported=None) -> None:
+        """Pull a YouTube Music / YouTube playlist, find which songs are good montage options, and let the user pick & download."""
+        import webbrowser
+        from . import copyright_test as cpy, music_match as mm, playlist_import as pli
+
+        owner = parent if (parent is not None and parent.winfo_exists()) else self.root
+        win = tk.Toplevel(owner)
+        win.title("Pull Playlist — YouTube Music / Playlist Good-Options Picker")
+        win.transient(owner)
+        win.geometry("1120x680")
+        win.minsize(900, 560)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(3, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Paste any public or unlisted YouTube Music / YouTube playlist URL (music.youtube.com/playlist?list=…, youtube.com/playlist?list=…, or album link). "
+                 "MCSM ranks which tracks are good montage options for your vibe — and you can pick any songs yourself to download, index, and Copyright-Test!",
+            wraplength=1080,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        # Row 1: URL bar + Recent playlists + Fetch button
+        ubar = ttk.Frame(outer)
+        ubar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ubar.columnconfigure(1, weight=1)
+        ttk.Label(ubar, text="Playlist URL:").grid(row=0, column=0, sticky="w", padx=(0, 5))
+        url_var = tk.StringVar()
+        url_ent = ttk.Entry(ubar, textvariable=url_var)
+        url_ent.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        fetch_btn = ttk.Button(ubar, text="Fetch Playlist")
+        fetch_btn.grid(row=0, column=2, padx=(0, 8))
+
+        hist = pli.load_playlist_history()
+        rec_labels = [f"{h['title'][:36]} ({h.get('count', '?')})" for h in hist]
+        rec_var = tk.StringVar(value="Recent playlists…" if hist else "No recent playlists")
+        rec_cb = ttk.Combobox(ubar, textvariable=rec_var, state="readonly", width=30, values=rec_labels)
+        rec_cb.grid(row=0, column=3)
+
+        # Row 2: Vibe ranker + Search + Filters + Quick Pick buttons
+        fbar = ttk.Frame(outer)
+        fbar.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(fbar, text="Find good options for:").pack(side="left", padx=(0, 4))
+        v_choices = [("All Vibes (Best Montage Picks)", "auto")] + [(v["label"], v["id"]) for v in mm.VIBES]
+        init_v_lbl = next((lbl for lbl, vid in v_choices if vid == (target_vibe or "auto").lower()), v_choices[0][0])
+        vibe_var = tk.StringVar(value=init_v_lbl)
+        vibe_cb = ttk.Combobox(fbar, textvariable=vibe_var, state="readonly", width=28, values=[lbl for lbl, _ in v_choices])
+        vibe_cb.pack(side="left", padx=(0, 8))
+
+        ttk.Label(fbar, text="Search:").pack(side="left", padx=(0, 4))
+        q_var = tk.StringVar()
+        ttk.Entry(fbar, textvariable=q_var, width=18).pack(side="left", padx=(0, 8))
+
+        good_only_var = tk.BooleanVar(value=False)
+        hide_local_var = tk.BooleanVar(value=False)
+        hide_mix_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(fbar, text="Good options only", variable=good_only_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(fbar, text="Hide already on PC", variable=hide_local_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(fbar, text="Hide mixes (>10m)", variable=hide_mix_var).pack(side="left", padx=(0, 8))
+
+        # Row 3: Ranked playlist table
+        twrap = ttk.Frame(outer)
+        twrap.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        cols = ("num", "fit", "title", "artist", "dur", "vibe", "safety", "local", "why")
+        ptree = ttk.Treeview(twrap, columns=cols, show="headings", height=16, selectmode="extended")
+        for cid, hd, w, anc, st in (
+            ("num", "#", 34, "center", False),
+            ("fit", "Fit", 52, "center", False),
+            ("title", "Song Title", 250, "w", True),
+            ("artist", "Artist / Channel", 150, "w", False),
+            ("dur", "Len", 52, "e", False),
+            ("vibe", "Vibe", 78, "center", False),
+            ("safety", "YouTube / Hint", 122, "center", False),
+            ("local", "On PC", 54, "center", False),
+            ("why", "Why Good Option", 220, "w", True),
+        ):
+            ptree.heading(cid, text=hd, command=lambda c=cid: _sort_col(c))
+            ptree.column(cid, width=w, anchor=anc, stretch=st)
+        ptree.grid(row=0, column=0, sticky="nsew")
+        psb = ttk.Scrollbar(twrap, orient="vertical", command=ptree.yview)
+        psb.grid(row=0, column=1, sticky="ns")
+        ptree.configure(yscrollcommand=psb.set)
+
+        # Row 4: Selection controls + Destination folder
+        sbar = ttk.Frame(outer)
+        sbar.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        ttk.Button(sbar, text="⭐ Select Good Options", command=lambda: _sel_good()).pack(side="left", padx=(0, 4))
+        ttk.Button(sbar, text="Select All Visible", command=lambda: _sel_all()).pack(side="left", padx=(0, 4))
+        ttk.Button(sbar, text="Clear Selection", command=lambda: ptree.selection_remove(ptree.selection())).pack(side="left", padx=(0, 12))
+        ttk.Button(sbar, text="🌐 Open in Browser", command=lambda: _open_browser()).pack(side="left", padx=(0, 12))
+        ttk.Label(sbar, text="Save to:").pack(side="left", padx=(0, 4))
+        dest_var = tk.StringVar(value=pli.default_import_folder())
+        ttk.Entry(sbar, textvariable=dest_var, width=38).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(sbar, text="Browse…", command=lambda: _pick_dest()).pack(side="left")
+
+        # Row 5: Download & Import Footer
+        foot = ttk.Frame(outer)
+        foot.grid(row=5, column=0, sticky="ew")
+        dl_lib_btn = ttk.Button(foot, text="⬇ Download Selected → Library", command=lambda: _download_sel(add_to_cpy=False))
+        dl_lib_btn.pack(side="left", padx=(0, 5))
+        dl_cpy_btn = ttk.Button(foot, text="⬇ Download + Copyright Test", command=lambda: _download_sel(add_to_cpy=True))
+        dl_cpy_btn.pack(side="left", padx=(0, 10))
+        pl_status_var = tk.StringVar(value="Paste a YouTube Music / YouTube playlist link above and click 'Fetch Playlist'.")
+        ttk.Label(foot, textvariable=pl_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        pstate = {
+            "playlist_title": "",
+            "raw_tracks": [],
+            "ranked": [],
+            "shown": [],
+            "sort_col": "fit",
+            "sort_rev": True,
+            "hist": hist,
+        }
+
+        def _vibe_id() -> str:
+            lbl = vibe_var.get()
+            for l, vid in v_choices:
+                if l == lbl:
+                    return vid
+            return "auto"
+
+        def _sort_col(cid: str) -> None:
+            if pstate["sort_col"] == cid:
+                pstate["sort_rev"] = not pstate["sort_rev"]
+            else:
+                pstate["sort_col"] = cid
+                pstate["sort_rev"] = cid in ("fit", "dur")
+            _refresh_table()
+
+        def _rerank_and_show(*_a) -> None:
+            if not pstate["raw_tracks"]:
+                return
+            pstate["ranked"] = pli.rank_playlist_tracks(pstate["raw_tracks"], target_vibe=_vibe_id())
+            _refresh_table()
+
+        def _refresh_table(*_a) -> None:
+            ql = q_var.get().strip().lower()
+            rows = []
+            for r in pstate["ranked"]:
+                if good_only_var.get() and not r.get("is_good"):
+                    continue
+                if hide_local_var.get() and r.get("already_local"):
+                    continue
+                if hide_mix_var.get() and float(r.get("duration_sec") or 0.0) > 600.0:
+                    continue
+                if ql and ql not in f"{r['title']} {r['artist']} {r['best_vibe']} {r['reasons']}".lower():
+                    continue
+                rows.append(r)
+
+            sc = pstate["sort_col"]
+            key_map = {
+                "num": lambda x: int(x.get("playlist_idx") or 0),
+                "fit": lambda x: (float(x.get("good_score") or 0.0), -int(x.get("playlist_idx") or 0)),
+                "title": lambda x: (x.get("title") or "").lower(),
+                "artist": lambda x: (x.get("artist") or "").lower(),
+                "dur": lambda x: float(x.get("duration_sec") or 0.0),
+                "vibe": lambda x: (x.get("best_vibe") or ""),
+                "safety": lambda x: (x.get("safety_label") or ""),
+                "local": lambda x: (1 if x.get("already_local") else 0),
+                "why": lambda x: (x.get("reasons") or "").lower(),
+            }
+            rows.sort(key=key_map.get(sc, key_map["fit"]), reverse=bool(pstate["sort_rev"]))
+            pstate["shown"] = rows
+
+            ptree.delete(*ptree.get_children())
+            ptree.tag_configure("good", foreground="#3fb950" if _DARK_ACTIVE else "#1b6b3a")
+            ptree.tag_configure("blocked", foreground="#f85149" if _DARK_ACTIVE else "#b91c1c")
+            ptree.tag_configure("local", foreground="#58a6ff" if _DARK_ACTIVE else "#0969da")
+            good_n = sum(1 for r in rows if r.get("is_good"))
+            loc_n = sum(1 for r in rows if r.get("already_local"))
+            for i, r in enumerate(rows):
+                dur_s = cpy.format_yt_timestamp(r["duration_sec"]) if float(r.get("duration_sec") or 0) > 0 else "—"
+                tags = ()
+                if r.get("copyright_status") == cpy.STATUS_BLOCKED:
+                    tags = ("blocked",)
+                elif r.get("already_local"):
+                    tags = ("local",)
+                elif r.get("is_good"):
+                    tags = ("good",)
+                ptree.insert("", "end", iid=str(i), values=(
+                    f"{r['playlist_idx']}",
+                    f"{int(round(r['good_score']))}%",
+                    r["title"],
+                    r["artist"] or "—",
+                    dur_s,
+                    r["best_vibe"].title(),
+                    r["safety_label"],
+                    "💾 Yes" if r.get("already_local") else "—",
+                    r["reasons"],
+                ), tags=tags)
+            if pstate["playlist_title"]:
+                pl_status_var.set(
+                    f"'{pstate['playlist_title']}': showing {len(rows)} / {len(pstate['raw_tracks'])} tracks · "
+                    f"{good_n} good option(s) · {loc_n} already on your PC."
+                )
+
+        def _selected_tracks() -> list[dict]:
+            return [
+                pstate["shown"][int(i)]
+                for i in ptree.selection()
+                if str(i).isdigit() and int(i) < len(pstate["shown"])
+            ]
+
+        def _sel_good() -> None:
+            ids = [str(i) for i, r in enumerate(pstate["shown"]) if r.get("is_good") and not r.get("already_local")]
+            if not ids:
+                ids = [str(i) for i, r in enumerate(pstate["shown"]) if r.get("is_good")]
+            ptree.selection_set(ids)
+            pl_status_var.set(f"Selected {len(ids)} recommended good option(s) — adjust freely or click Download!")
+
+        def _sel_all() -> None:
+            ids = list(ptree.get_children())
+            ptree.selection_set(ids)
+            pl_status_var.set(f"Selected all {len(ids)} visible track(s).")
+
+        def _open_browser() -> None:
+            sels = _selected_tracks()
+            if not sels:
+                pl_status_var.set("Select a track first to open it in YouTube Music.")
+                return
+            webbrowser.open(sels[0].get("music_url") or sels[0].get("url"))
+
+        def _pick_dest() -> None:
+            d = filedialog.askdirectory(parent=win, title="Choose folder to save downloaded playlist tracks", initialdir=dest_var.get() or None)
+            if d:
+                dest_var.set(d)
+
+        def _do_fetch(_e=None) -> None:
+            raw_u = url_var.get().strip()
+            if not raw_u:
+                messagebox.showinfo(APP_NAME, "Paste a YouTube Music or YouTube playlist URL first.", parent=win)
+                return
+            fetch_btn.configure(state="disabled")
+            pl_status_var.set("Fetching playlist tracks…")
+
+            def _prog(msg: str) -> None:
+                def _u(m_=msg):
+                    if win.winfo_exists():
+                        pl_status_var.set(m_)
+                self.root.after(0, _u)
+
+            def work(_d):
+                return pli.fetch_playlist(raw_u, auto_install_ytdlp=True, progress=_prog)
+
+            def after(res):
+                if not win.winfo_exists():
+                    return
+                fetch_btn.configure(state="normal")
+                pstate["playlist_title"] = res["title"]
+                pstate["raw_tracks"] = res["tracks"]
+                dest_var.set(pli.default_import_folder(res["title"]))
+                pstate["hist"] = pli.load_playlist_history()
+                rec_cb.configure(values=[f"{h['title'][:36]} ({h.get('count', '?')})" for h in pstate["hist"]])
+                _rerank_and_show()
+                _sel_good()
+
+            def _run_fetch():
+                try:
+                    res = work(None)
+                    self.root.after(0, lambda r_=res: after(r_))
+                except Exception as exc:
+                    def _err(e=str(exc)):
+                        if win.winfo_exists():
+                            fetch_btn.configure(state="normal")
+                            pl_status_var.set(f"Fetch failed: {e}")
+                            messagebox.showerror(APP_NAME, e, parent=win)
+                    self.root.after(0, _err)
+
+            threading.Thread(target=_run_fetch, daemon=True).start()
+
+        def _download_sel(*, add_to_cpy: bool) -> None:
+            sels = _selected_tracks()
+            if not sels:
+                messagebox.showinfo(APP_NAME, "Select one or more tracks in the playlist table first (or click '⭐ Select Good Options').", parent=win)
+                return
+            dest = dest_var.get().strip() or pli.default_import_folder(pstate["playlist_title"])
+            dl_lib_btn.configure(state="disabled")
+            dl_cpy_btn.configure(state="disabled")
+
+            def _prog(done, tot, msg):
+                def _u(m_=msg):
+                    if win.winfo_exists():
+                        pl_status_var.set(m_)
+                self.root.after(0, _u)
+
+            def _bg():
+                try:
+                    res = pli.download_playlist_tracks(
+                        sels, dest, add_to_copyright_queue=add_to_cpy, index_audio_dna=True, progress=_prog,
+                    )
+                    def _done():
+                        if win.winfo_exists():
+                            dl_lib_btn.configure(state="normal")
+                            dl_cpy_btn.configure(state="normal")
+                            _rerank_and_show()
+                            msg = (
+                                f"Done! Downloaded {len(res['downloaded'])} new track(s)"
+                                + (f", reused {len(res['reused_local'])} already on PC" if res["reused_local"] else "")
+                                + (" & added to Copyright Test Queue!" if add_to_cpy else " & indexed Audio DNA!")
+                            )
+                            pl_status_var.set(msg)
+                        if on_imported:
+                            try:
+                                on_imported(res)
+                            except Exception:
+                                pass
+                        self.log(f"Playlist import: {len(res['downloaded'])} downloaded, {len(res['reused_local'])} local -> {res['dest_dir']}\n")
+                        par = win if win.winfo_exists() else self.root
+                        err_note = f"\n\nSkipped/errors ({len(res['errors'])}):\n" + "\n".join(res["errors"][:5]) if res["errors"] else ""
+                        messagebox.showinfo(
+                            APP_NAME,
+                            f"Imported {len(res['all_ready'])} song(s)!\n\n"
+                            f"Downloaded: {len(res['downloaded'])}\n"
+                            f"Already on PC (reused): {len(res['reused_local'])}\n"
+                            f"Folder: {res['dest_dir']}"
+                            + ("\n\nAll selected tracks have been added to your Copyright Test Queue!" if add_to_cpy else "")
+                            + err_note,
+                            parent=par,
+                        )
+                    self.root.after(0, _done)
+                except Exception as exc:
+                    def _err(e=str(exc)):
+                        if win.winfo_exists():
+                            dl_lib_btn.configure(state="normal")
+                            dl_cpy_btn.configure(state="normal")
+                            pl_status_var.set(f"Download error: {e}")
+                        messagebox.showerror(APP_NAME, e, parent=win if win.winfo_exists() else self.root)
+                    self.root.after(0, _err)
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _pl_context_menu(ev) -> None:
+            iid = ptree.identify_row(ev.y)
+            if iid and iid not in ptree.selection():
+                ptree.selection_set(iid)
+            sels = _selected_tracks()
+            if not sels:
+                return
+            first = sels[0]
+            menu = tk.Menu(win, tearoff=0)
+            menu.add_command(label="🌐 Open in YouTube Music (Listen)", command=_open_browser)
+            menu.add_separator()
+            menu.add_command(label=f"⬇ Download Selected ({len(sels)}) → Library", command=lambda: _download_sel(add_to_cpy=False))
+            menu.add_command(label=f"⬇ Download Selected ({len(sels)}) + Add to Copyright Test", command=lambda: _download_sel(add_to_cpy=True))
+            if first.get("already_local") and first.get("local_path"):
+                menu.add_separator()
+                menu.add_command(label="▶ Play Local Copy (15s)", command=lambda: mm.preview_track(first["local_path"], start_sec=0.0, duration_sec=15.0))
+                menu.add_command(label="➕ Add Local Copy to Copyright Queue", command=lambda: (cpy.add_to_queue([first["local_path"]]), on_imported and on_imported({})))
+            try:
+                menu.tk_popup(ev.x_root, ev.y_root)
+            finally:
+                menu.grab_release()
+
+        def _on_pick_recent(_e=None) -> None:
+            i = rec_cb.current()
+            if 0 <= i < len(pstate["hist"]):
+                url_var.set(pstate["hist"][i]["url"])
+                _do_fetch()
+
+        fetch_btn.configure(command=_do_fetch)
+        url_ent.bind("<Return>", _do_fetch)
+        rec_cb.bind("<<ComboboxSelected>>", _on_pick_recent)
+        vibe_cb.bind("<<ComboboxSelected>>", _rerank_and_show)
+        q_var.trace_add("write", _refresh_table)
+        for bv in (good_only_var, hide_local_var, hide_mix_var):
+            bv.trace_add("write", _refresh_table)
+        ptree.bind("<Double-1>", lambda _e: _open_browser())
+        ptree.bind("<Button-3>", _pl_context_menu)
         add_button_tips(win)
 
     def _vid_equaliser_dialog(self) -> None:

@@ -9052,3 +9052,70 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                     r_tk.destroy()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_youtube_music_playlist_importer_and_ranker(self):
+        import tkinter as tk
+        from mcsm import copyright_test as cpy, gui, music_match as mm, playlist_import as pli
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            # 1. URL normalization (YouTube Music, watch?v=&list=, bare ID)
+            self.assertEqual(
+                pli.normalize_playlist_url("https://music.youtube.com/watch?v=abc12345678&list=PL1234567890abcdef"),
+                "https://music.youtube.com/playlist?list=PL1234567890abcdef",
+            )
+            self.assertEqual(
+                pli.normalize_playlist_url("PL1234567890abcdef"),
+                "https://www.youtube.com/playlist?list=PL1234567890abcdef",
+            )
+
+            # 2. Smart ranking + already-local detection + safety hints + long-mix demotion
+            local_song = os.path.join(tmp, "Voices of the Chord [Cxz-W6rNscM].mp3")
+            with open(local_song, "wb") as fh:
+                fh.write(b"ID3" + b"\x00" * 32)
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(local_song): {
+                        "path": local_song, "name": os.path.basename(local_song), "title": "Voices of the Chord",
+                        "artist": "Hiroyuki Sawano", "category": "Anime", "duration_sec": 182.0,
+                        "vibes": {"emotional": 88.0, "epic": 80.0, "chill": 45.0},
+                    },
+                },
+            }
+            cpy.set_status(local_song, cpy.STATUS_REGION_BLOCKED, note="Japan, Russia")
+
+            sample_tracks = [
+                {"id": "Cxz-W6rNscM", "title": "Voices of the Chord", "artist": "Hiroyuki Sawano", "duration_sec": 182.0, "url": "https://www.youtube.com/watch?v=Cxz-W6rNscM"},
+                {"id": "safe0000001", "title": "Petrichor V - Risk of Rain 2 OST (Peaceful Ambient)", "artist": "Chris Christodoulou", "duration_sec": 215.0, "url": "https://www.youtube.com/watch?v=safe0000001"},
+                {"id": "mix00000002", "title": "1 Hour Epic Gaming Compilation Megamix", "artist": "Mixes", "duration_sec": 3600.0, "url": "https://www.youtube.com/watch?v=mix00000002"},
+            ]
+            ranked_chill = pli.rank_playlist_tracks(sample_tracks, target_vibe="chill", music_index=idx)
+            by_id = {r["id"]: r for r in ranked_chill}
+            self.assertTrue(by_id["Cxz-W6rNscM"]["already_local"])
+            self.assertIn("Japan, Russia", by_id["Cxz-W6rNscM"]["safety_label"])
+            self.assertEqual(by_id["safe0000001"]["safety_label"], "🟢 Likely Safe")
+            self.assertTrue(by_id["safe0000001"]["is_good"])
+            self.assertFalse(by_id["mix00000002"]["is_good"])
+            self.assertGreater(by_id["safe0000001"]["good_score"], by_id["mix00000002"]["good_score"])
+
+            # 3. Light & Dark Mode UI smoke test for Pull Playlist dialog
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_playlist_import_dialog(target_vibe="chill")
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
+            shutil.rmtree(tmp, ignore_errors=True)
