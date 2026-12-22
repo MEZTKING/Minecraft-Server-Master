@@ -479,6 +479,8 @@ def _pick_best_song_for_vibe(
         p = str(tr.get("path") or "")
         if not p or not os.path.isfile(p):
             continue
+        if cpy.is_ignored(p, cpy_db) or mm.is_folder_ignored(p):
+            continue
         k = os.path.normcase(os.path.abspath(p))
         if k in exclude_keys:
             continue

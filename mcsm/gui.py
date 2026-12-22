@@ -288,6 +288,15 @@ BUTTON_TIPS = {
     "🌐 Open in Browser": "Open the highlighted track directly in YouTube Music / YouTube in your browser so you can listen before downloading.",
     "⬇ Download Selected → Library": "Download the selected playlist tracks as MP3 into your music library and automatically analyze their Audio DNA (skips tracks you already have locally).",
     "⬇ Download + Copyright Test": "Download the selected playlist tracks, index their Audio DNA, and drop them straight into your Copyright Test Queue!",
+    "📁 Folders & Organize…": "Choose which local music folders to ignore (e.g. Mainstream Music) and organize your entire music library by Vibe, Category/Artist, or YouTube Safety (with 0-space hardlink mirror, copy, or reversible move)!",
+    "🙈 Ignore Folder(s)": "Hide the selected local music folder(s) and all nested subfolders across Suggest Music, Copyright Test, Smart Batch Test, and Master Plan (never deletes any files).",
+    "✅ Un-ignore Folder(s)": "Restore the selected ignored folder(s) so their songs show up again everywhere in MCSM.",
+    "+ Ignore Any Folder…": "Browse and pick any local folder to ignore from music scanning & recommendations.",
+    "+ Add Music Root…": "Add another local music root folder to scan and index into your library.",
+    "Preview Organization": "Refresh the dry-run preview showing exactly where every song will go (and any duplicates found) before making any changes.",
+    "🗂 Apply Organization": "Execute the previewed music organization (Hardlink Mirror = 0 extra space & untouched originals; Copy = untouched originals; Move = reversible with 1-click Undo).",
+    "↩ Undo Last Move": "Revert the most recent in-place Move organization cleanly back to every song's original folder.",
+    "📂 Open Organized Folder": "Open the organized music folder in Windows Explorer.",
 }
 
 _DARK_ACTIVE = False
@@ -4331,7 +4340,15 @@ class App(ttk.Frame):
                 on_imported=lambda _res: (state.__setitem__("index", mm.load_index()), _refresh_list()),
             ),
         )
-        pull_pl_btn.grid(row=0, column=3)
+        pull_pl_btn.grid(row=0, column=3, padx=(0, 4))
+        org_btn = ttk.Button(
+            libbar, text="📁 Folders & Organize…",
+            command=lambda: self._open_music_folders_organize_dialog(
+                parent=win,
+                on_changed=lambda: (state.__setitem__("index", mm.load_index()), _refresh_list()),
+            ),
+        )
+        org_btn.grid(row=0, column=4)
 
         # Row 2: Optional Continue Current Song banner (Flashback Studio mode)
         cont_frame = ttk.LabelFrame(outer, text="Seamless Continuity Suggestion", padding=6)
@@ -4912,6 +4929,13 @@ class App(ttk.Frame):
                 on_imported=lambda _res: (q_state.__setitem__("index", mm.load_index()), _refresh_cats(), _refresh_all()),
             ),
         ).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            lbtns, text="📁 Folders & Organize…",
+            command=lambda: self._open_music_folders_organize_dialog(
+                parent=win,
+                on_changed=lambda: (q_state.__setitem__("index", mm.load_index()), _refresh_cats(), _refresh_all()),
+            ),
+        ).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
@@ -5416,6 +5440,12 @@ class App(ttk.Frame):
                 menu.add_command(label="👁 Un-ignore (Show in Library)", command=lambda: _ignore_paths(sels, False))
             else:
                 menu.add_command(label="🙈 Ignore (Hide from Library & Suggest)", command=lambda: _ignore_paths(sels, True))
+            f_dir = os.path.dirname(first)
+            f_name = os.path.basename(f_dir) or f_dir
+            if mm.is_folder_ignored(f_dir):
+                menu.add_command(label=f"✅ Un-ignore Folder ({f_name[:28]})", command=lambda d=f_dir: (mm.set_folder_ignored([d], False), _refresh_all(), status_var.set(f"Restored folder: {f_name}")))
+            else:
+                menu.add_command(label=f"📁 Ignore Entire Folder ({f_name[:28]})", command=lambda d=f_dir: (mm.set_folder_ignored([d], True), _refresh_all(), status_var.set(f"Ignored folder: {f_name} (manage in '📁 Folders & Organize…')")))
             menu.add_command(label="📂 Show File in Explorer", command=lambda: show_in_folder(first))
             menu.add_command(label="🗑 Delete File (Move to Recycle Bin)…", command=lambda: _delete_paths(sels))
             try:
@@ -6240,6 +6270,331 @@ class App(ttk.Frame):
             bv.trace_add("write", _refresh_table)
         ptree.bind("<Double-1>", lambda _e: _open_browser())
         ptree.bind("<Button-3>", _pl_context_menu)
+        add_button_tips(win)
+
+    def _open_music_folders_organize_dialog(self, *, parent=None, on_changed=None) -> None:
+        """Manage ignored local music folders and safely organize the music library (Hardlink Mirror / Copy / Reversible Move)."""
+        from . import music_match as mm, music_organizer as morg
+
+        owner = parent if (parent is not None and parent.winfo_exists()) else self.root
+        win = tk.Toplevel(owner)
+        win.title("Music Folders & Library Organizer")
+        win.transient(owner)
+        win.geometry("1040x670")
+        win.minsize(860, 560)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(0, weight=1)
+
+        nb = ttk.Notebook(outer)
+        nb.grid(row=0, column=0, sticky="nsew", pady=(0, 6))
+
+        # ── TAB 1: Local Music Folders & Ignored Folders ──
+        t_fld = ttk.Frame(nb, padding=10)
+        t_fld.columnconfigure(0, weight=1)
+        t_fld.rowconfigure(1, weight=1)
+        nb.add(t_fld, text="📁 Local Music Folders & Ignored Folders")
+
+        ttk.Label(
+            t_fld,
+            text="Ignore any local music folder (e.g. Mainstream Music, a game OST, or a Soulseek dump) to hide its songs across "
+                 "Suggest Music, Copyright Test, Smart Batch Test, and Master Plan — without deleting or moving a single file on disk!",
+            wraplength=980,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        ftwrap = ttk.Frame(t_fld)
+        ftwrap.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
+        ftwrap.columnconfigure(0, weight=1)
+        ftwrap.rowconfigure(0, weight=1)
+        ftree = ttk.Treeview(ftwrap, columns=("folder", "tracks", "status", "path"), show="headings", height=16, selectmode="extended")
+        for cid, hd, w, anc, st in (
+            ("folder", "Music Folder", 330, "w", True),
+            ("tracks", "Songs", 64, "e", False),
+            ("status", "Status", 130, "center", False),
+            ("path", "Full Path", 340, "w", True),
+        ):
+            ftree.heading(cid, text=hd)
+            ftree.column(cid, width=w, anchor=anc, stretch=st)
+        ftree.grid(row=0, column=0, sticky="nsew")
+        fsb = ttk.Scrollbar(ftwrap, orient="vertical", command=ftree.yview)
+        fsb.grid(row=0, column=1, sticky="ns")
+        ftree.configure(yscrollcommand=fsb.set)
+
+        fstate = {"rows": []}
+
+        def _refresh_folders() -> None:
+            rows = morg.list_music_folders_tree()
+            fstate["rows"] = rows
+            ftree.delete(*ftree.get_children())
+            ftree.tag_configure("ign", foreground="#f85149" if _DARK_ACTIVE else "#b91c1c")
+            ftree.tag_configure("act", foreground="#3fb950" if _DARK_ACTIVE else "#1b6b3a")
+            for i, r in enumerate(rows):
+                tags = ("ign",) if r["ignored"] else ("act",)
+                ftree.insert("", "end", iid=str(i), values=(
+                    r["display"], str(r["total_tracks"]), r["status_label"], r["path"],
+                ), tags=tags)
+            n_ign = sum(1 for r in rows if r["ignored_direct"])
+            f_status_var.set(f"{len(rows)} folder(s) listed · {n_ign} folder(s) directly ignored.")
+
+        def _sel_folder_paths() -> list[str]:
+            return [
+                fstate["rows"][int(i)]["path"]
+                for i in ftree.selection()
+                if str(i).isdigit() and int(i) < len(fstate["rows"])
+            ]
+
+        def _toggle_ign_sel(ignore_flag: bool) -> None:
+            sels = _sel_folder_paths()
+            if not sels:
+                messagebox.showinfo(APP_NAME, "Select one or more folders in the list first.", parent=win)
+                return
+            mm.set_folder_ignored(sels, ignored=ignore_flag)
+            _refresh_folders()
+            _refresh_org_preview()
+            if on_changed:
+                try:
+                    on_changed()
+                except Exception:
+                    pass
+            f_status_var.set(f"{'Ignored' if ignore_flag else 'Restored'} {len(sels)} folder(s)!")
+
+        def _add_ign_custom() -> None:
+            d = filedialog.askdirectory(parent=win, title="Choose a local music folder to ignore")
+            if not d:
+                return
+            mm.set_folder_ignored([d], ignored=True)
+            _refresh_folders()
+            _refresh_org_preview()
+            if on_changed:
+                try:
+                    on_changed()
+                except Exception:
+                    pass
+
+        def _add_music_root() -> None:
+            d = filedialog.askdirectory(parent=win, title="Choose a music root folder to add")
+            if not d:
+                return
+            prefs = mm.load_prefs()
+            roots = list(prefs.get("folders") or mm.default_music_folders())
+            if all(os.path.normcase(os.path.abspath(x)) != os.path.normcase(os.path.abspath(d)) for x in roots):
+                roots.append(os.path.abspath(d))
+                prefs["folders"] = roots
+                mm.save_prefs(prefs)
+            _refresh_folders()
+
+        fbtns = ttk.Frame(t_fld)
+        fbtns.grid(row=2, column=0, sticky="ew")
+        ttk.Button(fbtns, text="🙈 Ignore Folder(s)", command=lambda: _toggle_ign_sel(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(fbtns, text="✅ Un-ignore Folder(s)", command=lambda: _toggle_ign_sel(False)).pack(side="left", padx=(0, 8))
+        ttk.Button(fbtns, text="+ Ignore Any Folder…", command=_add_ign_custom).pack(side="left", padx=(0, 4))
+        ttk.Button(fbtns, text="+ Add Music Root…", command=_add_music_root).pack(side="left", padx=(0, 8))
+        f_status_var = tk.StringVar(value="")
+        ttk.Label(fbtns, textvariable=f_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="right")
+        ftree.bind("<Double-1>", lambda _e: _toggle_ign_sel(not (fstate["rows"][int(ftree.selection()[0])]["ignored_direct"] if ftree.selection() else False)))
+
+        # ── TAB 2: Organize Music Library ──
+        t_org = ttk.Frame(nb, padding=10)
+        t_org.columnconfigure(0, weight=1)
+        t_org.rowconfigure(2, weight=1)
+        nb.add(t_org, text="🗂 Organize All Music")
+
+        ocfg = ttk.LabelFrame(t_org, text="Organization Options (Preview first — 100% safe)", padding=8)
+        ocfg.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ocfg.columnconfigure(1, weight=1)
+
+        ttk.Label(ocfg, text="Organize by:").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
+        sch_labels = [lbl for _, lbl in morg.ORGANIZE_SCHEMES]
+        sch_ids = [sid for sid, _ in morg.ORGANIZE_SCHEMES]
+        sch_var = tk.StringVar(value=sch_labels[0])
+        sch_cb = ttk.Combobox(ocfg, textvariable=sch_var, state="readonly", values=sch_labels)
+        sch_cb.grid(row=0, column=1, columnspan=2, sticky="ew", pady=3)
+
+        ttk.Label(ocfg, text="File mode:").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
+        mode_labels = [lbl for _, lbl in morg.ORGANIZE_MODES]
+        mode_ids = [mid for mid, _ in morg.ORGANIZE_MODES]
+        mode_var = tk.StringVar(value=mode_labels[0])
+        mode_cb = ttk.Combobox(ocfg, textvariable=mode_var, state="readonly", values=mode_labels)
+        mode_cb.grid(row=1, column=1, columnspan=2, sticky="ew", pady=3)
+
+        ttk.Label(ocfg, text="Output folder:").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=3)
+        out_var = tk.StringVar(value=morg.default_organized_dir("vibe"))
+        ttk.Entry(ocfg, textvariable=out_var).grid(row=2, column=1, sticky="ew", padx=(0, 6), pady=3)
+        ttk.Button(ocfg, text="Browse…", command=lambda: _pick_out_dir()).grid(row=2, column=2, pady=3)
+
+        ochk = ttk.Frame(ocfg)
+        ochk.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        skip_ign_var = tk.BooleanVar(value=True)
+        dedupe_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ochk, text="Skip ignored folders & ignored songs", variable=skip_ign_var).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(ochk, text="Skip duplicate songs (keeps highest-quality FLAC/WAV copy)", variable=dedupe_var).pack(side="left", padx=(0, 12))
+        ttk.Button(ochk, text="Preview Organization", command=lambda: _refresh_org_preview()).pack(side="right")
+
+        org_sum_var = tk.StringVar(value="")
+        ttk.Label(t_org, textvariable=org_sum_var, font=("Segoe UI", 9, "bold")).grid(row=1, column=0, sticky="w", pady=(0, 4))
+
+        otwrap = ttk.Frame(t_org)
+        otwrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        otwrap.columnconfigure(0, weight=1)
+        otwrap.rowconfigure(0, weight=1)
+        otree = ttk.Treeview(otwrap, columns=("title", "from_f", "to_f", "vibe", "yt", "action"), show="headings", height=13)
+        for cid, hd, w, anc, st in (
+            ("title", "Song Title", 220, "w", True),
+            ("from_f", "Current Folder", 150, "w", False),
+            ("to_f", "→ Organized Folder", 220, "w", True),
+            ("vibe", "Vibe", 74, "center", False),
+            ("yt", "YouTube", 96, "center", False),
+            ("action", "Action", 110, "center", False),
+        ):
+            otree.heading(cid, text=hd)
+            otree.column(cid, width=w, anchor=anc, stretch=st)
+        otree.grid(row=0, column=0, sticky="nsew")
+        osb = ttk.Scrollbar(otwrap, orient="vertical", command=otree.yview)
+        osb.grid(row=0, column=1, sticky="ns")
+        otree.configure(yscrollcommand=osb.set)
+
+        ostate = {"plan": None}
+
+        def _scheme_id() -> str:
+            i = sch_cb.current()
+            return sch_ids[i] if 0 <= i < len(sch_ids) else "vibe"
+
+        def _mode_id() -> str:
+            i = mode_cb.current()
+            return mode_ids[i] if 0 <= i < len(mode_ids) else "hardlink"
+
+        def _pick_out_dir() -> None:
+            d = filedialog.askdirectory(parent=win, title="Choose destination folder for organized music", initialdir=out_var.get() or None)
+            if d:
+                out_var.set(d)
+                _refresh_org_preview()
+
+        def _on_scheme_change(*_a) -> None:
+            out_var.set(morg.default_organized_dir(_scheme_id()))
+            _refresh_org_preview()
+
+        def _refresh_org_preview(*_a) -> None:
+            plan = morg.plan_music_organization(
+                scheme=_scheme_id(),
+                mode=_mode_id(),
+                target_dir=out_var.get().strip(),
+                skip_ignored=bool(skip_ign_var.get()),
+                dedupe=bool(dedupe_var.get()),
+            )
+            ostate["plan"] = plan
+            otree.delete(*otree.get_children())
+            otree.tag_configure("dup", foreground="#f59e0b" if _DARK_ACTIVE else "#9a6700")
+            for idx_i, it in enumerate(plan["items"][:500]):
+                act_lbl = {
+                    "hardlink": "🔗 Hardlink",
+                    "copy": "📋 Copy",
+                    "move": "🚚 Move",
+                    "skip_duplicate": "⏭ Skip Dup",
+                    "already_there": "✓ In place",
+                }.get(it["action"], it["action"])
+                tags = ("dup",) if it["action"] == "skip_duplicate" else ()
+                otree.insert("", "end", iid=str(idx_i), values=(
+                    it["title"], it["note"], it["rel_folder"], it["vibe"].title(), it["copyright_label"], act_lbl,
+                ), tags=tags)
+            extra = f" (showing first 500 of {len(plan['items'])})" if len(plan["items"]) > 500 else ""
+            org_sum_var.set(
+                f"Ready: {plan['active_count']} track(s) → {len(plan['folder_counts'])} organized folder(s)  ·  "
+                f"{plan['duplicate_count']} duplicate(s) skipped  ·  {plan['ignored_count']} ignored{extra}"
+            )
+
+        def _apply_org() -> None:
+            plan = ostate.get("plan")
+            if not plan or plan["active_count"] == 0:
+                messagebox.showinfo(APP_NAME, "No tracks to organize in the current preview.", parent=win)
+                return
+            m_id = plan["mode"]
+            if m_id == "move":
+                if not messagebox.askyesno(
+                    APP_NAME,
+                    f"Move {plan['active_count']} music file(s) into:\n{plan['target_dir']}?\n\n"
+                    "MCSM will automatically update its music index & copyright verdicts and save a 1-click Undo manifest. "
+                    "(Tip: choose 'Smart Mirror via Hardlinks' instead if you want to leave original paths untouched for MusicBee/Flashback.)",
+                    parent=win,
+                ):
+                    return
+
+            def _prog(done, tot, msg):
+                def _u(m_=msg):
+                    if win.winfo_exists():
+                        org_sum_var.set(m_)
+                self.root.after(0, _u)
+
+            def _bg():
+                try:
+                    res = morg.apply_music_organization(plan, progress=_prog)
+                    def _ok():
+                        if win.winfo_exists():
+                            _refresh_folders()
+                            _refresh_org_preview()
+                            org_sum_var.set(
+                                f"Done! Organized {res['done']} track(s) ({res['linked']} hardlinked, {res['copied']} copied, {res['moved']} moved)."
+                            )
+                        if on_changed:
+                            try:
+                                on_changed()
+                            except Exception:
+                                pass
+                        self.log(f"Organized {res['done']} music tracks into {res['target_dir']}\n")
+                        par = win if win.winfo_exists() else self.root
+                        if messagebox.askyesno(
+                            APP_NAME,
+                            f"Music library organized!\n\n"
+                            f"Folder: {res['target_dir']}\n"
+                            f"Processed: {res['done']} track(s) ({res['linked']} hardlinks, {res['copied']} copies, {res['moved']} moves)\n"
+                            f"Duplicates skipped: {res['duplicates_skipped']}\n"
+                            f"Index guide written: README - Music Index.txt\n\n"
+                            "Open the organized folder in Explorer now?",
+                            parent=par,
+                        ):
+                            show_in_folder(res["readme"])
+                    self.root.after(0, _ok)
+                except Exception as exc:
+                    self.root.after(0, lambda e=str(exc): messagebox.showerror(APP_NAME, e, parent=win if win.winfo_exists() else self.root))
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _do_undo() -> None:
+            if not os.path.isfile(morg.undo_manifest_path()):
+                messagebox.showinfo(APP_NAME, "No previous in-place Move organization found to undo.", parent=win)
+                return
+            if not messagebox.askyesno(APP_NAME, "Restore all files from your last in-place Move back to their original folders?", parent=win):
+                return
+            try:
+                res = morg.undo_last_move()
+                _refresh_folders()
+                _refresh_org_preview()
+                if on_changed:
+                    on_changed()
+                messagebox.showinfo(APP_NAME, f"Restored {res['restored']} file(s) back to their original locations!", parent=win)
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+
+        obtn = ttk.Frame(t_org)
+        obtn.grid(row=3, column=0, sticky="ew")
+        ttk.Button(obtn, text="🗂 Apply Organization", command=_apply_org).pack(side="left", padx=(0, 6))
+        ttk.Button(obtn, text="↩ Undo Last Move", command=_do_undo).pack(side="left", padx=(0, 6))
+        ttk.Button(obtn, text="📂 Open Organized Folder", command=lambda: os.path.isdir(out_var.get()) and show_in_folder(out_var.get())).pack(side="left")
+
+        foot = ttk.Frame(outer)
+        foot.grid(row=1, column=0, sticky="ew")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        sch_cb.bind("<<ComboboxSelected>>", _on_scheme_change)
+        mode_cb.bind("<<ComboboxSelected>>", _refresh_org_preview)
+        skip_ign_var.trace_add("write", _refresh_org_preview)
+        dedupe_var.trace_add("write", _refresh_org_preview)
+
+        _refresh_folders()
+        _refresh_org_preview()
         add_button_tips(win)
 
     def _vid_equaliser_dialog(self) -> None:

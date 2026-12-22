@@ -366,7 +366,7 @@ def list_library_tracks(
         bpm = float(tr.get("bpm") or 0.0)
         st_info = get_status(p, cdb)
         st = st_info["status"]
-        ign = is_ignored(p, cdb)
+        ign = is_ignored(p, cdb) or mm.is_folder_ignored(p)
 
         if st_flt == "ignored":
             if not ign:
@@ -725,7 +725,7 @@ def suggest_useful_tracks_for_batch(
         p = str(tr.get("path") or "")
         if not p or not os.path.isfile(p):
             continue
-        if is_ignored(p, cdb):
+        if is_ignored(p, cdb) or mm.is_folder_ignored(p):
             continue
         if get_status(p, cdb)["status"] != STATUS_UNTESTED:
             continue
@@ -738,7 +738,7 @@ def suggest_useful_tracks_for_batch(
         if len(picked) >= cap_n or not p or not os.path.isfile(p):
             return False
         k = _norm_key(p)
-        if k in seen or is_ignored(p, cdb):
+        if k in seen or is_ignored(p, cdb) or mm.is_folder_ignored(p):
             return False
         if get_status(p, cdb)["status"] != STATUS_UNTESTED:
             return False

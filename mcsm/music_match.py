@@ -128,6 +128,7 @@ def load_prefs() -> dict:
             d = json.load(fh)
         if isinstance(d, dict):
             d.setdefault("folders", default_music_folders())
+            d.setdefault("ignored_folders", [])
             d.setdefault("favorites", [])
             d.setdefault("custom_vibes", {})
             d.setdefault("disliked", {})
@@ -137,11 +138,51 @@ def load_prefs() -> dict:
         pass
     return {
         "folders": default_music_folders(),
+        "ignored_folders": [],
         "favorites": [],
         "custom_vibes": {},
         "disliked": {},
         "picked_history": {},
     }
+
+
+def _norm_dir(path: str) -> str:
+    return os.path.normcase(os.path.abspath((path or "").strip())).rstrip("\\/")
+
+
+def get_ignored_folders(prefs: dict | None = None) -> list[str]:
+    """Return normalized absolute paths of local music folders the user chose to ignore."""
+    p = prefs if prefs is not None else load_prefs()
+    return [_norm_dir(f) for f in (p.get("ignored_folders") or []) if isinstance(f, str) and f.strip()]
+
+
+def is_folder_ignored(path: str, ignored_folders: list[str] | None = None) -> bool:
+    """Return True if *path* (a file or directory) lies inside any ignored local music folder."""
+    ign = ignored_folders if ignored_folders is not None else get_ignored_folders()
+    if not ign or not path:
+        return False
+    np = _norm_dir(path)
+    for f in ign:
+        if np == f or np.startswith(f + os.sep):
+            return True
+    return False
+
+
+def set_folder_ignored(folders: list[str], ignored: bool = True) -> list[str]:
+    """Add or remove one or more local music folder paths from ``ignored_folders`` in ``music_prefs.json``."""
+    prefs = load_prefs()
+    cur = {_norm_dir(f): os.path.abspath(f) for f in (prefs.get("ignored_folders") or []) if isinstance(f, str) and f.strip()}
+    for f in folders:
+        if not f or not f.strip():
+            continue
+        k = _norm_dir(f)
+        if ignored:
+            cur[k] = os.path.abspath(f)
+        else:
+            cur.pop(k, None)
+    prefs["ignored_folders"] = sorted(cur.values(), key=str.lower)
+    save_prefs(prefs)
+    return prefs["ignored_folders"]
 
 
 def save_prefs(prefs: dict) -> str:
@@ -551,14 +592,23 @@ def analyze_track(path: str, roots: list[str] | None = None, ffmpeg_exe: str | N
     }
 
 
-def discover_audio_files(folders: list[str]) -> list[str]:
-    """Recursively find all supported audio files under *folders* (deduplicated)."""
+def discover_audio_files(folders: list[str], *, respect_ignored: bool = True) -> list[str]:
+    """Recursively find all supported audio files under *folders* (deduplicated, skipping ignored & _Organized mirrors)."""
     seen: set[str] = set()
     out: list[str] = []
+    ign = get_ignored_folders() if respect_ignored else []
     for root in folders or []:
         if not root or not os.path.isdir(root):
             continue
-        for dp, _dn, fns in os.walk(root):
+        for dp, dn, fns in os.walk(root):
+            # Never double-scan MCSM's own hardlink/copy _Organized* mirror folders or ignored subtrees
+            dn[:] = [
+                d for d in dn
+                if not d.lower().startswith("_organized")
+                and not (ign and is_folder_ignored(os.path.join(dp, d), ign))
+            ]
+            if ign and is_folder_ignored(dp, ign):
+                continue
             for fn in fns:
                 if os.path.splitext(fn)[1].lower() in AUDIO_EXTS:
                     full = os.path.abspath(os.path.join(dp, fn))
@@ -896,7 +946,7 @@ def recommend_music(
             continue
 
         c_info = cpy.get_status(fp, cpy_db)
-        if cpy.is_ignored(fp, cpy_db):
+        if cpy.is_ignored(fp, cpy_db) or is_folder_ignored(fp):
             continue
         c_st = c_info["status"]
         if hide_blocked and c_st == cpy.STATUS_BLOCKED:

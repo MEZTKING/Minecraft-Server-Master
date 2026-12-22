@@ -9119,3 +9119,101 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_app
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ignored_music_folders_and_music_organizer(self):
+        import tkinter as tk
+        from mcsm import copyright_test as cpy, gui, music_match as mm, music_organizer as morg
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            root = os.path.join(tmp, "Music")
+            d_game = os.path.join(root, "Game Music", "RoR2")
+            d_pop = os.path.join(root, "Mainstream Music")
+            d_dump = os.path.join(root, "Sockseek")
+            for d in (d_game, d_pop, d_dump):
+                os.makedirs(d, exist_ok=True)
+            f_flac = os.path.join(d_game, "Petrichor V.flac")
+            f_dup = os.path.join(d_dump, "Petrichor V.mp3")
+            f_pop = os.path.join(d_pop, "Pop Hit.mp3")
+            for fp in (f_flac, f_dup, f_pop):
+                with open(fp, "wb") as fh:
+                    fh.write(b"ID3" + b"\x00" * 64)
+
+            prefs = mm.load_prefs()
+            prefs["folders"] = [root]
+            mm.save_prefs(prefs)
+
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(f_flac): {"path": f_flac, "name": "Petrichor V.flac", "title": "Petrichor V", "artist": "Chris Christodoulou", "category": "Game", "size": 5000, "duration_sec": 210.0, "top_vibe": "chill", "vibes": {"chill": 90.0}},
+                    os.path.normcase(f_dup): {"path": f_dup, "name": "Petrichor V.mp3", "title": "Petrichor V", "artist": "Chris Christodoulou", "category": "Rock / Hi-Fi", "size": 2000, "duration_sec": 210.0, "top_vibe": "chill", "vibes": {"chill": 90.0}},
+                    os.path.normcase(f_pop): {"path": f_pop, "name": "Pop Hit.mp3", "title": "Pop Hit", "artist": "Pop Star", "category": "Mainstream", "size": 3000, "duration_sec": 195.0, "top_vibe": "hype", "vibes": {"hype": 88.0}},
+                },
+            }
+            mm.save_index(idx)
+            cpy.set_status(f_flac, cpy.STATUS_SAFE)
+
+            # 1. Ignoring a local folder hides its songs everywhere without deleting them
+            mm.set_folder_ignored([d_pop], ignored=True)
+            self.assertTrue(mm.is_folder_ignored(f_pop))
+            self.assertNotIn(f_pop, mm.discover_audio_files([root]))
+            lib_vis = [r["title"] for r in cpy.list_library_tracks(music_index=idx)]
+            self.assertNotIn("Pop Hit", lib_vis)
+            self.assertIn("Petrichor V", lib_vis)
+
+            # Folder tree scanner lists all folders + marks Mainstream Music as Ignored
+            ftree = morg.list_music_folders_tree([root])
+            pop_row = next(r for r in ftree if os.path.normcase(r["path"]) == os.path.normcase(d_pop))
+            self.assertTrue(pop_row["ignored_direct"])
+
+            # 2. Plan organization (vibe scheme + skip ignored + dedupe keeping lossless FLAC over MP3)
+            out_mirror = os.path.join(root, "_Organized by Vibe")
+            plan = morg.plan_music_organization(scheme="vibe", mode="hardlink", target_dir=out_mirror, skip_ignored=True, dedupe=True, music_index=idx)
+            self.assertEqual(plan["ignored_count"], 1)
+            self.assertEqual(plan["duplicate_count"], 1)
+            self.assertEqual(plan["active_count"], 1)
+            active_it = next(it for it in plan["items"] if it["action"] == "hardlink")
+            self.assertTrue(active_it["src"].endswith(".flac"))
+            self.assertEqual(active_it["rel_folder"], "06 - Chill & Peaceful Outro")
+
+            # Apply Hardlink Mirror: creates organized copy, leaves originals untouched, AND discover_audio_files skips _Organized*
+            res = morg.apply_music_organization(plan)
+            self.assertEqual(res["done"], 1)
+            self.assertTrue(os.path.isfile(active_it["dst"]))
+            self.assertTrue(os.path.isfile(f_flac))
+            self.assertTrue(os.path.isfile(res["readme"]))
+            # _Organized* mirror must NEVER double-count during discovery
+            disc = mm.discover_audio_files([root])
+            self.assertEqual(len(disc), 2)  # f_flac + f_dup (f_pop ignored, _Organized skipped)
+
+            # 3. Reversible Move + 1-click Undo
+            out_move = os.path.join(tmp, "MovedMusic")
+            plan_mv = morg.plan_music_organization(scheme="category_artist", mode="move", target_dir=out_move, skip_ignored=True, dedupe=True, music_index=idx)
+            res_mv = morg.apply_music_organization(plan_mv)
+            self.assertEqual(res_mv["moved"], 1)
+            self.assertFalse(os.path.isfile(f_flac))
+            undo_res = morg.undo_last_move()
+            self.assertEqual(undo_res["restored"], 1)
+            self.assertTrue(os.path.isfile(f_flac))
+
+            # 4. Light & Dark Mode UI smoke test for Folders & Organize dialog
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_music_folders_organize_dialog()
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
+            shutil.rmtree(tmp, ignore_errors=True)
