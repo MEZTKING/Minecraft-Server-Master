@@ -221,8 +221,9 @@ BUTTON_TIPS = {
     "Add as Chapter Song": "Add the selected song as a continuous chapter song in your active Montage project.",
     "🛡 Copyright Test…": "Open the YouTube Copyright Test Video Maker (integrated with MEZTKING/copyright-test-video) — join candidate songs into one tiny title-card MP4 + timestamped tracklist for a 1-pass Private YouTube Content ID check, and track Safe / Claimed / Blocked status.",
     "✅ Mark Safe": "Mark the selected song as YouTube Safe (no copyright claim) — boosts it in Suggest Music.",
-    "⚠ Claimed": "Mark the selected song as Claimed (watchable on YouTube, monetized by copyright owner).",
-    "🚫 Blocked": "Mark the selected song as Blocked on YouTube (automatically hidden when 'Hide Blocked' is ticked).",
+    "⚠ Claimed": "Mark the selected song as Claimed (watchable worldwide on YouTube, no strike; monetized by copyright owner).",
+    "🌍 Region-Blocked": "Mark the selected song as playable in most countries but blocked in specific territories (e.g. Japan, Russia) — prompts for the blocked countries so you remember.",
+    "🚫 Blocked": "Mark the selected song as Blocked worldwide on YouTube (automatically hidden when 'Hide Blocked' is ticked).",
     "+ Queue Test": "Add the selected song to your Copyright Test Video batch queue so you can test multiple songs in one Private YouTube upload.",
     "+ Add Songs…": "Add one or more audio files from disk into the Copyright Test Video list.",
     "+ From Flashback": "Load all songs currently attached to your Flashback Studio clips into the Copyright Test list.",
@@ -4368,6 +4369,7 @@ class App(ttk.Frame):
         ttk.Label(cpybar, text="YouTube Copyright:").pack(side="left", padx=(0, 6))
         ttk.Button(cpybar, text="✅ Mark Safe", command=lambda: _set_cpy("safe")).pack(side="left", padx=(0, 4))
         ttk.Button(cpybar, text="⚠ Claimed", command=lambda: _set_cpy("claimed")).pack(side="left", padx=(0, 4))
+        ttk.Button(cpybar, text="🌍 Region-Blocked", command=lambda: _set_cpy("region_blocked")).pack(side="left", padx=(0, 4))
         ttk.Button(cpybar, text="🚫 Blocked", command=lambda: _set_cpy("blocked")).pack(side="left", padx=(0, 10))
         ttk.Button(cpybar, text="+ Queue Test", command=lambda: _queue_cpy()).pack(side="left", padx=(0, 4))
         ttk.Button(cpybar, text="🛡 Copyright Test…", command=lambda: _open_cpy_from_rec()).pack(side="left", padx=(0, 8))
@@ -4477,8 +4479,20 @@ class App(ttk.Frame):
             rec = _selected_rec()
             if not rec:
                 return
+            from tkinter import simpledialog
             from . import copyright_test as cpy
-            info = cpy.set_status(rec["track"]["path"], st)
+            note = ""
+            if st == cpy.STATUS_REGION_BLOCKED:
+                ans = simpledialog.askstring(
+                    APP_NAME,
+                    f"Which countries/territories is '{rec['track']['title'][:40]}' blocked in?\n(e.g. Japan, Russia — leave blank if unknown)",
+                    initialvalue="Japan, Russia",
+                    parent=win,
+                )
+                if ans is None:
+                    return
+                note = ans.strip()
+            info = cpy.set_status(rec["track"]["path"], st, note=note)
             play_status_var.set(f"Marked '{rec['track']['title'][:32]}' as {info['label']}.")
             _refresh_list()
 
@@ -4759,8 +4773,8 @@ class App(ttk.Frame):
         ttk.Label(lflt2, text="Verdict:").pack(side="left", padx=(0, 4))
         lib_st_var = tk.StringVar(value="All statuses")
         lib_st_cb = ttk.Combobox(
-            lflt2, textvariable=lib_st_var, state="readonly", width=14,
-            values=["All statuses", "Untested only", "✅ Safe", "⚠ Claimed", "🚫 Blocked"],
+            lflt2, textvariable=lib_st_var, state="readonly", width=16,
+            values=["All statuses", "Untested only", "✅ Safe", "⚠ Claimed", "🌍 Region-Blocked", "🚫 Blocked"],
         )
         lib_st_cb.pack(side="left", padx=(0, 8))
         ttk.Label(lflt2, text="Sort:").pack(side="left", padx=(0, 4))
@@ -4858,9 +4872,10 @@ class App(ttk.Frame):
         # Verdict buttons (work on Queue OR Library selection!)
         vrow = ttk.Frame(q_box)
         vrow.grid(row=2, column=0, sticky="ew", pady=(0, 5))
-        ttk.Label(vrow, text="Mark selected:").pack(side="left", padx=(0, 4))
+        ttk.Label(vrow, text="Mark:").pack(side="left", padx=(0, 4))
         ttk.Button(vrow, text="✅ Mark Safe", command=lambda: _mark("safe")).pack(side="left", padx=(0, 3))
         ttk.Button(vrow, text="⚠ Claimed", command=lambda: _mark("claimed")).pack(side="left", padx=(0, 3))
+        ttk.Button(vrow, text="🌍 Region-Blocked", command=lambda: _mark("region_blocked")).pack(side="left", padx=(0, 3))
         ttk.Button(vrow, text="🚫 Blocked", command=lambda: _mark("blocked")).pack(side="left", padx=(0, 3))
         ttk.Button(vrow, text="Clear Verdict", command=lambda: _mark("")).pack(side="left")
 
@@ -4946,6 +4961,7 @@ class App(ttk.Frame):
                 "Untested only": "untested",
                 "✅ Safe": cpy.STATUS_SAFE,
                 "⚠ Claimed": cpy.STATUS_CLAIMED,
+                "🌍 Region-Blocked": cpy.STATUS_REGION_BLOCKED,
                 "🚫 Blocked": cpy.STATUS_BLOCKED,
             }
             v_val = lib_vibe_var.get()
@@ -5133,14 +5149,28 @@ class App(ttk.Frame):
                 _refresh_all()
 
         def _mark(verdict: str) -> None:
+            from tkinter import simpledialog
             sels = _selected_q_paths() if q_state["last_focus"] == "q" else _selected_lib_paths()
             if not sels:
                 sels = _selected_q_paths() or _selected_lib_paths()
             if not sels:
                 messagebox.showinfo(APP_NAME, "Select one or more songs in the Library or Queue first.", parent=win)
                 return
+            note = ""
+            if verdict == cpy.STATUS_REGION_BLOCKED:
+                ans = simpledialog.askstring(
+                    APP_NAME,
+                    "Which countries/territories is this blocked in?\n(e.g. Japan, Russia — leave blank if unknown)",
+                    initialvalue="Japan, Russia",
+                    parent=win,
+                )
+                if ans is None:
+                    return
+                note = ans.strip()
+            last_lbl = cpy.STATUS_LABELS[verdict]
             for p in sels:
-                cpy.set_status(p, verdict)
+                info = cpy.set_status(p, verdict, note=note)
+                last_lbl = info["label"]
             _refresh_all()
             if on_status_change:
                 try:
@@ -5152,7 +5182,7 @@ class App(ttk.Frame):
                     self._mp_render()
                 except Exception:
                     pass
-            status_var.set(f"Marked {len(sels)} song(s) as {cpy.STATUS_LABELS[verdict]}.")
+            status_var.set(f"Marked {len(sels)} song(s) as {last_lbl}.")
 
         def _copy_tl() -> None:
             txt = tl_txt.get("1.0", "end").strip()

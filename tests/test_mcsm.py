@@ -8678,6 +8678,11 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             cpy.set_status(w2, cpy.STATUS_BLOCKED)
             self.assertEqual(cpy.get_status(w1)["status"], cpy.STATUS_SAFE)
             self.assertEqual(cpy.get_status(w2)["status"], cpy.STATUS_BLOCKED)
+            # Verify Region-Blocked status preserves blocked territories note cleanly
+            rb = cpy.set_status(w1, cpy.STATUS_REGION_BLOCKED, note="Japan, Russia")
+            self.assertEqual(rb["status"], cpy.STATUS_REGION_BLOCKED)
+            self.assertIn("Japan, Russia", rb["label"])
+            cpy.set_status(w1, cpy.STATUS_SAFE)
 
             # Verify recommend_music respects hide_blocked & safe_only
             idx = {

@@ -917,6 +917,8 @@ def recommend_music(
             bonus -= 35.0
         if c_st == cpy.STATUS_SAFE:
             bonus += 4.0
+        elif c_st == cpy.STATUS_REGION_BLOCKED:
+            bonus -= 4.0
         elif c_st == cpy.STATUS_BLOCKED:
             bonus -= 45.0
         art_low = str(tr.get("artist") or "").lower()

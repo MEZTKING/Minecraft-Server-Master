@@ -382,7 +382,10 @@ def compute_timeline(
         # Live editing status + warnings
         warns: list[str] = []
         if c_status == cpy.STATUS_BLOCKED:
-            warns.append("Blocked song on YouTube")
+            warns.append("Blocked worldwide on YouTube")
+        elif c_status == cpy.STATUS_REGION_BLOCKED:
+            terr = c_info.get("note") or "some countries"
+            warns.append(f"Blocked in {terr} (playable elsewhere)")
         if song_dur_s > 0 and song_end_s > song_dur_s + 2.0:
             warns.append(f"Song ends at {_fmt_mmss(song_dur_s)} (clip runs to {_fmt_mmss(song_end_s)})")
 
@@ -492,6 +495,8 @@ def _pick_best_song_for_vibe(
             base += 12.0
         elif cst == cpy.STATUS_CLAIMED:
             base -= 3.0
+        elif cst == cpy.STATUS_REGION_BLOCKED:
+            base -= 6.0
         scored.append((base, tr))
     if not scored:
         return "", ""

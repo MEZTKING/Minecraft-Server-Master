@@ -29,12 +29,14 @@ YOUTUBE_UPLOAD_URL = "https://studio.youtube.com/"
 STATUS_UNTESTED = ""
 STATUS_SAFE = "safe"
 STATUS_CLAIMED = "claimed"
+STATUS_REGION_BLOCKED = "region_blocked"
 STATUS_BLOCKED = "blocked"
 
 STATUS_LABELS: dict[str, str] = {
     STATUS_UNTESTED: "Untested",
     STATUS_SAFE: "✅ Safe",
     STATUS_CLAIMED: "⚠ Claimed (OK)",
+    STATUS_REGION_BLOCKED: "🌍 Region-Blocked",
     STATUS_BLOCKED: "🚫 Blocked",
 }
 
@@ -99,10 +101,14 @@ def get_status(path_or_name: str, db: dict | None = None) -> dict:
         st = str(entry.get("status") or "")
         if st not in STATUS_LABELS:
             st = STATUS_UNTESTED
+        note = str(entry.get("note") or "").strip()
+        lbl = STATUS_LABELS[st]
+        if st == STATUS_REGION_BLOCKED and note:
+            lbl = f"🌍 Blocked: {note[:24]}"
         return {
             "status": st,
-            "label": STATUS_LABELS[st],
-            "note": str(entry.get("note") or ""),
+            "label": lbl,
+            "note": note,
             "updated": str(entry.get("updated") or ""),
         }
     return {"status": STATUS_UNTESTED, "label": STATUS_LABELS[STATUS_UNTESTED], "note": "", "updated": ""}
@@ -191,7 +197,8 @@ _VERDICT_ORDER: dict[str, int] = {
     STATUS_UNTESTED: 0,
     STATUS_SAFE: 1,
     STATUS_CLAIMED: 2,
-    STATUS_BLOCKED: 3,
+    STATUS_REGION_BLOCKED: 3,
+    STATUS_BLOCKED: 4,
 }
 
 
@@ -258,7 +265,7 @@ def list_library_tracks(
             continue
         if st_flt == "untested" and st != STATUS_UNTESTED:
             continue
-        elif st_flt in (STATUS_SAFE, STATUS_CLAIMED, STATUS_BLOCKED) and st != st_flt:
+        elif st_flt in (STATUS_SAFE, STATUS_CLAIMED, STATUS_REGION_BLOCKED, STATUS_BLOCKED) and st != st_flt:
             continue
         if q_low:
             hay = f"{title} {artist} {album} {folder} {cat} {os.path.basename(p)}".lower()
