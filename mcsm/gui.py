@@ -219,6 +219,20 @@ BUTTON_TIPS = {
     "Attach to Clip": "Attach the selected song onto this Flashback clip (protects Originals, optionally aligns the drop to the clip's climax, and learns your taste).",
     "Open in Flashback + Attach": "Open this moment in Flashback (auto-converting .mcpr if needed) and automatically attach the selected song.",
     "Add as Chapter Song": "Add the selected song as a continuous chapter song in your active Montage project.",
+    "🛡 Copyright Test…": "Open the YouTube Copyright Test Video Maker (integrated with MEZTKING/copyright-test-video) — join candidate songs into one tiny title-card MP4 + timestamped tracklist for a 1-pass Private YouTube Content ID check, and track Safe / Claimed / Blocked status.",
+    "✅ Mark Safe": "Mark the selected song as YouTube Safe (no copyright claim) — boosts it in Suggest Music.",
+    "⚠ Claimed": "Mark the selected song as Claimed (watchable on YouTube, monetized by copyright owner).",
+    "🚫 Blocked": "Mark the selected song as Blocked on YouTube (automatically hidden when 'Hide Blocked' is ticked).",
+    "+ Queue Test": "Add the selected song to your Copyright Test Video batch queue so you can test multiple songs in one Private YouTube upload.",
+    "+ Add Songs…": "Add one or more audio files from disk into the Copyright Test Video list.",
+    "+ From Flashback": "Load all songs currently attached to your Flashback Studio clips into the Copyright Test list.",
+    "+ From Montage": "Load all chapter songs from your active Montage project into the Copyright Test list.",
+    "Remove Selected": "Remove the selected song(s) from the Copyright Test queue (does not delete any audio files).",
+    "Clear Queue": "Clear all songs from the Copyright Test queue.",
+    "🎬 Build Test Video (.mp4)": "Encode a compact 720p 1-fps MP4 with a title card per song + companion timestamped tracklist ready to upload as Private to YouTube Studio.",
+    "Copy Tracklist": "Copy the timestamped YouTube tracklist (00:00 Song 1, …) to your clipboard.",
+    "Open YouTube Studio": "Open YouTube Studio in your browser to upload your Copyright Test video as Private.",
+    "Open Web Tool": "Open the standalone web version of MEZTKING/copyright-test-video in your browser.",
 }
 
 _DARK_ACTIVE = False
@@ -1893,6 +1907,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Suggest Music…", command=self._vid_suggest_music).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="🛡 Copyright Test…", command=lambda: self._open_copyright_test_dialog(source="flashback")).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Song Parts…", command=self._vid_song_parts_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Clips folder", command=self._vid_open_clips_folder).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Refresh", command=self._vid_refresh_panels).pack(side="left")
@@ -1922,8 +1937,27 @@ class App(ttk.Frame):
         self.vid_status_flt_cb.pack(side="left", padx=(0, 3))
         self.vid_ver_cb = ttk.Combobox(vflt, textvariable=self.vid_ver_var, state="readonly", width=9, values=["Any MC"])
         self.vid_ver_cb.pack(side="left", padx=(0, 3))
-        self.vid_sort_cb = ttk.Combobox(vflt, textvariable=self.vid_sort_var, state="readonly", width=15,
-                                        values=["Sequence order", "Recently edited", "Oldest first", "Newest first", "Name A–Z"])
+        self.vid_sort_cb = ttk.Combobox(
+            vflt, textvariable=self.vid_sort_var, state="readonly", width=20,
+            values=[
+                "ID / Seq # (1 → 99)",
+                "ID / Seq # (99 → 1)",
+                "Recently edited",
+                "Oldest first",
+                "Newest first",
+                "Type (Safe Copies first)",
+                "Type (Originals first)",
+                "Status (Workflow order)",
+                "Status (Unmarked first)",
+                "Instance / MC Version",
+                "Name A–Z",
+                "Name Z–A",
+                "Keyframes (Most first)",
+                "Export length (Longest first)",
+                "Song A–Z",
+                "Loudness (Loudest first)",
+            ],
+        )
         self.vid_sort_cb.pack(side="left", padx=(0, 3))
         ttk.Entry(vflt, textvariable=self.vid_search_var, width=16).pack(side="left", padx=(0, 6), fill="x", expand=True)
         ttk.Checkbutton(vflt, text="Sync year", variable=self.vid_sync_year_var,
@@ -1931,8 +1965,9 @@ class App(ttk.Frame):
         ttk.Label(vflt, textvariable=self.vid_count_var, foreground="#4a5568", font=("Segoe UI", 8)).pack(side="left")
 
         self.vid_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_on_year_changed())
-        for cb in (self.vid_type_cb, self.vid_status_flt_cb, self.vid_ver_cb, self.vid_sort_cb):
+        for cb in (self.vid_type_cb, self.vid_status_flt_cb, self.vid_ver_cb):
             cb.bind("<<ComboboxSelected>>", lambda _e: (self._vid_apply_filter(), self._save_workspace_context()))
+        self.vid_sort_cb.bind("<<ComboboxSelected>>", lambda _e: self._vid_on_sort_combo())
         self.vid_search_var.trace_add("write", lambda *_: self._vid_apply_filter())
 
         tbl_frame = ttk.Frame(f)
@@ -1940,6 +1975,22 @@ class App(ttk.Frame):
         tbl_frame.columnconfigure(0, weight=1)
         tbl_frame.rowconfigure(0, weight=1)
         cols = ("seq", "date", "instance", "type", "progress", "replay", "keyframes", "export", "song", "loudness", "song_part", "counts", "note")
+        self._vid_col_headings: dict[str, str] = {
+            "seq": "#",
+            "date": "Date",
+            "instance": "Instance",
+            "type": "Type",
+            "progress": "Status",
+            "replay": "Replay",
+            "keyframes": "Keyframes",
+            "export": "Export",
+            "song": "Song",
+            "loudness": "Loudness",
+            "song_part": "Song Part / Continued From",
+            "counts": "Caps/Evs",
+            "note": "Notes",
+        }
+        self._vid_col_sort: tuple[str, bool] | None = None  # (col_id, descending)
         self.fb_panel_tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", height=7, selectmode="extended")
         for cid, heading, width, anc in (
             ("seq", "#", 44, "center"),
@@ -1956,7 +2007,7 @@ class App(ttk.Frame):
             ("counts", "Caps/Evs", 54, "e"),
             ("note", "Notes", 105, "w"),
         ):
-            self.fb_panel_tree.heading(cid, text=heading)
+            self.fb_panel_tree.heading(cid, text=heading, command=lambda c=cid: self._vid_sort_by_column(c))
             self.fb_panel_tree.column(cid, width=width, anchor=anc, stretch=(cid in ("replay", "song", "song_part", "note")))
         self.fb_panel_tree.tag_configure("year_hdr", background="#e6eef8", foreground="#1b3b6f", font=("Segoe UI", 9, "bold"))
         sb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.fb_panel_tree.yview)
@@ -2748,6 +2799,57 @@ class App(ttk.Frame):
                 self._fm_apply_filter()
         self._save_workspace_context()
 
+    def _vid_update_col_headers(self) -> None:
+        tree = getattr(self, "fb_panel_tree", None)
+        headings = getattr(self, "_vid_col_headings", None)
+        if tree is None or not headings:
+            return
+        cur = getattr(self, "_vid_col_sort", None)
+        for cid, base in headings.items():
+            if cur and cur[0] == cid:
+                arrow = " ▼" if cur[1] else " ▲"
+                tree.heading(cid, text=base + arrow)
+            else:
+                tree.heading(cid, text=base)
+
+    def _vid_on_sort_combo(self) -> None:
+        self._vid_col_sort = None
+        self._vid_update_col_headers()
+        self._vid_apply_filter()
+        self._save_workspace_context()
+
+    def _vid_sort_by_column(self, col_id: str) -> None:
+        """Click any Flashback Studio column header to sort ascending / descending."""
+        cur = getattr(self, "_vid_col_sort", None)
+        if cur and cur[0] == col_id:
+            desc = not cur[1]
+        else:
+            desc = col_id in ("date", "keyframes", "export", "loudness", "counts")
+        self._vid_col_sort = (col_id, desc)
+        # Keep the Sort combobox label in sync for the most common sorts
+        sync_map = {
+            ("seq", False): "ID / Seq # (1 → 99)",
+            ("seq", True): "ID / Seq # (99 → 1)",
+            ("date", False): "Oldest first",
+            ("date", True): "Newest first",
+            ("type", False): "Type (Safe Copies first)",
+            ("type", True): "Type (Originals first)",
+            ("progress", False): "Status (Workflow order)",
+            ("progress", True): "Status (Unmarked first)",
+            ("instance", False): "Instance / MC Version",
+            ("replay", False): "Name A–Z",
+            ("replay", True): "Name Z–A",
+            ("keyframes", True): "Keyframes (Most first)",
+            ("export", True): "Export length (Longest first)",
+            ("song", False): "Song A–Z",
+            ("loudness", True): "Loudness (Loudest first)",
+        }
+        if (col_id, desc) in sync_map and hasattr(self, "vid_sort_var"):
+            self.vid_sort_var.set(sync_map[(col_id, desc)])
+        self._vid_update_col_headers()
+        self._vid_apply_filter()
+        self._save_workspace_context()
+
     def _vid_apply_filter(self) -> None:
         """Filter, sort, and group Flashback Studio rows by Year / Type / Status / MC Ver / Search."""
         tree = getattr(self, "fb_panel_tree", None)
@@ -2797,19 +2899,90 @@ class App(ttk.Frame):
                     continue
             filtered.append(r)
 
-        if sort_by == "Sequence order":
+        _st_rank = {"Done": 0, "Exported": 1, "Nearly Done": 2, "Editing": 3, "Planned": 4, "": 5}
+
+        def _num_export(r: dict) -> float:
+            es = r.get("export_sec")
+            if es is not None:
+                return float(es)
+            return float((r.get("total_ticks") or 0) / 20.0)
+
+        def _num_loud(r: dict) -> float:
+            v = r.get("effective_db")
+            return float(v) if v is not None else -999.0
+
+        col_sort = getattr(self, "_vid_col_sort", None)
+        if col_sort is not None:
+            cid, desc = col_sort
+            if cid == "seq":
+                if not desc:
+                    filtered.sort(key=lambda r: (0 if int(r.get("seq_order") or 0) > 0 else 1, int(r.get("seq_order") or 0), r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
+                else:
+                    filtered.sort(key=lambda r: (0 if int(r.get("seq_order") or 0) > 0 else 1, -int(r.get("seq_order") or 0), -(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
+            elif cid == "date":
+                filtered.sort(key=lambda r: (r.get("sort_ts") or 0.0, (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "instance":
+                filtered.sort(key=lambda r: ((r.get("instance") or "").lower(), (r.get("mc") or "").lower(), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "type":
+                filtered.sort(key=lambda r: (0 if r.get("copy") else 1, r.get("sort_ts") or 0.0, (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "progress":
+                filtered.sort(key=lambda r: (_st_rank.get((r.get("status") or "").strip(), 5), int(r.get("seq_order") or 9999), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "replay":
+                filtered.sort(key=lambda r: (r.get("name") or "").lower(), reverse=desc)
+            elif cid == "keyframes":
+                filtered.sort(key=lambda r: (int(r.get("keyframes_total") or 0), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "export":
+                filtered.sort(key=lambda r: (_num_export(r), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "song":
+                filtered.sort(key=lambda r: (0 if r.get("has_music") else 1, (r.get("music_name") or "~~~").lower(), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "loudness":
+                filtered.sort(key=lambda r: (_num_loud(r), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "song_part":
+                filtered.sort(key=lambda r: (0 if r.get("has_music") else 1, float(r.get("song_start_sec") or 99999.0), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "counts":
+                filtered.sort(key=lambda r: (int(r.get("captions") or 0) + int(r.get("events") or 0), (r.get("name") or "").lower()), reverse=desc)
+            elif cid == "note":
+                filtered.sort(key=lambda r: (0 if (r.get("note") or "").strip() else 1, (r.get("note") or "~~~").lower(), (r.get("name") or "").lower()), reverse=desc)
+        elif sort_by in ("Sequence order", "ID / Seq # (1 → 99)"):
             filtered.sort(key=lambda r: (
                 0 if int(r.get("seq_order") or 0) > 0 else 1,
                 int(r.get("seq_order") or 0),
                 r.get("sort_ts") or 0.0,
                 (r.get("name") or "").lower(),
             ))
+        elif sort_by == "ID / Seq # (99 → 1)":
+            filtered.sort(key=lambda r: (
+                0 if int(r.get("seq_order") or 0) > 0 else 1,
+                -int(r.get("seq_order") or 0),
+                -(r.get("sort_ts") or 0.0),
+                (r.get("name") or "").lower(),
+            ))
         elif sort_by == "Oldest first":
             filtered.sort(key=lambda r: (r.get("sort_ts") or 0.0, (r.get("name") or "").lower()))
         elif sort_by == "Newest first":
             filtered.sort(key=lambda r: (-(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
+        elif sort_by == "Type (Safe Copies first)":
+            filtered.sort(key=lambda r: (0 if r.get("copy") else 1, -(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
+        elif sort_by == "Type (Originals first)":
+            filtered.sort(key=lambda r: (1 if r.get("copy") else 0, -(r.get("sort_ts") or 0.0), (r.get("name") or "").lower()))
+        elif sort_by == "Status (Workflow order)":
+            filtered.sort(key=lambda r: (_st_rank.get((r.get("status") or "").strip(), 5), 0 if int(r.get("seq_order") or 0) > 0 else 1, int(r.get("seq_order") or 0), (r.get("name") or "").lower()))
+        elif sort_by == "Status (Unmarked first)":
+            filtered.sort(key=lambda r: (0 if not (r.get("status") or "").strip() else 1, _st_rank.get((r.get("status") or "").strip(), 5), (r.get("name") or "").lower()))
+        elif sort_by == "Instance / MC Version":
+            filtered.sort(key=lambda r: ((r.get("instance") or "").lower(), (r.get("mc") or "").lower(), -(r.get("sort_ts") or 0.0)))
         elif sort_by == "Name A–Z":
             filtered.sort(key=lambda r: (r.get("name") or "").lower())
+        elif sort_by == "Name Z–A":
+            filtered.sort(key=lambda r: (r.get("name") or "").lower(), reverse=True)
+        elif sort_by == "Keyframes (Most first)":
+            filtered.sort(key=lambda r: (-int(r.get("keyframes_total") or 0), (r.get("name") or "").lower()))
+        elif sort_by == "Export length (Longest first)":
+            filtered.sort(key=lambda r: (-_num_export(r), (r.get("name") or "").lower()))
+        elif sort_by == "Song A–Z":
+            filtered.sort(key=lambda r: (0 if r.get("has_music") else 1, (r.get("music_name") or "~~~").lower(), float(r.get("song_start_sec") or 0.0)))
+        elif sort_by == "Loudness (Loudest first)":
+            filtered.sort(key=lambda r: (-_num_loud(r), (r.get("name") or "").lower()))
 
         sel = tree.selection()
         keep_uid = sel[0] if sel and not sel[0].startswith("__year__|") else None
@@ -3241,6 +3414,7 @@ class App(ttk.Frame):
         menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
         menu.add_command(label="Suggest Music for this scene…", command=self._vid_suggest_music)
+        menu.add_command(label="🛡 Copyright Test songs…", command=lambda: self._open_copyright_test_dialog(source="flashback"))
         menu.add_command(label="View all Song Parts…", command=self._vid_song_parts_dialog)
         menu.add_command(label="Volume Equaliser…", command=self._vid_equaliser_dialog)
         menu.add_command(
@@ -4113,28 +4287,33 @@ class App(ttk.Frame):
         unused_var = tk.BooleanVar(value=False)
         instr_var = tk.BooleanVar(value=False)
         fav_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(flt, text="Unused only", variable=unused_var).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(flt, text="Instrumental", variable=instr_var).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(flt, text="★ Favorites", variable=fav_var).pack(side="left", padx=(0, 10))
+        hide_blk_var = tk.BooleanVar(value=True)
+        safe_only_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(flt, text="Unused only", variable=unused_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(flt, text="Instrumental", variable=instr_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(flt, text="★ Favorites", variable=fav_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(flt, text="Hide Blocked", variable=hide_blk_var).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(flt, text="✅ Safe only", variable=safe_only_var).pack(side="left", padx=(0, 8))
         q_var = tk.StringVar(value="")
-        ttk.Entry(flt, textvariable=q_var, width=24).pack(side="left", fill="x", expand=True)
+        ttk.Entry(flt, textvariable=q_var, width=20).pack(side="left", fill="x", expand=True)
 
         # Row 4: Ranked recommendations table
         twrap = ttk.Frame(outer)
         twrap.grid(row=4, column=0, sticky="nsew", pady=(0, 6))
         twrap.columnconfigure(0, weight=1)
         twrap.rowconfigure(0, weight=1)
-        cols = ("match", "title", "artist", "cat", "bpm", "dur", "drop", "why")
+        cols = ("match", "cpy", "title", "artist", "cat", "bpm", "dur", "drop", "why")
         tree = ttk.Treeview(twrap, columns=cols, show="headings", height=12, selectmode="browse")
         for cid, hd, w, anc, st in (
-            ("match", "Match", 58, "center", False),
-            ("title", "Track Title", 220, "w", True),
-            ("artist", "Artist / Folder", 150, "w", False),
-            ("cat", "Category", 86, "w", False),
-            ("bpm", "BPM", 52, "e", False),
-            ("dur", "Len", 52, "e", False),
-            ("drop", "Drop @", 58, "e", False),
-            ("why", "Audio DNA & Status", 240, "w", True),
+            ("match", "Match", 52, "center", False),
+            ("cpy", "YouTube", 92, "center", False),
+            ("title", "Track Title", 210, "w", True),
+            ("artist", "Artist / Folder", 135, "w", False),
+            ("cat", "Category", 80, "w", False),
+            ("bpm", "BPM", 48, "e", False),
+            ("dur", "Len", 48, "e", False),
+            ("drop", "Drop @", 54, "e", False),
+            ("why", "Audio DNA & Status", 220, "w", True),
         ):
             tree.heading(cid, text=hd)
             tree.column(cid, width=w, anchor=anc, stretch=st)
@@ -4143,21 +4322,33 @@ class App(ttk.Frame):
         sb.grid(row=0, column=1, sticky="ns")
         tree.configure(yscrollcommand=sb.set)
 
-        # Row 5: Audition & Taste Controls
+        # Row 5: Audition, Taste & Copyright Controls
         aud = ttk.Frame(outer)
-        aud.grid(row=5, column=0, sticky="ew", pady=(0, 6))
+        aud.grid(row=5, column=0, sticky="ew", pady=(0, 4))
         play_status_var = tk.StringVar(value="Tip: Double-click any track to audition its Climax / Drop immediately!")
         ttk.Button(aud, text="▶ Play Start", command=lambda: _audition(False)).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="⚡ Play Drop", command=lambda: _audition(True)).pack(side="left", padx=(0, 4))
-        ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 12))
+        ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 10))
         ttk.Button(aud, text="★ Favorite", command=lambda: _taste("fav")).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="+ Tag to Vibe", command=lambda: _taste("tag")).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="👎 Not for Vibe", command=lambda: _taste("dislike")).pack(side="left", padx=(0, 10))
         ttk.Label(aud, textvariable=play_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
 
-        # Row 6: Primary action footer
+        # Row 6: Copyright Verdict & Batch Test Bar (MEZTKING/copyright-test-video integration)
+        cpybar = ttk.Frame(outer)
+        cpybar.grid(row=6, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(cpybar, text="YouTube Copyright:").pack(side="left", padx=(0, 6))
+        ttk.Button(cpybar, text="✅ Mark Safe", command=lambda: _set_cpy("safe")).pack(side="left", padx=(0, 4))
+        ttk.Button(cpybar, text="⚠ Claimed", command=lambda: _set_cpy("claimed")).pack(side="left", padx=(0, 4))
+        ttk.Button(cpybar, text="🚫 Blocked", command=lambda: _set_cpy("blocked")).pack(side="left", padx=(0, 10))
+        ttk.Button(cpybar, text="+ Queue Test", command=lambda: _queue_cpy()).pack(side="left", padx=(0, 4))
+        ttk.Button(cpybar, text="🛡 Copyright Test…", command=lambda: _open_cpy_from_rec()).pack(side="left", padx=(0, 8))
+        cpy_q_var = tk.StringVar(value="")
+        ttk.Label(cpybar, textvariable=cpy_q_var, foreground=pal.get("muted", "#5b687c")).pack(side="left")
+
+        # Row 7: Primary action footer
         foot = ttk.Frame(outer)
-        foot.grid(row=6, column=0, sticky="ew")
+        foot.grid(row=7, column=0, sticky="ew")
         align_var = tk.BooleanVar(value=bool(scene.get("climax_in_clip_sec")))
         align_lbl_var = tk.StringVar(value="Align song drop to scene climax")
         if mode in ("flashback", "moment"):
@@ -4198,6 +4389,8 @@ class App(ttk.Frame):
                 unused_only=bool(unused_var.get()),
                 instrumental_only=bool(instr_var.get()),
                 favorites_only=bool(fav_var.get()),
+                hide_blocked=bool(hide_blk_var.get()),
+                safe_only=bool(safe_only_var.get()),
                 search=q_var.get(),
                 panel_rows=self.fb_panel_rows,
                 year=yr,
@@ -4207,6 +4400,10 @@ class App(ttk.Frame):
             state["recs"] = res["recommendations"]
             state["vibe_id"] = res["vibe_id"]
             state["cont"] = res.get("continue_suggestion")
+
+            from . import copyright_test as cpy
+            q_cnt = len(cpy.get_queue())
+            cpy_q_var.set(f"Test queue: {q_cnt} song{'s' if q_cnt != 1 else ''}" if q_cnt else "Queue candidate songs to batch-test on YouTube!")
 
             prefs = mm.load_prefs()
             f_list = ", ".join(prefs.get("folders") or [])
@@ -4230,6 +4427,7 @@ class App(ttk.Frame):
                 star = "★ " if rec["favorite"] else ""
                 tree.insert("", "end", iid=str(i), values=(
                     f"{int(round(rec['score']))}%",
+                    rec.get("copyright_label") or "Untested",
                     star + (tr.get("title") or tr.get("name") or ""),
                     tr.get("artist") or "—",
                     tr.get("category") or "Other",
@@ -4241,6 +4439,31 @@ class App(ttk.Frame):
             if state["recs"]:
                 tree.selection_set("0")
                 _update_align_label()
+
+        def _set_cpy(st: str) -> None:
+            rec = _selected_rec()
+            if not rec:
+                return
+            from . import copyright_test as cpy
+            info = cpy.set_status(rec["track"]["path"], st)
+            play_status_var.set(f"Marked '{rec['track']['title'][:32]}' as {info['label']}.")
+            _refresh_list()
+
+        def _queue_cpy() -> None:
+            rec = _selected_rec()
+            if not rec:
+                return
+            from . import copyright_test as cpy
+            q = cpy.add_to_queue([rec["track"]["path"]])
+            cpy_q_var.set(f"Test queue: {len(q)} song{'s' if len(q) != 1 else ''}")
+            play_status_var.set(f"Added '{rec['track']['title'][:32]}' to Copyright Test queue ({len(q)} total).")
+
+        def _open_cpy_from_rec() -> None:
+            from . import copyright_test as cpy
+            if not cpy.get_queue() and state["recs"]:
+                # Pre-populate queue with top 5 visible recommendations if queue is empty
+                cpy.add_to_queue([r["track"]["path"] for r in state["recs"][:5]])
+            self._open_copyright_test_dialog(source="queue", on_status_change=_refresh_list)
 
         def _audition(at_drop: bool) -> None:
             rec = _selected_rec()
@@ -4405,7 +4628,7 @@ class App(ttk.Frame):
         cont_btn.configure(command=_do_continue)
         vibe_cb.bind("<<ComboboxSelected>>", _refresh_list)
         cat_cb.bind("<<ComboboxSelected>>", _refresh_list)
-        for v_bool in (unused_var, instr_var, fav_var):
+        for v_bool in (unused_var, instr_var, fav_var, hide_blk_var, safe_only_var):
             v_bool.trace_add("write", _refresh_list)
         q_var.trace_add("write", _refresh_list)
         tree.bind("<<TreeviewSelect>>", _update_align_label)
@@ -4415,6 +4638,263 @@ class App(ttk.Frame):
         # Automatically trigger initial background scan if index is empty
         if not (state["index"].get("tracks") or {}):
             _run_scan(force=False)
+
+    def _open_copyright_test_dialog(self, *, source: str = "queue", on_status_change=None) -> None:
+        """Native Copyright Test Video Maker & Claim Tracker (integrated with MEZTKING/copyright-test-video)."""
+        import webbrowser
+        from . import copyright_test as cpy, fbpanel
+
+        if source == "flashback" and not cpy.get_queue():
+            fb_songs = []
+            for r in self.fb_panel_rows:
+                doc = fbpanel.read_panel(r["flashback"], r["uuid"])
+                for s in (doc.get("songs") or []) + ([doc.get("music")] if isinstance(doc.get("music"), dict) else []):
+                    fp = (s or {}).get("file") if isinstance(s, dict) else ""
+                    if fp and os.path.isfile(fp):
+                        fb_songs.append(fp)
+            if fb_songs:
+                cpy.add_to_queue(fb_songs)
+        elif source == "montage" and self.mon_current and not cpy.get_queue():
+            m_songs = [s.get("file") for s in (self.mon_current.get("songs") or []) if isinstance(s, dict) and s.get("file") and os.path.isfile(s["file"])]
+            if m_songs:
+                cpy.add_to_queue(m_songs)
+
+        win = tk.Toplevel(self.root)
+        win.title("Copyright Test Video Maker — YouTube Content ID Batch Checker")
+        win.transient(self.root)
+        win.geometry("860x620")
+        win.minsize(720, 520)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Join candidate songs into one small title-card MP4 + timestamped tracklist (same workflow as "
+                 "MEZTKING/copyright-test-video). Upload to YouTube as Private to test every song in one pass, "
+                 "then mark each song Safe / Claimed / Blocked here so Suggest Music remembers forever!",
+            wraplength=820,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        top_btns = ttk.Frame(outer)
+        top_btns.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ttk.Button(top_btns, text="+ Add Songs…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
+        ttk.Button(top_btns, text="+ From Flashback", command=lambda: _load_from_fb()).pack(side="left", padx=(0, 4))
+        ttk.Button(top_btns, text="+ From Montage", command=lambda: _load_from_mon()).pack(side="left", padx=(0, 4))
+        ttk.Button(top_btns, text="Remove Selected", command=lambda: _remove_sel()).pack(side="left", padx=(0, 4))
+        ttk.Button(top_btns, text="Clear Queue", command=lambda: (cpy.clear_queue(), _refresh())).pack(side="left", padx=(0, 10))
+        ttk.Button(top_btns, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="right")
+
+        twrap = ttk.Frame(outer)
+        twrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        tree = ttk.Treeview(twrap, columns=("num", "ts", "title", "folder", "dur", "status"), show="headings", height=10, selectmode="extended")
+        for cid, hd, w, anc, st in (
+            ("num", "#", 36, "center", False),
+            ("ts", "Starts @", 68, "center", False),
+            ("title", "Song Title", 280, "w", True),
+            ("folder", "Folder", 150, "w", False),
+            ("dur", "Clip Len", 64, "e", False),
+            ("status", "YouTube Verdict", 115, "center", False),
+        ):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, anchor=anc, stretch=st)
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        # Verdict buttons
+        vrow = ttk.Frame(outer)
+        vrow.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(vrow, text="Mark selected song(s):").pack(side="left", padx=(0, 6))
+        ttk.Button(vrow, text="✅ Mark Safe", command=lambda: _mark("safe")).pack(side="left", padx=(0, 4))
+        ttk.Button(vrow, text="⚠ Claimed", command=lambda: _mark("claimed")).pack(side="left", padx=(0, 4))
+        ttk.Button(vrow, text="🚫 Blocked", command=lambda: _mark("blocked")).pack(side="left", padx=(0, 12))
+        total_var = tk.StringVar(value="")
+        ttk.Label(vrow, textvariable=total_var, font=("Segoe UI", 9, "bold")).pack(side="right")
+
+        # Build options
+        opt = ttk.LabelFrame(outer, text="Build Copyright Test Video (.mp4)", padding=8)
+        opt.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        opt.columnconfigure(1, weight=1)
+        ttk.Label(opt, text="Per-song length:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        clip_mode_var = tk.StringVar(value="Full songs (exact Content ID check)")
+        clip_cb = ttk.Combobox(
+            opt, textvariable=clip_mode_var, state="readonly", width=36,
+            values=["Full songs (exact Content ID check)", "First 90s per song (compact)", "First 60s per song (fast batch)"],
+        )
+        clip_cb.grid(row=0, column=1, sticky="w")
+        ttk.Button(opt, text="🎬 Build Test Video (.mp4)", command=lambda: _build_video()).grid(row=0, column=2, padx=(10, 0))
+
+        # Result tracklist box
+        tl_box = ttk.LabelFrame(outer, text="Timestamped Tracklist (copy & paste to compare against YouTube Studio Checks -> See details)", padding=6)
+        tl_box.grid(row=5, column=0, sticky="ew", pady=(0, 6))
+        tl_box.columnconfigure(0, weight=1)
+        tl_txt = tk.Text(tl_box, height=5, wrap="none", font=("Consolas", 9),
+                         bg=pal.get("input_bg", "#ffffff"), fg=pal.get("fg", "#1f2328"))
+        tl_txt.grid(row=0, column=0, sticky="ew")
+
+        foot = ttk.Frame(outer)
+        foot.grid(row=6, column=0, sticky="ew")
+        ttk.Button(foot, text="Copy Tracklist", command=lambda: _copy_tl()).pack(side="left", padx=(0, 6))
+        ttk.Button(foot, text="Open YouTube Studio", command=lambda: webbrowser.open(cpy.YOUTUBE_UPLOAD_URL)).pack(side="left", padx=(0, 6))
+        status_var = tk.StringVar(value="")
+        ttk.Label(foot, textvariable=status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        q_state = {"paths": [], "durs": {}}
+
+        def _cap_sec() -> float | None:
+            v = clip_mode_var.get()
+            if "60s" in v:
+                return 60.0
+            if "90s" in v:
+                return 90.0
+            return None
+
+        def _refresh(*_a) -> None:
+            paths = cpy.get_queue()
+            q_state["paths"] = paths
+            db = cpy.load_db()
+            cap = _cap_sec()
+            tree.delete(*tree.get_children())
+            cursor = 0.0
+            tl_lines = []
+            for idx_i, p in enumerate(paths):
+                if p not in q_state["durs"]:
+                    q_state["durs"][p] = cpy.probe_duration_sec(p) or 180.0
+                d_full = q_state["durs"][p]
+                d_play = min(d_full, cap) if cap else d_full
+                ts_s = cpy.format_yt_timestamp(cursor)
+                st_info = cpy.get_status(p, db)
+                title = cpy.clean_song_title(p)
+                folder = os.path.basename(os.path.dirname(p))
+                tree.insert("", "end", iid=str(idx_i), values=(
+                    f"{idx_i + 1}", ts_s, title, folder, cpy.format_yt_timestamp(d_play), st_info["label"],
+                ))
+                tl_lines.append(f"{ts_s}  {title}  ({folder})")
+                cursor += d_play + (1.0 if idx_i < len(paths) - 1 else 0.0)
+            warn = "  ⚠ Over 15 min (needs verified YouTube account)" if cursor > 15 * 60 else ""
+            total_var.set(f"{len(paths)} song{'s' if len(paths) != 1 else ''} · Total: {cpy.format_yt_timestamp(cursor)}{warn}")
+            tl_txt.delete("1.0", "end")
+            tl_txt.insert("1.0", "\n".join(tl_lines))
+
+        def _add_files() -> None:
+            fs = filedialog.askopenfilenames(
+                parent=win, title="Choose songs to test on YouTube Content ID",
+                filetypes=[("Audio", "*.mp3 *.flac *.wav *.ogg *.m4a *.opus *.aac"), ("All files", "*.*")],
+            )
+            if fs:
+                cpy.add_to_queue(list(fs))
+                _refresh()
+
+        def _load_from_fb() -> None:
+            fb_songs = []
+            for r in self.fb_panel_rows:
+                doc = fbpanel.read_panel(r["flashback"], r["uuid"])
+                for s in (doc.get("songs") or []) + ([doc.get("music")] if isinstance(doc.get("music"), dict) else []):
+                    fp = (s or {}).get("file") if isinstance(s, dict) else ""
+                    if fp and os.path.isfile(fp):
+                        fb_songs.append(fp)
+            if not fb_songs:
+                messagebox.showinfo(APP_NAME, "No songs are currently attached to Flashback Studio clips.", parent=win)
+                return
+            cpy.add_to_queue(fb_songs)
+            _refresh()
+
+        def _load_from_mon() -> None:
+            if not self.mon_current:
+                messagebox.showinfo(APP_NAME, "No active Montage project.", parent=win)
+                return
+            ms = [s.get("file") for s in (self.mon_current.get("songs") or []) if isinstance(s, dict) and s.get("file") and os.path.isfile(s["file"])]
+            if not ms:
+                messagebox.showinfo(APP_NAME, "No chapter songs in the active Montage project.", parent=win)
+                return
+            cpy.add_to_queue(ms)
+            _refresh()
+
+        def _remove_sel() -> None:
+            sels = [q_state["paths"][int(i)] for i in tree.selection() if str(i).isdigit() and int(i) < len(q_state["paths"])]
+            if sels:
+                cpy.remove_from_queue(sels)
+                _refresh()
+
+        def _mark(verdict: str) -> None:
+            sels = [q_state["paths"][int(i)] for i in tree.selection() if str(i).isdigit() and int(i) < len(q_state["paths"])]
+            if not sels:
+                messagebox.showinfo(APP_NAME, "Select one or more songs in the table first.", parent=win)
+                return
+            for p in sels:
+                cpy.set_status(p, verdict)
+            _refresh()
+            if on_status_change:
+                try:
+                    on_status_change()
+                except Exception:
+                    pass
+            status_var.set(f"Marked {len(sels)} song(s) as {cpy.STATUS_LABELS[verdict]}.")
+
+        def _copy_tl() -> None:
+            txt = tl_txt.get("1.0", "end").strip()
+            if txt:
+                win.clipboard_clear()
+                win.clipboard_append(txt)
+                status_var.set("Copied timestamped tracklist to clipboard!")
+
+        def _build_video() -> None:
+            paths = list(q_state["paths"])
+            if not paths:
+                messagebox.showinfo(APP_NAME, "Add at least one song first.", parent=win)
+                return
+            from datetime import datetime as _dt
+            def_name = f"Copyright-Test-{_dt.now().strftime('%Y-%m-%d_%H%M')}.mp4"
+            out_dir = os.path.join(_documents_dir(), "mcsm-copyright-tests")
+            os.makedirs(out_dir, exist_ok=True)
+            out_p = filedialog.asksaveasfilename(
+                parent=win, title="Save Copyright Test Video (.mp4)",
+                initialdir=out_dir, initialfile=def_name,
+                defaultextension=".mp4", filetypes=[("MP4 video", "*.mp4")],
+            )
+            if not out_p:
+                return
+            cap = _cap_sec()
+
+            def _prog(i, n, msg):
+                win.after(0, lambda m_=msg: status_var.set(m_))
+
+            def work(_data):
+                return cpy.build_copyright_test_video(paths, out_p, max_clip_sec=cap, progress=_prog)
+
+            def after(res):
+                tl_txt.delete("1.0", "end")
+                tl_txt.insert("1.0", res["tracklist_text"])
+                win.clipboard_clear()
+                win.clipboard_append(res["tracklist_text"])
+                status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB) — tracklist copied!")
+                self.log(f"Built Copyright Test Video: {res['video']} ({res['size_mb']} MB)\n")
+                open_yt = messagebox.askyesno(
+                    APP_NAME,
+                    f"Copyright Test Video ready!\n\n"
+                    f"Video: {res['video']} ({res['size_mb']} MB, {cpy.format_yt_timestamp(res['total_sec'])})\n"
+                    f"Tracklist: {res['tracklist_file']} (also copied to clipboard!)\n\n"
+                    "Upload to YouTube Studio as PRIVATE, wait for Checks -> See details, "
+                    "then mark Safe / Claimed / Blocked here.\n\n"
+                    "Open the folder in Explorer now?",
+                    parent=win,
+                )
+                if open_yt:
+                    show_in_folder(res["video"])
+
+            self._run(f"Building Copyright Test Video ({len(paths)} songs)…", work, after)
+
+        clip_cb.bind("<<ComboboxSelected>>", _refresh)
+        _refresh()
 
     def _vid_equaliser_dialog(self) -> None:
         """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""
@@ -6682,6 +7162,7 @@ class App(ttk.Frame):
                   font=("", 9, "bold")).pack(side="left", padx=(0, 8))
         ttk.Button(sact, text="+ Add chapter song…", command=self._mon_add_song).pack(side="left", padx=(0, 4))
         ttk.Button(sact, text="Suggest Music…", command=self._mon_suggest_music).pack(side="left", padx=(0, 4))
+        ttk.Button(sact, text="🛡 Copyright Test…", command=lambda: self._open_copyright_test_dialog(source="montage")).pack(side="left", padx=(0, 4))
         ttk.Button(sact, text="Remove song", command=self._mon_remove_song).pack(side="left")
 
         # Row 5: Chapter songs table

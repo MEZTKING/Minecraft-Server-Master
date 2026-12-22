@@ -1,0 +1,403 @@
+"""YouTube Copyright Test Video Maker & Song Claim Tracker — integrated with MEZTKING/copyright-test-video.
+
+Matches the workflow of https://github.com/MEZTKING/copyright-test-video natively inside MCSM:
+- Collect candidate songs (from Suggest Music, Flashback Studio, Montage, or disk) into a queue.
+- Render one compact, fast-uploading 720p 1-fps MP4 with a clean title card per song + 1s gaps,
+  plus a YouTube-ready timestamped tracklist (``00:00 Track 1``, ``03:25 Track 2``, ...).
+- Upload as Private to YouTube Studio so Content ID checks every song in a single pass.
+- Record each song's verdict (``safe``, ``claimed``, ``blocked``) persistently in
+  ``%APPDATA%\\mcsm\\music_copyright.json`` so Suggest Music and Flashback Studio display
+  clear badges and filter out blocked tracks automatically.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+from typing import Callable
+
+WEB_TOOL_URL = "https://meztking.github.io/copyright-test-video/"
+REPO_URL = "https://github.com/MEZTKING/copyright-test-video"
+YOUTUBE_UPLOAD_URL = "https://studio.youtube.com/"
+
+STATUS_UNTESTED = ""
+STATUS_SAFE = "safe"
+STATUS_CLAIMED = "claimed"
+STATUS_BLOCKED = "blocked"
+
+STATUS_LABELS: dict[str, str] = {
+    STATUS_UNTESTED: "Untested",
+    STATUS_SAFE: "✅ Safe",
+    STATUS_CLAIMED: "⚠ Claimed (OK)",
+    STATUS_BLOCKED: "🚫 Blocked",
+}
+
+_WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _appdata_mcsm_dir() -> str:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "mcsm")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def db_path() -> str:
+    return os.path.join(_appdata_mcsm_dir(), "music_copyright.json")
+
+
+def load_db() -> dict:
+    p = db_path()
+    try:
+        with open(p, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            d.setdefault("statuses", {})
+            d.setdefault("queue", [])
+            d.setdefault("last_video", "")
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"statuses": {}, "queue": [], "last_video": ""}
+
+
+def save_db(db: dict) -> str:
+    p = db_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".part"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(db, fh, indent=2)
+    os.replace(tmp, p)
+    return p
+
+
+def _norm_key(path_or_name: str) -> str:
+    s = (path_or_name or "").strip()
+    if not s:
+        return ""
+    if os.path.sep in s or "/" in s or ":" in s:
+        return os.path.normcase(os.path.abspath(s))
+    return s.lower()
+
+
+def _base_key(path_or_name: str) -> str:
+    return os.path.basename((path_or_name or "").strip()).lower()
+
+
+def get_status(path_or_name: str, db: dict | None = None) -> dict:
+    """Return ``{"status": ..., "label": ..., "note": ..., "updated": ...}`` for a song."""
+    d = db if db is not None else load_db()
+    statuses = d.get("statuses") or {}
+    entry = statuses.get(_norm_key(path_or_name)) or statuses.get(_base_key(path_or_name))
+    if isinstance(entry, dict):
+        st = str(entry.get("status") or "")
+        if st not in STATUS_LABELS:
+            st = STATUS_UNTESTED
+        return {
+            "status": st,
+            "label": STATUS_LABELS[st],
+            "note": str(entry.get("note") or ""),
+            "updated": str(entry.get("updated") or ""),
+        }
+    return {"status": STATUS_UNTESTED, "label": STATUS_LABELS[STATUS_UNTESTED], "note": "", "updated": ""}
+
+
+def set_status(path_or_name: str, status: str, note: str = "") -> dict:
+    """Persist copyright status (``''``, ``'safe'``, ``'claimed'``, ``'blocked'``) for a track."""
+    st = status if status in STATUS_LABELS else STATUS_UNTESTED
+    db = load_db()
+    statuses = db.setdefault("statuses", {})
+    k_full = _norm_key(path_or_name)
+    k_base = _base_key(path_or_name)
+    if st == STATUS_UNTESTED and not note.strip():
+        statuses.pop(k_full, None)
+        statuses.pop(k_base, None)
+    else:
+        rec = {
+            "status": st,
+            "note": note.strip()[:200],
+            "name": os.path.basename(path_or_name),
+            "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        if k_full:
+            statuses[k_full] = rec
+        if k_base:
+            statuses[k_base] = rec
+    save_db(db)
+    return get_status(path_or_name, db)
+
+
+def get_queue() -> list[str]:
+    db = load_db()
+    return [p for p in (db.get("queue") or []) if isinstance(p, str) and os.path.isfile(p)]
+
+
+def add_to_queue(paths: list[str]) -> list[str]:
+    db = load_db()
+    q = [p for p in (db.get("queue") or []) if isinstance(p, str) and os.path.isfile(p)]
+    seen = {os.path.normcase(os.path.abspath(p)) for p in q}
+    for p in paths:
+        if not p or not os.path.isfile(p):
+            continue
+        ap = os.path.abspath(p)
+        k = os.path.normcase(ap)
+        if k not in seen:
+            seen.add(k)
+            q.append(ap)
+    db["queue"] = q
+    save_db(db)
+    return q
+
+
+def remove_from_queue(paths: list[str]) -> list[str]:
+    drop = {os.path.normcase(os.path.abspath(p)) for p in paths if p}
+    db = load_db()
+    q = [p for p in (db.get("queue") or []) if os.path.normcase(os.path.abspath(p)) not in drop]
+    db["queue"] = q
+    save_db(db)
+    return q
+
+
+def clear_queue() -> None:
+    db = load_db()
+    db["queue"] = []
+    save_db(db)
+
+
+def _find_tool(name: str) -> str | None:
+    try:
+        from . import videotext as vt
+        exe = vt.find_tool(name)
+        if exe:
+            return exe
+    except Exception:
+        pass
+    return shutil.which(name)
+
+
+def probe_duration_sec(path: str, ffprobe_exe: str | None = None, ffmpeg_exe: str | None = None) -> float:
+    """Return audio track duration in seconds (fast ffprobe with ffmpeg stderr fallback)."""
+    fp = ffprobe_exe or _find_tool("ffprobe")
+    if fp:
+        try:
+            r = subprocess.run(
+                [fp, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", path],
+                capture_output=True, text=True, timeout=10, creationflags=_WIN_NO_WINDOW,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                val = float(r.stdout.strip())
+                if val > 0:
+                    return val
+        except Exception:
+            pass
+    ff = ffmpeg_exe or _find_tool("ffmpeg")
+    if ff:
+        try:
+            r = subprocess.run(
+                [ff, "-hide_banner", "-i", path],
+                capture_output=True, text=True, timeout=10, creationflags=_WIN_NO_WINDOW,
+            )
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+            if m:
+                return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        except Exception:
+            pass
+    return 0.0
+
+
+def format_yt_timestamp(sec: float, use_hours: bool = False) -> str:
+    s = max(0, int(round(sec)))
+    h, rem = divmod(s, 3600)
+    m_, sc = divmod(rem, 60)
+    if use_hours or h > 0:
+        return f"{h}:{m_:02d}:{sc:02d}"
+    return f"{m_:02d}:{sc:02d}"
+
+
+def clean_song_title(path: str) -> str:
+    stem = os.path.splitext(os.path.basename(path))[0]
+    cleaned = re.sub(r"\s*\[[A-Za-z0-9_-]{8,14}\]\s*$", "", stem).strip()
+    return cleaned or stem
+
+
+def _escape_drawtext(text: str) -> str:
+    # Escape characters special to ffmpeg drawtext filter
+    s = str(text or "")
+    s = s.replace("\\", "/").replace(":", " -").replace("'", "").replace("%", "pct")
+    s = re.sub(r"[\r\n\t]+", " ", s)
+    return s.strip()[:72]
+
+
+def _default_font_arg() -> str:
+    if os.name == "nt":
+        for cand in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"):
+            if os.path.isfile(cand):
+                # ffmpeg drawtext on Windows requires forward slashes and escaped drive colon
+                return "fontfile='" + cand.replace("\\", "/").replace(":", "\\:") + "':"
+    return ""
+
+
+def build_copyright_test_video(
+    song_paths: list[str],
+    out_mp4: str,
+    *,
+    max_clip_sec: float | None = None,
+    gap_sec: float = 1.0,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict:
+    """Build a compact YouTube Private Content ID test video (.mp4) + timestamped tracklist.
+
+    Each song gets a crisp dark title card (index, title, artist/folder, timestamp) at 1 fps
+    so the MP4 is tiny and uploads to YouTube Studio in seconds, matching
+    https://github.com/MEZTKING/copyright-test-video.
+    """
+    valid = [os.path.abspath(p) for p in song_paths if p and os.path.isfile(p)]
+    if not valid:
+        raise ValueError("Add at least one existing audio file to build a copyright test video.")
+    ffmpeg = _find_tool("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required to build a copyright test video.")
+    ffprobe = _find_tool("ffprobe")
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_mp4)), exist_ok=True)
+    gap = max(0.0, min(5.0, float(gap_sec)))
+    cap_sec = float(max_clip_sec) if (max_clip_sec is not None and max_clip_sec > 0) else None
+
+    # 1. Measure durations & compute exact timestamps
+    entries: list[dict] = []
+    cursor = 0.0
+    for idx, sp in enumerate(valid, 1):
+        full_dur = probe_duration_sec(sp, ffprobe, ffmpeg)
+        if full_dur <= 0:
+            full_dur = 180.0
+        play_dur = min(full_dur, cap_sec) if cap_sec else full_dur
+        entries.append({
+            "index": idx,
+            "path": sp,
+            "title": clean_song_title(sp),
+            "folder": os.path.basename(os.path.dirname(sp)),
+            "start_sec": cursor,
+            "play_dur": play_dur,
+            "end_sec": cursor + play_dur,
+        })
+        cursor += play_dur + (gap if idx < len(valid) else 0.0)
+
+    total_sec = cursor
+    use_hours = total_sec >= 3600.0
+    lines = []
+    for e in entries:
+        ts = format_yt_timestamp(e["start_sec"], use_hours=use_hours)
+        end_ts = format_yt_timestamp(e["end_sec"], use_hours=use_hours)
+        lines.append(f"{ts}  {e['title']}  ({e['folder']})  [{ts}–{end_ts}]")
+    tracklist_text = "\n".join(lines)
+
+    # 2. Render each song segment as a tiny 1-fps 1280x720 H.264 + AAC clip, then stream-concat!
+    stage = tempfile.mkdtemp(prefix="mcsm-cpytest-")
+    font_arg = _default_font_arg()
+    part_mp4 = out_mp4 + ".part.mp4"
+    try:
+        seg_files: list[str] = []
+        n_tot = len(entries)
+        for i, e in enumerate(entries):
+            if progress:
+                try:
+                    progress(i, n_tot, f"Encoding {i + 1}/{n_tot}: {e['title'][:40]}")
+                except Exception:
+                    pass
+            seg = os.path.join(stage, f"seg_{i:03d}.mp4")
+            ts_str = format_yt_timestamp(e["start_sec"], use_hours=use_hours)
+            end_str = format_yt_timestamp(e["end_sec"], use_hours=use_hours)
+            t1 = _escape_drawtext(f"{e['index']:02d} / {n_tot:02d}   YOUTUBE COPYRIGHT TEST")
+            t2 = _escape_drawtext(e["title"])
+            t3 = _escape_drawtext(f"{e['folder']}   |   {ts_str} to {end_str}")
+            seg_dur = e["play_dur"] + (gap if i < n_tot - 1 else 0.0)
+
+            vf = (
+                f"drawtext={font_arg}text='{t1}':fontcolor=#f0803c:fontsize=26:x=(w-text_w)/2:y=h*0.30,"
+                f"drawtext={font_arg}text='{t2}':fontcolor=#ffffff:fontsize=46:x=(w-text_w)/2:y=h*0.45,"
+                f"drawtext={font_arg}text='{t3}':fontcolor=#9aa3b0:fontsize=26:x=(w-text_w)/2:y=h*0.60"
+            )
+            af = f"apad=whole_dur={seg_dur:.3f}" if (i < n_tot - 1 and gap > 0) else "anull"
+            cmd = [
+                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", f"color=c=#12151a:s=1280x720:r=1:d={seg_dur:.3f}",
+            ]
+            if cap_sec:
+                cmd += ["-t", f"{e['play_dur']:.3f}"]
+            cmd += [
+                "-i", e["path"],
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-vf", vf,
+                "-af", af,
+                "-t", f"{seg_dur:.3f}",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "28", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                "-shortest", seg,
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=_WIN_NO_WINDOW)
+            if res.returncode != 0 or not os.path.isfile(seg):
+                raise RuntimeError(f"Failed encoding '{e['title']}': {res.stderr.strip()[:240]}")
+            seg_files.append(seg)
+
+        if progress:
+            try:
+                progress(n_tot, n_tot, "Joining segments into final MP4…")
+            except Exception:
+                pass
+
+        if len(seg_files) == 1:
+            shutil.copy2(seg_files[0], part_mp4)
+        else:
+            list_txt = os.path.join(stage, "concat.txt")
+            with open(list_txt, "w", encoding="utf-8") as fh:
+                for sf in seg_files:
+                    safe_p = sf.replace("\\", "/").replace("'", "'\\''")
+                    fh.write(f"file '{safe_p}'\n")
+            res = subprocess.run(
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                 "-f", "concat", "-safe", "0", "-i", list_txt,
+                 "-c", "copy", "-movflags", "+faststart", part_mp4],
+                capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW,
+            )
+            if res.returncode != 0 or not os.path.isfile(part_mp4):
+                raise RuntimeError(f"Failed joining test video: {res.stderr.strip()[:240]}")
+
+        os.replace(part_mp4, out_mp4)
+
+        # Save companion timestamped tracklist right beside the MP4
+        tl_path = os.path.splitext(out_mp4)[0] + " - Tracklist.txt"
+        with open(tl_path, "w", encoding="utf-8") as fh:
+            fh.write("YOUTUBE COPYRIGHT TEST TRACKLIST\n")
+            fh.write("Upload the companion MP4 to YouTube Studio as PRIVATE, wait for Checks -> See details,\n")
+            fh.write("then mark each song Safe / Claimed / Blocked in MCSM -> Suggest Music / Copyright Test.\n")
+            fh.write("Web tool: " + WEB_TOOL_URL + "\n")
+            fh.write("=" * 72 + "\n\n")
+            fh.write(tracklist_text + "\n")
+
+        db = load_db()
+        db["last_video"] = os.path.abspath(out_mp4)
+        save_db(db)
+
+        return {
+            "video": os.path.abspath(out_mp4),
+            "tracklist_file": os.path.abspath(tl_path),
+            "tracklist_text": tracklist_text,
+            "entries": entries,
+            "total_sec": round(total_sec, 1),
+            "over_15_min": total_sec > 15 * 60,
+            "size_mb": round(os.path.getsize(out_mp4) / (1024 * 1024), 2),
+        }
+    finally:
+        if os.path.exists(part_mp4):
+            try:
+                os.remove(part_mp4)
+            except OSError:
+                pass
+        shutil.rmtree(stage, ignore_errors=True)

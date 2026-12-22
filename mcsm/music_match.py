@@ -801,6 +801,8 @@ def recommend_music(
     unused_only: bool = False,
     instrumental_only: bool = False,
     favorites_only: bool = False,
+    hide_blocked: bool = True,
+    safe_only: bool = False,
     search: str = "",
     panel_rows: list[dict] | None = None,
     year: str = "All years",
@@ -808,8 +810,10 @@ def recommend_music(
     index: dict | None = None,
 ) -> dict:
     """Rank tracks in the indexed local library for *scene* and also check active ``Continue song`` handoff."""
+    from . import copyright_test as cpy
     idx = index if index is not None else load_index()
     prefs = load_prefs()
+    cpy_db = cpy.load_db()
     tracks_map: dict[str, dict] = idx.get("tracks") or {}
 
     vibe_id = vibe_override if (vibe_override and vibe_override in VIBE_BY_ID) else scene.get("primary", "adventure")
@@ -891,12 +895,19 @@ def recommend_music(
         if unused_only and used_in:
             continue
 
+        c_info = cpy.get_status(fp, cpy_db)
+        c_st = c_info["status"]
+        if hide_blocked and c_st == cpy.STATUS_BLOCKED:
+            continue
+        if safe_only and c_st != cpy.STATUS_SAFE:
+            continue
+
         vmap = tr.get("vibes") or {}
         base = float(vmap.get(vibe_id, 40.0))
         if sec_vibe:
             base = base * 0.78 + float(vmap.get(sec_vibe, 40.0)) * 0.22
 
-        # User tags, favorites, learning, freshness, duration fit
+        # User tags, favorites, learning, freshness, copyright safety, duration fit
         bonus = 0.0
         if vibe_id in custom_vibes.get(k, []):
             bonus += 18.0
@@ -904,6 +915,10 @@ def recommend_music(
             bonus += 7.0
         if k in disliked:
             bonus -= 35.0
+        if c_st == cpy.STATUS_SAFE:
+            bonus += 4.0
+        elif c_st == cpy.STATUS_BLOCKED:
+            bonus -= 45.0
         art_low = str(tr.get("artist") or "").lower()
         if art_low and art_low in fav_artists:
             bonus += min(8.0, fav_artists[art_low] * 2.5)
@@ -928,6 +943,8 @@ def recommend_music(
             align_offset = max(0.0, round(drop_sec - float(climax_in_clip), 1))
 
         chips: list[str] = []
+        if c_st:
+            chips.append(c_info["label"])
         chips.append(f"{int(round(float(tr.get('bpm', 0))))} BPM")
         if float(tr.get("drop_strength", 0.0)) >= 0.35 and drop_sec > 5.0:
             chips.append(f"Drop @ {_fmt_mmss(drop_sec)}")
@@ -948,6 +965,8 @@ def recommend_music(
             "score": final_score,
             "vibe_id": vibe_id,
             "favorite": is_fav,
+            "copyright_status": c_st,
+            "copyright_label": c_info["label"],
             "used_in": used_in,
             "drop_sec": drop_sec,
             "align_offset_sec": align_offset,

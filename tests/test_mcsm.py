@@ -8491,9 +8491,14 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             tmcpr += pkt_rec(40, 0x03, b"")                         # CONFIG FinishConfiguration -> PLAY
             tmcpr += pkt_rec(100, 0x2B, b"login-game")              # PLAY Login 0x2b (ends snapshot)
             tmcpr += pkt_rec(150, 0x41, b"playerpos")               # PLAY PlayerPosition 0x41 (unsupported -> skipped!)
-            tmcpr += pkt_rec(200, 0x01, b"addentity")               # PLAY AddEntity 0x01 (kept)
+            # PLAY AddEntity 0x01 for entity_id=7 at (10.0, 64.0, -5.0)
+            add_body = m2f._encode_varint(7) + b"\x00" * 16 + m2f._encode_varint(148) + struct.pack(">dddbbb", 10.0, 64.0, -5.0, 0, 0, 0)
+            tmcpr += pkt_rec(200, 0x01, add_body)                   # PLAY AddEntity 0x01 (kept)
+            # PLAY MoveEntity.Pos 0x2e (+1.0 block in X = +4096) -> translated into ActionMoveEntities!
+            move_body = m2f._encode_varint(7) + struct.pack(">hhh?", 4096, 0, 0, True)
+            tmcpr += pkt_rec(250, 0x2E, move_body)
             tmcpr += pkt_rec(10_000, 0x27, b"chunkdata")            # PLAY chunk @ 10s (tick 200)
-            tmcpr += pkt_rec(30_000, 0x01, b"entity30s")            # PLAY entity @ 30s (tick 600)
+            tmcpr += pkt_rec(30_000, 0x01, add_body)                # PLAY entity @ 30s (tick 600)
 
             src_mcpr = os.path.join(tmp, "2025-04-25--09-01-20.mcpr")
             with zipfile.ZipFile(src_mcpr, "w") as z:
@@ -8516,7 +8521,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             )
             self.assertEqual(res["total_ticks"], 600)
             self.assertFalse(res["trimmed"])
-            self.assertEqual(res["packets_written"], 6)  # 2 config + 1 login + 3 play
+            self.assertEqual(res["packets_written"], 7)  # 2 config + 1 login + 3 play + 1 move_entities
             self.assertEqual(res["packets_skipped"], 4)  # login_success + config_keepalive + finish_config + playerpos
             with zipfile.ZipFile(dst_full) as z:
                 meta = json.loads(z.read("metadata.json"))
@@ -8527,13 +8532,14 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 self.assertIn("200", meta["markers"])
                 c0 = z.read("c0.flashback")
                 self.assertEqual(struct.unpack_from(">i", c0, 0)[0], m2f.FLASHBACK_MAGIC)
+                self.assertIn(b"flashback:action/move_entities", c0)
 
             # 2. End-trimmed conversion (stops after 12s -> skips 30s packet!)
             dst_trim = os.path.join(tmp, "trimmed.zip")
             res_t = m2f.convert_mcpr_to_flashback(src_mcpr, dst_trim, max_end_sec=12.0)
             self.assertTrue(res_t["trimmed"])
             self.assertEqual(res_t["total_ticks"], 200)
-            self.assertEqual(res_t["packets_written"], 5)
+            self.assertEqual(res_t["packets_written"], 6)
 
             # 3. Parse split ranges (cut times AND explicit ranges)
             self.assertEqual(fbpanel.parse_split_ranges("0:10, 0:20", 30.0), [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)])
@@ -8643,4 +8649,98 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 os.environ.pop("LOCALAPPDATA", None)
             else:
                 os.environ["LOCALAPPDATA"] = old_loc
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_copyright_test_and_flashback_studio_sorting(self):
+        import math as _math
+        import tkinter as tk
+        import wave
+        from mcsm import copyright_test as cpy, gui, music_match as mm
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            # 1. Create two tiny real WAV files and test Copyright Test Video Maker + status tracking
+            w1 = os.path.join(tmp, "Song Alpha.wav")
+            w2 = os.path.join(tmp, "Song Beta.wav")
+            for wp, freq in ((w1, 440.0), (w2, 554.0)):
+                with wave.open(wp, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(8000)
+                    frames = b"".join(struct.pack("<h", int(8000 * _math.sin(2 * _math.pi * freq * i / 8000))) for i in range(8000 * 2))
+                    wf.writeframes(frames)
+
+            q = cpy.add_to_queue([w1, w2])
+            self.assertEqual(len(q), 2)
+            cpy.set_status(w1, cpy.STATUS_SAFE)
+            cpy.set_status(w2, cpy.STATUS_BLOCKED)
+            self.assertEqual(cpy.get_status(w1)["status"], cpy.STATUS_SAFE)
+            self.assertEqual(cpy.get_status(w2)["status"], cpy.STATUS_BLOCKED)
+
+            # Verify recommend_music respects hide_blocked & safe_only
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(w1): {"path": w1, "name": "Song Alpha.wav", "title": "Song Alpha", "artist": "A", "category": "Anime", "duration_sec": 180.0, "bpm": 120.0, "drop_sec": 30.0, "drop_strength": 0.5, "instrumental": 0.7, "vibes": {"epic": 80.0}},
+                    os.path.normcase(w2): {"path": w2, "name": "Song Beta.wav", "title": "Song Beta", "artist": "B", "category": "Anime", "duration_sec": 180.0, "bpm": 120.0, "drop_sec": 30.0, "drop_strength": 0.5, "instrumental": 0.7, "vibes": {"epic": 95.0}},
+                },
+            }
+            sc = mm.detect_scene_vibe(title="Boss Fight", tags=["boss"])
+            r_clean = mm.recommend_music(sc, hide_blocked=True, index=idx)
+            self.assertEqual([r["track"]["title"] for r in r_clean["recommendations"]], ["Song Alpha"])
+            r_all = mm.recommend_music(sc, hide_blocked=False, index=idx)
+            self.assertEqual(len(r_all["recommendations"]), 2)
+
+            # Build real MP4 via ffmpeg if available
+            if cpy._find_tool("ffmpeg"):
+                out_mp4 = os.path.join(tmp, "cpy_test.mp4")
+                vres = cpy.build_copyright_test_video([w1, w2], out_mp4, max_clip_sec=1.5, gap_sec=0.5)
+                self.assertTrue(os.path.isfile(vres["video"]))
+                self.assertGreater(os.path.getsize(vres["video"]), 1000)
+                self.assertTrue(os.path.isfile(vres["tracklist_file"]))
+                self.assertIn("00:00", vres["tracklist_text"])
+                self.assertIn("Song Beta", vres["tracklist_text"])
+
+            # 2. Test Flashback Studio sort system (ID/Seq, Type, Status, clickable column headers) + Copyright dialog UI
+            r_tk = tk.Tk()
+            r_tk.withdraw()
+            try:
+                app = gui.App(r_tk)
+                app.fb_panel_rows = [
+                    {"flashback": "fb", "uuid": "u1", "name": "Zulu Original", "file": "z.zip", "instance": "Flashback 1.21.10", "mc": "1.21.10", "year": "2025", "date_label": "2025-11-10 12:00", "sort_ts": 100.0, "copy": False, "status": "", "seq_order": 0, "seq_label": "—", "keyframes_total": 5, "export_sec": 20.0, "has_music": False, "music_name": "", "effective_db": None, "captions": 0, "events": 2, "note": ""},
+                    {"flashback": "fb", "uuid": "u2", "name": "Alpha Copy", "file": "a.zip", "instance": "Flashback 1.21.5", "mc": "1.21.5", "year": "2025", "date_label": "2025-04-25 09:00", "sort_ts": 50.0, "copy": True, "status": "Exported", "seq_order": 2, "seq_label": "#02", "keyframes_total": 30, "export_sec": 45.0, "has_music": True, "music_name": "Zoltraak", "effective_db": -16.0, "captions": 4, "events": 5, "note": "Part 2"},
+                    {"flashback": "fb", "uuid": "u3", "name": "Mid Copy", "file": "m.zip", "instance": "Flashback 1.21.10", "mc": "1.21.10", "year": "2025", "date_label": "2025-11-15 18:00", "sort_ts": 200.0, "copy": True, "status": "Done", "seq_order": 1, "seq_label": "#01", "keyframes_total": 12, "export_sec": 30.0, "has_music": True, "music_name": "Blow Me Away", "effective_db": -18.0, "captions": 2, "events": 3, "note": "Intro"},
+                ]
+                app.vid_year_var.set("2025")
+                # Sort by ID / Seq # (1 -> 99): u3 (#01), u2 (#02), u1 (unsequenced)
+                app.vid_sort_var.set("ID / Seq # (1 → 99)")
+                app._vid_on_sort_combo()
+                self.assertEqual(list(app.fb_panel_tree.get_children()), ["fb|u3", "fb|u2", "fb|u1"])
+                # Sort by Type (Originals first): u1 first
+                app.vid_sort_var.set("Type (Originals first)")
+                app._vid_on_sort_combo()
+                self.assertEqual(list(app.fb_panel_tree.get_children())[0], "fb|u1")
+                # Sort by Status (Workflow order): Done (u3), Exported (u2), Unmarked (u1)
+                app.vid_sort_var.set("Status (Workflow order)")
+                app._vid_on_sort_combo()
+                self.assertEqual(list(app.fb_panel_tree.get_children()), ["fb|u3", "fb|u2", "fb|u1"])
+                # Clickable column header toggle (Replay A-Z -> Z-A)
+                app._vid_sort_by_column("replay")
+                self.assertEqual(list(app.fb_panel_tree.get_children()), ["fb|u2", "fb|u3", "fb|u1"])
+                app._vid_sort_by_column("replay")
+                self.assertEqual(list(app.fb_panel_tree.get_children()), ["fb|u1", "fb|u3", "fb|u2"])
+                # Open Copyright Test dialog in Light & Dark Mode
+                app._open_copyright_test_dialog(source="queue")
+                app._toggle_dark_mode()
+                app._open_copyright_test_dialog(source="queue")
+                r_tk.update_idletasks()
+            finally:
+                r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
             shutil.rmtree(tmp, ignore_errors=True)

@@ -50,12 +50,21 @@ PROTOCOL_SPECS: dict[int, dict] = {
         # Exact MC 1.21.5 Configuration clientbound packets that Flashback 0.39.10 rejects
         "unsup_config": frozenset({0x00, 0x02, 0x03, 0x04, 0x05, 0x0A, 0x0B, 0x0F, 0x10}),
         # Exact MC 1.21.5 Play clientbound packets that Flashback 0.39.10 rejects
+        # (Includes MoveEntity inner subclasses 46=Pos, 47=PosRot, 49=Rot, which we translate into ActionMoveEntities!)
         "unsup_play": frozenset({
             3, 4, 11, 12, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28,
-            33, 35, 38, 45, 48, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+            33, 35, 38, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
             65, 67, 68, 69, 78, 86, 87, 88, 89, 104, 111, 113, 116, 119,
             120, 121, 122, 123, 126, 129, 130,
         }),
+        "add_entity_pid": 0x01,
+        "entity_pos_sync_pid": 0x1F,
+        "move_pos_pid": 0x2E,
+        "move_pos_rot_pid": 0x2F,
+        "move_rot_pid": 0x31,
+        "remove_entities_pid": 0x46,
+        "respawn_pid": 0x4B,
+        "rotate_head_pid": 0x4C,
     },
 }
 
@@ -63,10 +72,12 @@ _ACTIONS = (
     "flashback:action/configuration_packet",  # 0
     "flashback:action/game_packet",           # 1
     "flashback:action/next_tick",             # 2
+    "flashback:action/move_entities",         # 3
 )
 _ACT_CONFIG = 0
 _ACT_GAME = 1
 _ACT_NEXT_TICK = 2
+_ACT_MOVE_ENTITIES = 3
 _NEXT_TICK_BYTES = b"\x02\x00\x00\x00\x00"
 
 
@@ -94,6 +105,78 @@ def _read_varint_bytes(buf: bytes) -> int:
         if shift > 35:
             break
     return val
+
+
+def _read_varint_pos(buf: bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    ln = len(buf)
+    while pos < ln:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+        if shift > 35:
+            break
+    return val, pos
+
+
+def _read_mc_string(buf: bytes, pos: int) -> tuple[str, int]:
+    n, pos = _read_varint_pos(buf, pos)
+    if n < 0 or pos + n > len(buf):
+        return "", len(buf)
+    return buf[pos:pos + n].decode("utf-8", "replace"), pos + n
+
+
+def _parse_login_dimension(pkt: bytes, p_after_pid: int) -> str | None:
+    """Extract the initial dimension ResourceLocation from a 1.21.5 Play Login (0x2b) packet."""
+    try:
+        pos = p_after_pid + 5  # int playerId (4) + bool hardcore (1)
+        n_dims, pos = _read_varint_pos(pkt, pos)
+        for _ in range(n_dims):
+            _s, pos = _read_mc_string(pkt, pos)
+        _max_p, pos = _read_varint_pos(pkt, pos)
+        _vd, pos = _read_varint_pos(pkt, pos)
+        _sd, pos = _read_varint_pos(pkt, pos)
+        pos += 3  # bools: reducedDebugInfo, enableRespawnScreen, doLimitedCrafting
+        _dim_type, pos = _read_varint_pos(pkt, pos)
+        dim_name, _pos = _read_mc_string(pkt, pos)
+        if ":" in dim_name:
+            return dim_name
+    except Exception:
+        pass
+    return None
+
+
+def _parse_respawn_dimension(pkt: bytes, p_after_pid: int) -> str | None:
+    """Extract the target dimension ResourceLocation from a 1.21.5 Play Respawn (0x4b) packet."""
+    try:
+        _dim_type, pos = _read_varint_pos(pkt, p_after_pid)
+        dim_name, _pos = _read_mc_string(pkt, pos)
+        if ":" in dim_name:
+            return dim_name
+    except Exception:
+        pass
+    return None
+
+
+def _encode_move_entities_action(dim: str, dirty_ids: set[int], entities: dict[int, list]) -> bytes:
+    """Build a ``flashback:action/move_entities`` binary record matching ``ReplayServer.handleMoveEntities``."""
+    valid = [eid for eid in dirty_ids if eid in entities]
+    if not valid:
+        return b""
+    body = bytearray()
+    body += _encode_varint(1)               # 1 dimension
+    body += _encode_mc_string(dim)          # e.g. "minecraft:overworld"
+    body += _encode_varint(len(valid))      # entity count
+    pack_ent = struct.Struct(">dddfff?").pack
+    for eid in valid:
+        x, y, z, yaw, pitch, head_yaw, on_ground = entities[eid]
+        body += _encode_varint(eid)
+        body += pack_ent(x, y, z, yaw, pitch, head_yaw, bool(on_ground))
+    return bytes([_ACT_MOVE_ENTITIES]) + struct.pack(">I", len(body)) + bytes(body)
 
 
 def _encode_mc_string(s: str) -> bytes:
@@ -189,6 +272,14 @@ def convert_mcpr_to_flashback(
     start_config_pid = spec["start_config_pid"]
     play_login_pid = spec["play_login_pid"]
     bundle_pid = spec["bundle_delimiter_pid"]
+    add_entity_pid = spec.get("add_entity_pid", -1)
+    entity_pos_sync_pid = spec.get("entity_pos_sync_pid", -1)
+    move_pos_pid = spec.get("move_pos_pid", -1)
+    move_pos_rot_pid = spec.get("move_pos_rot_pid", -1)
+    move_rot_pid = spec.get("move_rot_pid", -1)
+    remove_entities_pid = spec.get("remove_entities_pid", -1)
+    respawn_pid = spec.get("respawn_pid", -1)
+    rotate_head_pid = spec.get("rotate_head_pid", -1)
 
     max_end_ms = int(round(max_end_sec * 1000)) if (max_end_sec is not None and max_end_sec > 0) else None
     replay_uuid = new_uuid or str(uuid_mod.uuid4())
@@ -211,6 +302,26 @@ def convert_mcpr_to_flashback(
         packets_skipped = 0
         last_ts_ms = 0
         trimmed = False
+        current_dim = "minecraft:overworld"
+        # entity_id -> [x, y, z, yaw, pitch, head_yaw, on_ground]
+        entities: dict[int, list] = {}
+        dirty_entities: set[int] = set()
+        unpack_add_xyz = struct.Struct(">dddbbb").unpack_from
+        unpack_sync = struct.Struct(">ddddddff?").unpack_from
+        unpack_pos = struct.Struct(">hhh?").unpack_from
+        unpack_pos_rot = struct.Struct(">hhhbb?").unpack_from
+        unpack_rot = struct.Struct(">bb?").unpack_from
+        unpack_b = struct.Struct(">b").unpack_from
+        deg_step = 360.0 / 256.0
+
+        def _flush_moves(dfh_out) -> None:
+            nonlocal packets_written
+            if dirty_entities:
+                rec = _encode_move_entities_action(current_dim, dirty_entities, entities)
+                if rec:
+                    dfh_out.write(rec)
+                    packets_written += 1
+                dirty_entities.clear()
 
         extra_files: dict[str, bytes] = {}
 
@@ -265,7 +376,7 @@ def convert_mcpr_to_flashback(
 
                     if plen == 0:
                         continue
-                    pid = _read_varint_bytes(pkt[:5])
+                    pid, p_body = _read_varint_pos(pkt, 0)
 
                     if state == "LOGIN":
                         if pid == login_success_pid:
@@ -291,9 +402,67 @@ def convert_mcpr_to_flashback(
 
                     # state == "PLAY"
                     if pid == start_config_pid:
+                        _flush_moves(dfh)
                         state = "CONFIG"
                         packets_skipped += 1
                         continue
+
+                    # Track tick progression before processing Play packets/moves
+                    if not in_snapshot:
+                        target_tick = max(1, ts_ms // 50)
+                        if target_tick > current_tick:
+                            _flush_moves(dfh)
+                            gap = target_tick - current_tick
+                            if gap > 20 * 60 * 60:
+                                gap = 1
+                            dfh.write(_NEXT_TICK_BYTES * gap)
+                            current_tick += gap
+
+                    # Translate MoveEntityPacket (.Pos / .PosRot / .Rot) into Flashback's ActionMoveEntities!
+                    if pid == move_pos_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            dx, dy, dz, og = unpack_pos(pkt, q)
+                            ent = entities.get(eid)
+                            if ent is not None:
+                                ent[0] += dx / 4096.0
+                                ent[1] += dy / 4096.0
+                                ent[2] += dz / 4096.0
+                                ent[6] = og
+                                dirty_entities.add(eid)
+                        except (struct.error, IndexError):
+                            pass
+                        continue
+                    if pid == move_pos_rot_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            dx, dy, dz, yb, pb, og = unpack_pos_rot(pkt, q)
+                            ent = entities.get(eid)
+                            if ent is not None:
+                                ent[0] += dx / 4096.0
+                                ent[1] += dy / 4096.0
+                                ent[2] += dz / 4096.0
+                                ent[3] = yb * deg_step
+                                ent[4] = pb * deg_step
+                                ent[6] = og
+                                dirty_entities.add(eid)
+                        except (struct.error, IndexError):
+                            pass
+                        continue
+                    if pid == move_rot_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            yb, pb, og = unpack_rot(pkt, q)
+                            ent = entities.get(eid)
+                            if ent is not None:
+                                ent[3] = yb * deg_step
+                                ent[4] = pb * deg_step
+                                ent[6] = og
+                                dirty_entities.add(eid)
+                        except (struct.error, IndexError):
+                            pass
+                        continue
+
                     if pid in unsup_play:
                         packets_skipped += 1
                         continue
@@ -301,8 +470,58 @@ def convert_mcpr_to_flashback(
                         packets_skipped += 1
                         continue
 
+                    # Keep entity position/dimension table synchronized with supported Play packets
+                    if pid == add_entity_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            q += 16  # UUID
+                            _etype, q = _read_varint_pos(pkt, q)
+                            x, y, z, pb, yb, hyb = unpack_add_xyz(pkt, q)
+                            entities[eid] = [x, y, z, yb * deg_step, pb * deg_step, hyb * deg_step, True]
+                        except (struct.error, IndexError):
+                            pass
+                    elif pid == entity_pos_sync_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            x, y, z, _vx, _vy, _vz, yaw, pitch, og = unpack_sync(pkt, q)
+                            ent = entities.get(eid)
+                            hyaw = ent[5] if ent is not None else yaw
+                            entities[eid] = [x, y, z, yaw, pitch, hyaw, og]
+                            dirty_entities.discard(eid)
+                        except (struct.error, IndexError):
+                            pass
+                    elif pid == rotate_head_pid:
+                        try:
+                            eid, q = _read_varint_pos(pkt, p_body)
+                            (hyb,) = unpack_b(pkt, q)
+                            ent = entities.get(eid)
+                            if ent is not None:
+                                ent[5] = hyb * deg_step
+                        except (struct.error, IndexError):
+                            pass
+                    elif pid == remove_entities_pid:
+                        try:
+                            cnt, q = _read_varint_pos(pkt, p_body)
+                            for _ in range(cnt):
+                                eid, q = _read_varint_pos(pkt, q)
+                                entities.pop(eid, None)
+                                dirty_entities.discard(eid)
+                        except (struct.error, IndexError):
+                            pass
+                    elif pid == respawn_pid:
+                        _flush_moves(dfh)
+                        new_dim = _parse_respawn_dimension(pkt, p_body)
+                        if new_dim:
+                            current_dim = new_dim
+                        entities.clear()
+                        dirty_entities.clear()
+
                     if in_snapshot:
                         # The very first Play packet (Login / JoinGame 0x2b) finishes the initial snapshot.
+                        if pid == play_login_pid:
+                            d0 = _parse_login_dimension(pkt, p_body)
+                            if d0:
+                                current_dim = d0
                         snap_buf += b"\x01" + pack_u32(plen) + pkt
                         packets_written += 1
                         if pid == play_login_pid:
@@ -311,17 +530,9 @@ def convert_mcpr_to_flashback(
                             current_tick = 1
                         continue
 
-                    target_tick = max(1, ts_ms // 50)
-                    if target_tick > current_tick:
-                        gap = target_tick - current_tick
-                        # Cap insane clock jumps (shouldn't happen, guards corrupt timestamps)
-                        if gap > 20 * 60 * 60:
-                            gap = 1
-                        dfh.write(_NEXT_TICK_BYTES * gap)
-                        current_tick += gap
-
                     dfh.write(b"\x01" + pack_u32(plen) + pkt)
                     packets_written += 1
+                _flush_moves(dfh)
 
         if in_snapshot:
             # Recording ended before a Play Login packet arrived (degenerate/empty recording)
