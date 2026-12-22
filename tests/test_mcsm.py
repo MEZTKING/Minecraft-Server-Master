@@ -9217,3 +9217,55 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_app
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cancellable_processes_and_subprocess_kill(self):
+        import sys
+        import threading
+        import time
+        from mcsm import music_organizer as morg, playlist_import as pli, progress as jobs
+
+        # 1. Job.cancel() terminates a live child subprocess immediately (< 2.5s vs 10s sleep)
+        job = jobs.Job()
+        t0 = time.monotonic()
+        def _cancel_job_soon():
+            time.sleep(0.25)
+            job.cancel()
+        killer = threading.Thread(target=_cancel_job_soon, daemon=True)
+        killer.start()
+        jobs.set_job(job)
+        try:
+            with self.assertRaises(jobs.Cancelled):
+                jobs.run_cancellable([sys.executable, "-c", "import time; time.sleep(10)"], timeout=15)
+        finally:
+            jobs.set_job(None)
+        elapsed_job = time.monotonic() - t0
+        self.assertLess(elapsed_job, 3.0)
+
+        # 2. Independent cancel_event terminates a live child subprocess immediately
+        ev = threading.Event()
+        t1 = time.monotonic()
+        def _cancel_ev_soon():
+            time.sleep(0.25)
+            ev.set()
+        threading.Thread(target=_cancel_ev_soon, daemon=True).start()
+        with self.assertRaises(jobs.Cancelled):
+            jobs.run_cancellable([sys.executable, "-c", "import time; time.sleep(10)"], timeout=15, cancel_event=ev)
+        self.assertLess(time.monotonic() - t1, 3.0)
+
+        # 3. Pre-cancelled event aborts playlist_import & music_organizer immediately
+        pre_cancel = threading.Event()
+        pre_cancel.set()
+        with self.assertRaises(jobs.Cancelled):
+            pli.fetch_playlist("https://music.youtube.com/playlist?list=PL123", cancel_event=pre_cancel)
+
+        tmp = tempfile.mkdtemp()
+        try:
+            dummy_plan = {
+                "scheme": "vibe", "mode": "hardlink", "target_dir": os.path.join(tmp, "out"),
+                "items": [{"action": "hardlink", "src": os.path.join(tmp, "a.mp3"), "dst": os.path.join(tmp, "out", "a.mp3")}],
+            }
+            res = morg.apply_music_organization(dummy_plan, cancel_event=pre_cancel)
+            self.assertTrue(res.get("cancelled"))
+            self.assertEqual(res.get("done"), 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -671,10 +671,13 @@ def scan_music_folders(
 
     if to_scan and exe:
         n_workers = max(1, min(int(workers or 4), len(to_scan)))
+        from . import progress as prog_mod
         with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
             futs = {pool.submit(analyze_track, fp, roots, exe): fp for fp in to_scan}
             for fut in concurrent.futures.as_completed(futs):
-                if cancel_event and cancel_event.is_set():
+                if (cancel_event and cancel_event.is_set()) or prog_mod.is_cancelled():
+                    for pending_f in futs:
+                        pending_f.cancel()
                     break
                 fp = futs[fut]
                 done += 1

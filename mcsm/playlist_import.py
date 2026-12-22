@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ from typing import Callable
 
 from . import copyright_test as cpy
 from . import music_match as mm
+from . import progress as prog_mod
 
 _WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 YTDLP_RELEASE_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
@@ -123,7 +125,7 @@ def find_ytdlp() -> str | None:
     return shutil.which("yt-dlp")
 
 
-def ensure_ytdlp(progress: Callable[[str], None] | None = None) -> str:
+def ensure_ytdlp(progress: Callable[[str], None] | None = None, *, cancel_event: threading.Event | None = None) -> str:
     """Return path to ``yt-dlp`` executable, downloading official standalone binary on Windows if missing."""
     exe = find_ytdlp()
     if exe:
@@ -135,20 +137,29 @@ def ensure_ytdlp(progress: Callable[[str], None] | None = None) -> str:
     if progress:
         progress("Downloading standalone yt-dlp.exe (one-time setup, ~22 MB)…")
     req = urllib.request.Request(YTDLP_RELEASE_URL, headers={"User-Agent": "MCSM/0.2"})
-    with urllib.request.urlopen(req, timeout=90) as resp, open(part, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        got = 0
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            got += len(chunk)
-            if progress and total > 0:
-                pct = int(100 * got / total)
-                progress(f"Downloading yt-dlp.exe… {pct}% ({got / 1048576:.1f}/{total / 1048576:.1f} MB)")
-    os.replace(part, dest)
-    return dest
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp, open(part, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            got = 0
+            while True:
+                prog_mod.check(cancel_event)
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                got += len(chunk)
+                if progress and total > 0:
+                    pct = int(100 * got / total)
+                    progress(f"Downloading yt-dlp.exe… {pct}% ({got / 1048576:.1f}/{total / 1048576:.1f} MB)")
+        os.replace(part, dest)
+        return dest
+    except prog_mod.Cancelled:
+        if os.path.exists(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        raise
 
 
 def normalize_playlist_url(raw_url: str) -> str:
@@ -243,8 +254,10 @@ def fetch_playlist(
     *,
     auto_install_ytdlp: bool = True,
     progress: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Fetch all track entries from a YouTube Music / YouTube / SoundCloud / Bandcamp playlist URL."""
+    prog_mod.check(cancel_event)
     url = normalize_playlist_url(raw_url)
     if not url:
         raise ValueError("Paste a YouTube Music or YouTube playlist URL first.")
@@ -252,7 +265,9 @@ def fetch_playlist(
     exe = find_ytdlp()
     if not exe and auto_install_ytdlp and os.name == "nt":
         try:
-            exe = ensure_ytdlp(progress=progress)
+            exe = ensure_ytdlp(progress=progress, cancel_event=cancel_event)
+        except prog_mod.Cancelled:
+            raise
         except Exception:
             exe = None
 
@@ -267,7 +282,7 @@ def fetch_playlist(
             "--ignore-errors",
             url,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90, creationflags=_WIN_NO_WINDOW)
+        res = prog_mod.run_cancellable(cmd, timeout=90, cancel_event=cancel_event, creationflags=_WIN_NO_WINDOW)
         if res.returncode == 0 and res.stdout.strip():
             # yt-dlp may output one JSON object (playlist) or newline JSON lines
             raw_out = res.stdout.strip()
@@ -480,8 +495,10 @@ def download_playlist_tracks(
     add_to_copyright_queue: bool = False,
     index_audio_dna: bool = True,
     progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Download selected playlist tracks as high-quality MP3 via ``yt-dlp`` + ``ffmpeg`` and index Audio DNA."""
+    prog_mod.check(cancel_event)
     if not tracks:
         raise ValueError("Select at least one track from the playlist first.")
     os.makedirs(dest_dir, exist_ok=True)
@@ -492,7 +509,7 @@ def download_playlist_tracks(
     need_dl = [t for t in tracks if not (t.get("already_local") and t.get("local_path") and os.path.isfile(t["local_path"]))]
     ytdlp_exe = None
     if need_dl:
-        ytdlp_exe = ensure_ytdlp(progress=(lambda m: progress(0, len(tracks), m)) if progress else None)
+        ytdlp_exe = ensure_ytdlp(progress=(lambda m: progress(0, len(tracks), m)) if progress else None, cancel_event=cancel_event)
 
     downloaded: list[str] = []
     reused_local: list[str] = []
@@ -501,6 +518,7 @@ def download_playlist_tracks(
     n_tot = len(tracks)
 
     for i, t in enumerate(tracks):
+        prog_mod.check(cancel_event)
         title = str(t.get("title") or t.get("id") or f"Track {i + 1}")
         if t.get("already_local") and t.get("local_path") and os.path.isfile(t["local_path"]):
             reused_local.append(os.path.abspath(t["local_path"]))
@@ -536,7 +554,7 @@ def download_playlist_tracks(
         if ffmpeg_dir:
             cmd += ["--ffmpeg-location", ffmpeg_dir]
         cmd.append(url)
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=_WIN_NO_WINDOW)
+        res = prog_mod.run_cancellable(cmd, timeout=180, cancel_event=cancel_event, creationflags=_WIN_NO_WINDOW)
         if res.returncode != 0:
             errors.append(f"{title[:36]}: {(res.stderr or 'download failed').strip()[:140]}")
             continue

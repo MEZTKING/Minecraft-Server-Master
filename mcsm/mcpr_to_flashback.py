@@ -31,6 +31,8 @@ import uuid as uuid_mod
 import zipfile
 from typing import Callable
 
+from . import progress as prog_mod
+
 from . import flashback as fbm
 from . import ziputil
 
@@ -360,12 +362,14 @@ def convert_mcpr_to_flashback(
                     if len(pkt) < plen:
                         break
 
-                    if progress and bytes_read >= next_prog:
+                    if bytes_read >= next_prog:
+                        prog_mod.check()
                         next_prog = bytes_read + 2 * 1024 * 1024
-                        try:
-                            progress(min(bytes_read, total_bytes), total_bytes)
-                        except Exception:
-                            pass
+                        if progress:
+                            try:
+                                progress(min(bytes_read, total_bytes), total_bytes)
+                            except Exception:
+                                pass
 
                     if not in_snapshot and max_end_ms is not None and ts_ms > max_end_ms:
                         trimmed = True

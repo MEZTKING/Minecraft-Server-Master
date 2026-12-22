@@ -297,6 +297,7 @@ BUTTON_TIPS = {
     "🗂 Apply Organization": "Execute the previewed music organization (Hardlink Mirror = 0 extra space & untouched originals; Copy = untouched originals; Move = reversible with 1-click Undo).",
     "↩ Undo Last Move": "Revert the most recent in-place Move organization cleanly back to every song's original folder.",
     "📂 Open Organized Folder": "Open the organized music folder in Windows Explorer.",
+    "⏹ Cancel": "Immediately cancel the currently running process (stops ffmpeg, yt-dlp, scans, and batch jobs right away and cleans up temporary files).",
 }
 
 _DARK_ACTIVE = False
@@ -4330,8 +4331,10 @@ class App(ttk.Frame):
         ttk.Label(libbar, textvariable=lib_status_var, foreground=pal.get("muted", "#5b687c")).grid(row=0, column=0, sticky="w")
         scan_btn = ttk.Button(libbar, text="Scan / Refresh Library")
         scan_btn.grid(row=0, column=1, padx=(8, 4))
+        cancel_scan_btn = ttk.Button(libbar, text="⏹ Cancel", state="disabled", command=lambda: (cancel_scan.set(), lib_status_var.set("Cancelling scan…")))
+        cancel_scan_btn.grid(row=0, column=2, padx=(0, 4))
         add_folder_btn = ttk.Button(libbar, text="Add Folder…")
-        add_folder_btn.grid(row=0, column=2, padx=(0, 4))
+        add_folder_btn.grid(row=0, column=3, padx=(0, 4))
         pull_pl_btn = ttk.Button(
             libbar, text="🌐 Pull Playlist…",
             command=lambda: self._open_playlist_import_dialog(
@@ -4340,7 +4343,7 @@ class App(ttk.Frame):
                 on_imported=lambda _res: (state.__setitem__("index", mm.load_index()), _refresh_list()),
             ),
         )
-        pull_pl_btn.grid(row=0, column=3, padx=(0, 4))
+        pull_pl_btn.grid(row=0, column=4, padx=(0, 4))
         org_btn = ttk.Button(
             libbar, text="📁 Folders & Organize…",
             command=lambda: self._open_music_folders_organize_dialog(
@@ -4348,7 +4351,7 @@ class App(ttk.Frame):
                 on_changed=lambda: (state.__setitem__("index", mm.load_index()), _refresh_list()),
             ),
         )
-        org_btn.grid(row=0, column=4)
+        org_btn.grid(row=0, column=5)
 
         # Row 2: Optional Continue Current Song banner (Flashback Studio mode)
         cont_frame = ttk.LabelFrame(outer, text="Seamless Continuity Suggestion", padding=6)
@@ -4632,12 +4635,17 @@ class App(ttk.Frame):
         def _run_scan(force: bool = False) -> None:
             if state["scanning"]:
                 return
+            cancel_scan.clear()
             state["scanning"] = True
             scan_btn.configure(state="disabled")
+            cancel_scan_btn.configure(state="normal")
             lib_status_var.set("Scanning music library (first scan takes ~25s for 1,100 tracks; instant afterwards)…")
 
             def _prog(done, total, msg):
-                win.after(0, lambda d=done, t=total, m_=msg: lib_status_var.set(f"Scanning {d}/{t} ({int(100 * d / max(1, t))}%) — {m_[:55]}"))
+                def _u(d=done, t=total, m_=msg):
+                    if win.winfo_exists():
+                        lib_status_var.set(f"Scanning {d}/{t} ({int(100 * d / max(1, t))}%) — {m_[:55]}")
+                self.root.after(0, _u)
 
             def _bg():
                 try:
@@ -4647,16 +4655,23 @@ class App(ttk.Frame):
                         state["index"] = res["index"]
                         if win.winfo_exists():
                             scan_btn.configure(state="normal")
-                            lib_status_var.set(f"Indexed {res['total']} tracks ({res['scanned']} new, {res['cached']} cached).")
+                            cancel_scan_btn.configure(state="disabled")
+                            was_c = cancel_scan.is_set()
+                            lib_status_var.set(
+                                f"Scan cancelled ({res['total']} tracks cached so far)."
+                                if was_c else
+                                f"Indexed {res['total']} tracks ({res['scanned']} new, {res['cached']} cached)."
+                            )
                             _refresh_list()
-                    win.after(0, _done)
+                    self.root.after(0, _done)
                 except Exception as exc:
                     def _err(e=str(exc)):
                         state["scanning"] = False
                         if win.winfo_exists():
                             scan_btn.configure(state="normal")
+                            cancel_scan_btn.configure(state="disabled")
                             lib_status_var.set(f"Scan error: {e}")
-                    win.after(0, _err)
+                    self.root.after(0, _err)
 
             threading.Thread(target=_bg, daemon=True).start()
 
@@ -5058,6 +5073,8 @@ class App(ttk.Frame):
         ttk.Button(foot, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="left", padx=(0, 10))
         status_var = tk.StringVar(value="")
         ttk.Label(foot, textvariable=status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+        cpy_cancel_btn = ttk.Button(foot, text="⏹ Cancel", state="disabled", command=lambda: (self._cancel_job(), status_var.set("Cancelling…")))
+        cpy_cancel_btn.pack(side="right", padx=(6, 6))
         ttk.Button(foot, text="Close", command=_on_close).pack(side="right")
 
         q_state = {
@@ -5761,10 +5778,12 @@ class App(ttk.Frame):
                 cap_v = _b_cap()
                 max_v = _b_max_sec()
                 tracks_snap = list(bstate["tracks"])
-                # Also load Batch 1 into main queue so user can quickly review & click Mark Untested Safe!
                 cpy.clear_queue()
                 cpy.add_to_queue([t["path"] for t in tracks_snap])
                 _refresh_all()
+                b_cancel_btn.configure(state="normal")
+                if win.winfo_exists():
+                    cpy_cancel_btn.configure(state="normal")
 
                 def _bprog(done, tot, msg):
                     def _u(m_=msg):
@@ -5780,7 +5799,10 @@ class App(ttk.Frame):
                     )
 
                 def after(res):
+                    if bwin.winfo_exists():
+                        b_cancel_btn.configure(state="disabled")
                     if win.winfo_exists():
+                        cpy_cancel_btn.configure(state="disabled")
                         tl_txt.delete("1.0", "end")
                         tl_txt.insert("1.0", res["master_tracklist_text"])
                         status_var.set(f"Built {res['batch_count']} batch MP4(s) ({res['total_songs']} songs)!")
@@ -5801,11 +5823,21 @@ class App(ttk.Frame):
                     ):
                         show_in_folder(res["master_tracklist_file"])
 
-                self._run(f"Rendering {len(bstate['batches'])} Copyright Test Batch MP4(s)…", work, after)
+                def on_cancel():
+                    if bwin.winfo_exists():
+                        b_cancel_btn.configure(state="disabled")
+                        b_sum_var.set("Batch render cancelled.")
+                    if win.winfo_exists():
+                        cpy_cancel_btn.configure(state="disabled")
+                        status_var.set("Batch render cancelled.")
+
+                self._run(f"Rendering {len(bstate['batches'])} Copyright Test Batch MP4(s)…", work, after, cancelled=on_cancel)
 
             ttk.Button(bfoot, text="Load Batch 1 → Queue", command=_load_b1).pack(side="left", padx=(0, 5))
             ttk.Button(bfoot, text="Load All → Queue", command=_load_all).pack(side="left", padx=(0, 5))
             ttk.Button(bfoot, text="🎬 Render All Batch MP4s…", command=_render_batches).pack(side="left", padx=(0, 8))
+            b_cancel_btn = ttk.Button(bfoot, text="⏹ Cancel", state="disabled", command=lambda: (self._cancel_job(), b_sum_var.set("Cancelling batch render…")))
+            b_cancel_btn.pack(side="right", padx=(6, 6))
             ttk.Button(bfoot, text="Close", command=bwin.destroy).pack(side="right")
 
             for cb in (pr_cb, b_clip_cb, b_max_cb):
@@ -5839,20 +5871,27 @@ class App(ttk.Frame):
             if not out_p:
                 return
             cap = _cap_sec()
+            cpy_cancel_btn.configure(state="normal")
 
             def _prog(i, n, msg):
-                win.after(0, lambda m_=msg: status_var.set(m_))
+                def _u(m_=msg):
+                    if win.winfo_exists():
+                        status_var.set(m_)
+                self.root.after(0, _u)
 
             def work(_data):
                 return cpy.build_copyright_test_video(paths, out_p, max_clip_sec=cap, progress=_prog)
 
             def after(res):
-                tl_txt.delete("1.0", "end")
-                tl_txt.insert("1.0", res["tracklist_text"])
-                win.clipboard_clear()
-                win.clipboard_append(res["tracklist_text"])
-                status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB) — tracklist copied!")
+                if win.winfo_exists():
+                    cpy_cancel_btn.configure(state="disabled")
+                    tl_txt.delete("1.0", "end")
+                    tl_txt.insert("1.0", res["tracklist_text"])
+                    status_var.set(f"Saved {os.path.basename(res['video'])} ({res['size_mb']} MB) — tracklist copied!")
+                self.root.clipboard_clear()
+                self.root.clipboard_append(res["tracklist_text"])
                 self.log(f"Built Copyright Test Video: {res['video']} ({res['size_mb']} MB)\n")
+                par = win if win.winfo_exists() else self.root
                 open_yt = messagebox.askyesno(
                     APP_NAME,
                     f"Copyright Test Video ready!\n\n"
@@ -5861,12 +5900,17 @@ class App(ttk.Frame):
                     "Upload to YouTube Studio as PRIVATE, wait for Checks -> See details, "
                     "then mark Safe / Claimed / Blocked here.\n\n"
                     "Open the folder in Explorer now?",
-                    parent=win,
+                    parent=par,
                 )
                 if open_yt:
                     show_in_folder(res["video"])
 
-            self._run(f"Building Copyright Test Video ({len(paths)} songs)…", work, after)
+            def on_cancel():
+                if win.winfo_exists():
+                    cpy_cancel_btn.configure(state="disabled")
+                    status_var.set("Copyright Test video build cancelled.")
+
+            self._run(f"Building Copyright Test Video ({len(paths)} songs)…", work, after, cancelled=on_cancel)
 
         def _on_select_song(which: str) -> None:
             q_state["last_focus"] = which
@@ -5996,6 +6040,7 @@ class App(ttk.Frame):
         ttk.Button(sbar, text="Browse…", command=lambda: _pick_dest()).pack(side="left")
 
         # Row 5: Download & Import Footer
+        pl_cancel_ev = threading.Event()
         foot = ttk.Frame(outer)
         foot.grid(row=5, column=0, sticky="ew")
         dl_lib_btn = ttk.Button(foot, text="⬇ Download Selected → Library", command=lambda: _download_sel(add_to_cpy=False))
@@ -6004,7 +6049,10 @@ class App(ttk.Frame):
         dl_cpy_btn.pack(side="left", padx=(0, 10))
         pl_status_var = tk.StringVar(value="Paste a YouTube Music / YouTube playlist link above and click 'Fetch Playlist'.")
         ttk.Label(foot, textvariable=pl_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
-        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        pl_cancel_btn = ttk.Button(foot, text="⏹ Cancel", state="disabled", command=lambda: (pl_cancel_ev.set(), pl_status_var.set("Cancelling…")))
+        pl_cancel_btn.pack(side="right", padx=(6, 6))
+        ttk.Button(foot, text="Close", command=lambda: (pl_cancel_ev.set(), win.destroy())).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", lambda: (pl_cancel_ev.set(), win.destroy()))
 
         pstate = {
             "playlist_title": "",
@@ -6143,13 +6191,17 @@ class App(ttk.Frame):
                         pl_status_var.set(m_)
                 self.root.after(0, _u)
 
+            pl_cancel_ev.clear()
+            pl_cancel_btn.configure(state="normal")
+
             def work(_d):
-                return pli.fetch_playlist(raw_u, auto_install_ytdlp=True, progress=_prog)
+                return pli.fetch_playlist(raw_u, auto_install_ytdlp=True, progress=_prog, cancel_event=pl_cancel_ev)
 
             def after(res):
                 if not win.winfo_exists():
                     return
                 fetch_btn.configure(state="normal")
+                pl_cancel_btn.configure(state="disabled")
                 pstate["playlist_title"] = res["title"]
                 pstate["raw_tracks"] = res["tracks"]
                 dest_var.set(pli.default_import_folder(res["title"]))
@@ -6162,10 +6214,18 @@ class App(ttk.Frame):
                 try:
                     res = work(None)
                     self.root.after(0, lambda r_=res: after(r_))
+                except jobs.Cancelled:
+                    def _c():
+                        if win.winfo_exists():
+                            fetch_btn.configure(state="normal")
+                            pl_cancel_btn.configure(state="disabled")
+                            pl_status_var.set("Playlist fetch cancelled.")
+                    self.root.after(0, _c)
                 except Exception as exc:
                     def _err(e=str(exc)):
                         if win.winfo_exists():
                             fetch_btn.configure(state="normal")
+                            pl_cancel_btn.configure(state="disabled")
                             pl_status_var.set(f"Fetch failed: {e}")
                             messagebox.showerror(APP_NAME, e, parent=win)
                     self.root.after(0, _err)
@@ -6178,8 +6238,10 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "Select one or more tracks in the playlist table first (or click '⭐ Select Good Options').", parent=win)
                 return
             dest = dest_var.get().strip() or pli.default_import_folder(pstate["playlist_title"])
+            pl_cancel_ev.clear()
             dl_lib_btn.configure(state="disabled")
             dl_cpy_btn.configure(state="disabled")
+            pl_cancel_btn.configure(state="normal")
 
             def _prog(done, tot, msg):
                 def _u(m_=msg):
@@ -6190,12 +6252,13 @@ class App(ttk.Frame):
             def _bg():
                 try:
                     res = pli.download_playlist_tracks(
-                        sels, dest, add_to_copyright_queue=add_to_cpy, index_audio_dna=True, progress=_prog,
+                        sels, dest, add_to_copyright_queue=add_to_cpy, index_audio_dna=True, progress=_prog, cancel_event=pl_cancel_ev,
                     )
                     def _done():
                         if win.winfo_exists():
                             dl_lib_btn.configure(state="normal")
                             dl_cpy_btn.configure(state="normal")
+                            pl_cancel_btn.configure(state="disabled")
                             _rerank_and_show()
                             msg = (
                                 f"Done! Downloaded {len(res['downloaded'])} new track(s)"
@@ -6222,11 +6285,20 @@ class App(ttk.Frame):
                             parent=par,
                         )
                     self.root.after(0, _done)
+                except jobs.Cancelled:
+                    def _c():
+                        if win.winfo_exists():
+                            dl_lib_btn.configure(state="normal")
+                            dl_cpy_btn.configure(state="normal")
+                            pl_cancel_btn.configure(state="disabled")
+                            pl_status_var.set("Download cancelled.")
+                    self.root.after(0, _c)
                 except Exception as exc:
                     def _err(e=str(exc)):
                         if win.winfo_exists():
                             dl_lib_btn.configure(state="normal")
                             dl_cpy_btn.configure(state="normal")
+                            pl_cancel_btn.configure(state="disabled")
                             pl_status_var.set(f"Download error: {e}")
                         messagebox.showerror(APP_NAME, e, parent=win if win.winfo_exists() else self.root)
                     self.root.after(0, _err)
@@ -6522,6 +6594,9 @@ class App(ttk.Frame):
                 ):
                     return
 
+            org_cancel_ev.clear()
+            org_cancel_btn.configure(state="normal")
+
             def _prog(done, tot, msg):
                 def _u(m_=msg):
                     if win.winfo_exists():
@@ -6530,11 +6605,15 @@ class App(ttk.Frame):
 
             def _bg():
                 try:
-                    res = morg.apply_music_organization(plan, progress=_prog)
+                    res = morg.apply_music_organization(plan, progress=_prog, cancel_event=org_cancel_ev)
                     def _ok():
                         if win.winfo_exists():
+                            org_cancel_btn.configure(state="disabled")
                             _refresh_folders()
                             _refresh_org_preview()
+                            if res.get("cancelled"):
+                                org_sum_var.set(f"Cancelled after {res['done']} track(s).")
+                                return
                             org_sum_var.set(
                                 f"Done! Organized {res['done']} track(s) ({res['linked']} hardlinked, {res['copied']} copied, {res['moved']} moved)."
                             )
@@ -6558,7 +6637,11 @@ class App(ttk.Frame):
                             show_in_folder(res["readme"])
                     self.root.after(0, _ok)
                 except Exception as exc:
-                    self.root.after(0, lambda e=str(exc): messagebox.showerror(APP_NAME, e, parent=win if win.winfo_exists() else self.root))
+                    def _er(e=str(exc)):
+                        if win.winfo_exists():
+                            org_cancel_btn.configure(state="disabled")
+                        messagebox.showerror(APP_NAME, e, parent=win if win.winfo_exists() else self.root)
+                    self.root.after(0, _er)
 
             threading.Thread(target=_bg, daemon=True).start()
 
@@ -6578,6 +6661,7 @@ class App(ttk.Frame):
             except Exception as exc:
                 messagebox.showerror(APP_NAME, str(exc), parent=win)
 
+        org_cancel_ev = threading.Event()
         obtn = ttk.Frame(t_org)
         obtn.grid(row=3, column=0, sticky="ew")
         ttk.Button(obtn, text="🗂 Apply Organization", command=_apply_org).pack(side="left", padx=(0, 6))
@@ -6586,7 +6670,10 @@ class App(ttk.Frame):
 
         foot = ttk.Frame(outer)
         foot.grid(row=1, column=0, sticky="ew")
-        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        org_cancel_btn = ttk.Button(foot, text="⏹ Cancel", state="disabled", command=lambda: (org_cancel_ev.set(), org_sum_var.set("Cancelling…")))
+        org_cancel_btn.pack(side="right", padx=(6, 6))
+        ttk.Button(foot, text="Close", command=lambda: (org_cancel_ev.set(), win.destroy())).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", lambda: (org_cancel_ev.set(), win.destroy()))
 
         sch_cb.bind("<<ComboboxSelected>>", _on_scheme_change)
         mode_cb.bind("<<ComboboxSelected>>", _refresh_org_preview)
@@ -8545,6 +8632,8 @@ class App(ttk.Frame):
                     mp_mod.save_plan(self.mp_current)
                     self._mp_render()
                 par = win if win.winfo_exists() else self.root
+                if win.winfo_exists():
+                    rec_cancel_btn.configure(state="disabled")
                 if messagebox.askyesno(
                     APP_NAME,
                     f"Re-creation clip ready!\n\nFile: {res['video']}\nLength: {res['duration_sec']}s ({res['size_mb']} MB)\n\n"
@@ -8553,7 +8642,13 @@ class App(ttk.Frame):
                 ):
                     show_in_folder(res["video"])
 
-            self._run(f"Rendering Re-creation MP4…", work, after)
+            def on_rec_cancel():
+                if win.winfo_exists():
+                    rec_cancel_btn.configure(state="disabled")
+                    mp4_status_var.set("Re-creation render cancelled.")
+
+            rec_cancel_btn.configure(state="normal")
+            self._run("Rendering Re-creation MP4…", work, after, cancelled=on_rec_cancel)
 
         ttk.Button(r_bar, text="🎬 Render Re-creation Clip (.mp4)", command=_do_render_mp4).pack(side="right")
 
@@ -8648,6 +8743,7 @@ class App(ttk.Frame):
                 self.root.clipboard_append(res["tp_cmd"])
                 msg = f"Staged '{res['save_name']}' in {res['instance']} — /tp command copied to clipboard!"
                 if win.winfo_exists():
+                    rec_cancel_btn.configure(state="disabled")
                     stg_status_var.set(msg)
                 self.log(msg + "\n")
                 par = win if win.winfo_exists() else self.root
@@ -8661,7 +8757,13 @@ class App(ttk.Frame):
                     parent=par,
                 )
 
-            self._run("Staging world backup copy for Flashback…", work, after)
+            def on_stg_cancel():
+                if win.winfo_exists():
+                    rec_cancel_btn.configure(state="disabled")
+                    stg_status_var.set("World staging cancelled.")
+
+            rec_cancel_btn.configure(state="normal")
+            self._run("Staging world backup copy for Flashback…", work, after, cancelled=on_stg_cancel)
 
         ttk.Button(stg_bar, text="Copy /tp Command", command=_copy_tp).pack(side="left", padx=(0, 6))
         ttk.Button(stg_bar, text="🌍 Stage World Copy in Flashback", command=_do_stage_world).pack(side="right")
@@ -8670,6 +8772,8 @@ class App(ttk.Frame):
         foot = ttk.Frame(outer)
         foot.grid(row=2, column=0, sticky="ew")
         ttk.Label(foot, textvariable=stg_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
+        rec_cancel_btn = ttk.Button(foot, text="⏹ Cancel", state="disabled", command=lambda: (self._cancel_job(), stg_status_var.set("Cancelling…"), mp4_status_var.set("Cancelling…")))
+        rec_cancel_btn.pack(side="right", padx=(6, 6))
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
 
         add_button_tips(win)
@@ -8862,7 +8966,7 @@ class App(ttk.Frame):
     def _cancel_job(self) -> None:
         if self.job is not None:
             self.job.cancel()
-            self.job_text.set("Cancelling… (stops after the file it's on)")
+            self.job_text.set("Cancelling… (stopping process immediately)")
             self.job_cancel.configure(state="disabled")
 
     def _poll(self) -> None:

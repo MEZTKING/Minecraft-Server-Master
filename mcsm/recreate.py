@@ -32,6 +32,7 @@ from . import copyright_test as cpy
 from . import discord_timeline as dt_mod
 from . import flashback as fbm
 from . import nbt
+from . import progress as prog_mod
 
 _WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -465,6 +466,7 @@ def render_recreation_video(
             per_img = dur / len(valid_imgs)
             seg_files: list[str] = []
             for idx_i, img_p in enumerate(valid_imgs[:6]):
+                prog_mod.report(idx_i, len(valid_imgs[:6]) + 1, f"Animating screenshot {idx_i + 1}/{len(valid_imgs[:6])}…")
                 seg = os.path.join(stage, f"kb_{idx_i:02d}.mp4")
                 frames_n = max(1, int(round(per_img * fps_i)))
                 ext_low = os.path.splitext(img_p)[1].lower()
@@ -486,9 +488,9 @@ def render_recreation_video(
                     src_img = img_p
                     if ext_low not in (".png", ".jpg", ".jpeg", ".bmp"):
                         norm_png = os.path.join(stage, f"norm_{idx_i:02d}.png")
-                        nr = subprocess.run(
+                        nr = prog_mod.run_cancellable(
                             [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", img_p, "-frames:v", "1", norm_png],
-                            capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW,
+                            timeout=30, creationflags=_WIN_NO_WINDOW,
                         )
                         if nr.returncode == 0 and os.path.isfile(norm_png):
                             src_img = norm_png
@@ -508,20 +510,20 @@ def render_recreation_video(
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                         seg,
                     ]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW)
+                res = prog_mod.run_cancellable(cmd, timeout=120, creationflags=_WIN_NO_WINDOW)
                 if (res.returncode != 0 or not os.path.isfile(seg)) and ext_low == ".gif":
                     # Fallback for quirky GIFs: extract first frame to PNG and animate via image2
                     norm_png = os.path.join(stage, f"gif_fb_{idx_i:02d}.png")
-                    nr = subprocess.run(
+                    nr = prog_mod.run_cancellable(
                         [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", img_p, "-frames:v", "1", norm_png],
-                        capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW,
+                        timeout=30, creationflags=_WIN_NO_WINDOW,
                     )
                     if nr.returncode == 0 and os.path.isfile(norm_png):
-                        res = subprocess.run(
+                        res = prog_mod.run_cancellable(
                             [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-i", norm_png,
                              "-vf", f"scale={w_i}:{h_i}:force_original_aspect_ratio=increase,crop={w_i}:{h_i},setsar=1,fps={fps_i},format=yuv420p",
                              "-t", f"{per_img:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", seg],
-                            capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW,
+                            timeout=120, creationflags=_WIN_NO_WINDOW,
                         )
                 if res.returncode != 0 or not os.path.isfile(seg):
                     raise RuntimeError(f"Failed animating screenshot '{os.path.basename(img_p)}': {res.stderr.strip()[:220]}")
@@ -534,10 +536,10 @@ def render_recreation_video(
                 with open(clist, "w", encoding="utf-8") as fh:
                     for sf in seg_files:
                         fh.write("file '" + sf.replace("\\", "/").replace("'", "'\\''") + "'\n")
-                res = subprocess.run(
+                res = prog_mod.run_cancellable(
                     [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                      "-f", "concat", "-safe", "0", "-i", clist, "-c", "copy", base_mp4],
-                    capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW,
+                    timeout=120, creationflags=_WIN_NO_WINDOW,
                 )
                 if res.returncode != 0 or not os.path.isfile(base_mp4):
                     raise RuntimeError(f"Failed joining animated screenshots: {res.stderr.strip()[:220]}")
@@ -642,7 +644,8 @@ def render_recreation_video(
             "-movflags", "+faststart",
             part_mp4,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=240, creationflags=_WIN_NO_WINDOW)
+        prog_mod.report(None, None, "Compositing final re-creation MP4…")
+        res = prog_mod.run_cancellable(cmd, timeout=240, creationflags=_WIN_NO_WINDOW)
         if res.returncode != 0 or not os.path.isfile(part_mp4):
             raise RuntimeError(f"Failed rendering re-creation MP4: {res.stderr.strip()[:280]}")
         os.replace(part_mp4, out_mp4)
@@ -695,9 +698,14 @@ def stage_flashback_world(
         progress(f"Copying closest backup ({backup['backup_name']}, MC {backup['version'] or '?'}) to saves…")
 
     def _ignore(_d, names):
+        prog_mod.check()
         return [x for x in names if x.lower() == "session.lock"]
 
-    shutil.copytree(backup["world_save_dir"], dst, ignore=_ignore)
+    try:
+        shutil.copytree(backup["world_save_dir"], dst, ignore=_ignore)
+    except prog_mod.Cancelled:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
 
     # Write a clear Re-creation Script & teleport cheat-sheet right inside the staged world folder
     coords = ctx["coords"]

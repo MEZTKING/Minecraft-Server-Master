@@ -24,12 +24,14 @@ import json
 import os
 import re
 import shutil
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Callable
 
 from . import copyright_test as cpy
 from . import music_match as mm
+from . import progress as prog_mod
 
 ORGANIZE_SCHEMES: tuple[tuple[str, str], ...] = (
     ("vibe", "🎬 By Cinematic Vibe (01 Epic, 02 Hype, …, 06 Chill & Peaceful Outro)"),
@@ -275,6 +277,7 @@ def apply_music_organization(
     plan: dict,
     *,
     progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Execute a planned music organization (hardlink mirror, copy, or reversible move)."""
     items = [it for it in (plan.get("items") or []) if it.get("action") in ("hardlink", "copy", "move") and it.get("dst")]
@@ -293,7 +296,11 @@ def apply_music_organization(
     remap: dict[str, str] = {}
     tot = len(items)
 
+    cancelled = False
     for i, it in enumerate(items):
+        if prog_mod.is_cancelled(cancel_event):
+            cancelled = True
+            break
         src = it["src"]
         dst = it["dst"]
         if not os.path.isfile(src):
@@ -384,6 +391,7 @@ def apply_music_organization(
         "moved": moved,
         "duplicates_skipped": int(plan.get("duplicate_count") or 0),
         "errors": errors,
+        "cancelled": cancelled,
     }
 
 

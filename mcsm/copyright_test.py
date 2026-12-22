@@ -22,6 +22,8 @@ import time
 from datetime import datetime, timezone
 from typing import Callable
 
+from . import progress as prog_mod
+
 WEB_TOOL_URL = "https://meztking.github.io/copyright-test-video/"
 REPO_URL = "https://github.com/MEZTKING/copyright-test-video"
 YOUTUBE_UPLOAD_URL = "https://studio.youtube.com/"
@@ -589,6 +591,7 @@ def build_copyright_test_video(
         seg_files: list[str] = []
         n_tot = len(entries)
         for i, e in enumerate(entries):
+            prog_mod.report(i, n_tot, f"Encoding {i + 1}/{n_tot}: {e['title'][:40]}")
             if progress:
                 try:
                     progress(i, n_tot, f"Encoding {i + 1}/{n_tot}: {e['title'][:40]}")
@@ -624,11 +627,12 @@ def build_copyright_test_video(
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
                 "-shortest", seg,
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=_WIN_NO_WINDOW)
+            res = prog_mod.run_cancellable(cmd, timeout=180, creationflags=_WIN_NO_WINDOW)
             if res.returncode != 0 or not os.path.isfile(seg):
                 raise RuntimeError(f"Failed encoding '{e['title']}': {res.stderr.strip()[:240]}")
             seg_files.append(seg)
 
+        prog_mod.report(n_tot, n_tot, "Joining segments into final MP4…")
         if progress:
             try:
                 progress(n_tot, n_tot, "Joining segments into final MP4…")
@@ -643,11 +647,11 @@ def build_copyright_test_video(
                 for sf in seg_files:
                     safe_p = sf.replace("\\", "/").replace("'", "'\\''")
                     fh.write(f"file '{safe_p}'\n")
-            res = subprocess.run(
+            res = prog_mod.run_cancellable(
                 [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                  "-f", "concat", "-safe", "0", "-i", list_txt,
                  "-c", "copy", "-movflags", "+faststart", part_mp4],
-                capture_output=True, text=True, timeout=120, creationflags=_WIN_NO_WINDOW,
+                timeout=120, creationflags=_WIN_NO_WINDOW,
             )
             if res.returncode != 0 or not os.path.isfile(part_mp4):
                 raise RuntimeError(f"Failed joining test video: {res.stderr.strip()[:240]}")
@@ -942,6 +946,7 @@ def build_copyright_test_batches(
     total_songs = sum(len(b["paths"]) for b in batches)
     done_songs = 0
     for b in batches:
+        prog_mod.check()
         bnum = b["batch_num"]
         mp4_name = f"Copyright-Batch-{bnum:02d} ({len(b['paths'])} songs).mp4"
         mp4_path = os.path.join(out_dir, mp4_name)
