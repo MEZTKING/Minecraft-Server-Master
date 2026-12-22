@@ -684,3 +684,305 @@ def build_copyright_test_video(
             except OSError:
                 pass
         shutil.rmtree(stage, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Smart "Useful Music" Batch Selector & Multi-MP4 Batch Test Builder
+# ---------------------------------------------------------------------------
+
+BATCH_PRESETS: tuple[tuple[str, str], ...] = (
+    ("montage_useful", "⭐ Most Useful for Montage (Master Plans + Top picks across all 7 vibes)"),
+    ("game_ost", "🎮 Game & Instrumental OSTs (Highest YouTube Safe chance)"),
+    ("peaceful_outro", "🕊 Peaceful & Outro Candidates (Chill / Emotional)"),
+    ("epic_hype", "🔥 Epic, Hype & Climax Candidates (Action / Boss / Pop-Off)"),
+    ("current_view", "📋 Current Filtered Music Library View (All visible untested)"),
+)
+
+
+def suggest_useful_tracks_for_batch(
+    preset: str = "montage_useful",
+    *,
+    limit: int = 36,
+    music_index: dict | None = None,
+    db: dict | None = None,
+    visible_rows: list[dict] | None = None,
+    priority_paths: list[str] | None = None,
+) -> list[dict]:
+    """Select the highest-value untested, non-ignored tracks for batch YouTube Content ID testing.
+
+    Returns a list of ``{"path", "title", "category", "vibe", "duration_sec", "reason"}`` dicts.
+    """
+    from . import music_match as mm
+
+    idx = music_index if music_index is not None else mm.load_index()
+    cdb = db if db is not None else load_db()
+    prefs = mm.load_prefs()
+    fav_set = set(prefs.get("favorites") or [])
+    cap_n = max(1, int(limit or 36))
+
+    tracks_by_key: dict[str, dict] = {}
+    for tr in (idx.get("tracks") or {}).values():
+        p = str(tr.get("path") or "")
+        if not p or not os.path.isfile(p):
+            continue
+        if is_ignored(p, cdb):
+            continue
+        if get_status(p, cdb)["status"] != STATUS_UNTESTED:
+            continue
+        tracks_by_key[_norm_key(p)] = tr
+
+    picked: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(p: str, reason: str, tr_hint: dict | None = None) -> bool:
+        if len(picked) >= cap_n or not p or not os.path.isfile(p):
+            return False
+        k = _norm_key(p)
+        if k in seen or is_ignored(p, cdb):
+            return False
+        if get_status(p, cdb)["status"] != STATUS_UNTESTED:
+            return False
+        tr = tr_hint or tracks_by_key.get(k) or {}
+        seen.add(k)
+        picked.append({
+            "path": os.path.abspath(p),
+            "title": str(tr.get("title") or clean_song_title(p)).strip(),
+            "category": str(tr.get("category") or os.path.basename(os.path.dirname(p)) or "Music").strip(),
+            "vibe": str(tr.get("top_vibe") or tr.get("vibe") or "adventure").lower(),
+            "duration_sec": float(tr.get("duration_sec") or 0.0) or 180.0,
+            "reason": reason,
+        })
+        return True
+
+    # Mode: Current filtered library view
+    if preset == "current_view" and visible_rows is not None:
+        for r in visible_rows:
+            _add(r.get("path") or "", f"Library ({r.get('category') or 'Music'})", tr_hint=r)
+            if len(picked) >= cap_n:
+                break
+        return picked
+
+    # 1. Always prioritize untested songs already used in Master Plans / Flashback / Montage for 'montage_useful'
+    if preset == "montage_useful":
+        for p in (priority_paths or []):
+            _add(p, "In Active Plan / Edit")
+        # Also scan saved Master Plans automatically
+        try:
+            from . import masterplan as mp_mod
+            for plan in mp_mod.list_plans():
+                for sp in mp_mod.collect_plan_songs(plan):
+                    _add(sp, f"Master Plan ({plan.get('name', 'Plan')[:18]})")
+        except Exception:
+            pass
+        # Also boost user's starred Favorites
+        for k, tr in tracks_by_key.items():
+            if k in fav_set:
+                _add(tr["path"], "★ Starred Favorite", tr_hint=tr)
+
+    all_cands = list(tracks_by_key.values())
+    if not all_cands:
+        return picked
+
+    def _quality_bonus(tr: dict) -> float:
+        cat = str(tr.get("category") or "").lower()
+        inst = float(tr.get("instrumental") or 0.0)
+        b = inst * 6.0
+        if "game" in cat or "movie" in cat:
+            b += 7.0
+        elif "anime" in cat or "rock" in cat:
+            b += 3.5
+        if _norm_key(tr.get("path") or "") in fav_set:
+            b += 15.0
+        dur = float(tr.get("duration_sec") or 0.0)
+        if 90.0 <= dur <= 360.0:
+            b += 4.0
+        return b
+
+    if preset == "game_ost":
+        scored = []
+        for tr in all_cands:
+            cat = str(tr.get("category") or "").lower()
+            inst = float(tr.get("instrumental") or 0.0)
+            top_v = max((tr.get("vibes") or {}).values(), default=50.0)
+            sc = top_v + inst * 25.0 + (22.0 if "game" in cat else (12.0 if "movie" in cat else 0.0))
+            scored.append((sc, tr))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for _sc, tr in scored:
+            if not _add(tr["path"], f"Game/OST ({tr.get('category') or 'Inst'})", tr_hint=tr):
+                if len(picked) >= cap_n:
+                    break
+        return picked
+
+    if preset == "peaceful_outro":
+        scored = []
+        for tr in all_cands:
+            v = tr.get("vibes") or {}
+            sc = max(float(v.get("chill", 0.0)), float(v.get("emotional", 0.0))) + float(tr.get("instrumental") or 0.0) * 14.0 + _quality_bonus(tr) * 0.5
+            scored.append((sc, tr))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for _sc, tr in scored:
+            if not _add(tr["path"], "Peaceful / Outro", tr_hint=tr):
+                if len(picked) >= cap_n:
+                    break
+        return picked
+
+    if preset == "epic_hype":
+        scored = []
+        for tr in all_cands:
+            v = tr.get("vibes") or {}
+            sc = max(float(v.get("epic", 0.0)), float(v.get("hype", 0.0)), float(v.get("chaotic", 0.0)) * 0.92) + _quality_bonus(tr) * 0.5
+            scored.append((sc, tr))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for _sc, tr in scored:
+            if not _add(tr["path"], "Epic / Hype Climax", tr_hint=tr):
+                if len(picked) >= cap_n:
+                    break
+        return picked
+
+    # Default 'montage_useful': round-robin top picks across all 7 cinematic vibes so every scene type gets verified tracks!
+    vibe_order = ("epic", "hype", "chill", "emotional", "adventure", "tense", "chaotic")
+    ranked_by_vibe: dict[str, list[dict]] = {}
+    for vid in vibe_order:
+        ranked_by_vibe[vid] = sorted(
+            all_cands,
+            key=lambda tr, v_=vid: float((tr.get("vibes") or {}).get(v_, 0.0)) + _quality_bonus(tr),
+            reverse=True,
+        )
+    cursors = {vid: 0 for vid in vibe_order}
+    while len(picked) < cap_n:
+        progressed = False
+        for vid in vibe_order:
+            if len(picked) >= cap_n:
+                break
+            lst = ranked_by_vibe[vid]
+            while cursors[vid] < len(lst):
+                tr = lst[cursors[vid]]
+                cursors[vid] += 1
+                if _add(tr["path"], f"Top {vid.title()}", tr_hint=tr):
+                    progressed = True
+                    break
+        if not progressed:
+            break
+    return picked
+
+
+def plan_copyright_batches(
+    tracks: list[dict],
+    *,
+    max_batch_sec: float = 14.0 * 60.0,
+    cap_sec: float | None = 60.0,
+    gap_sec: float = 1.0,
+) -> list[dict]:
+    """Split *tracks* cleanly into YouTube-sized MP4 batches, computing exact timestamps per batch."""
+    batches: list[dict] = []
+    cur_items: list[dict] = []
+    cur_sec = 0.0
+    max_s = max(60.0, float(max_batch_sec))
+    gap = max(0.0, float(gap_sec))
+    cap = float(cap_sec) if (cap_sec is not None and cap_sec > 0) else None
+
+    def _flush():
+        nonlocal cur_items, cur_sec
+        if not cur_items:
+            return
+        batches.append({
+            "batch_num": len(batches) + 1,
+            "items": cur_items,
+            "paths": [it["path"] for it in cur_items],
+            "total_sec": round(cur_sec, 1),
+            "total_label": format_yt_timestamp(cur_sec),
+        })
+        cur_items = []
+        cur_sec = 0.0
+
+    for t in tracks:
+        p = t.get("path") or ""
+        if not p or not os.path.isfile(p):
+            continue
+        d_full = float(t.get("duration_sec") or 0.0) or 180.0
+        d_play = min(d_full, cap) if cap else d_full
+        need = d_play + (gap if cur_items else 0.0)
+        if cur_items and cur_sec + need > max_s:
+            _flush()
+        start_s = cur_sec + (gap if cur_items else 0.0)
+        cur_items.append({
+            **t,
+            "batch_num": len(batches) + 1,
+            "start_sec": round(start_s, 1),
+            "start_label": format_yt_timestamp(start_s),
+            "play_dur": round(d_play, 1),
+        })
+        cur_sec = start_s + d_play
+    _flush()
+    return batches
+
+
+def build_copyright_test_batches(
+    tracks: list[dict],
+    out_dir: str,
+    *,
+    max_batch_sec: float = 14.0 * 60.0,
+    cap_sec: float | None = 60.0,
+    gap_sec: float = 1.0,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict:
+    """Render one or more numbered YouTube Copyright Test MP4 batches + combined master tracklist."""
+    batches = plan_copyright_batches(tracks, max_batch_sec=max_batch_sec, cap_sec=cap_sec, gap_sec=gap_sec)
+    if not batches:
+        raise ValueError("No valid untested songs selected to batch-build.")
+    os.makedirs(out_dir, exist_ok=True)
+    results: list[dict] = []
+    combined_lines = [
+        "MCSM SMART BATCH COPYRIGHT TEST — ALL TRACKLISTS",
+        "Upload each Batch MP4 to YouTube Studio as PRIVATE. When a batch passes with 'No issues found',",
+        "click '✅ Mark Untested Safe' in MCSM to approve all clean songs in 1 click!",
+        "=" * 76,
+        "",
+    ]
+    total_songs = sum(len(b["paths"]) for b in batches)
+    done_songs = 0
+    for b in batches:
+        bnum = b["batch_num"]
+        mp4_name = f"Copyright-Batch-{bnum:02d} ({len(b['paths'])} songs).mp4"
+        mp4_path = os.path.join(out_dir, mp4_name)
+
+        def _sub_prog(i, n, msg, bn=bnum, tot_b=len(batches), base_d=done_songs):
+            if progress:
+                progress(base_d + i, total_songs, f"Batch {bn}/{tot_b} — {msg}")
+
+        res = build_copyright_test_video(
+            b["paths"], mp4_path, max_clip_sec=cap_sec, gap_sec=gap_sec, progress=_sub_prog,
+        )
+        done_songs += len(b["paths"])
+        results.append({**res, "batch_num": bnum})
+        combined_lines += [
+            f"--- BATCH {bnum:02d}: {mp4_name} ({res['size_mb']} MB, {format_yt_timestamp(res['total_sec'])}) ---",
+            res["tracklist_text"],
+            "",
+        ]
+
+    master_tl = os.path.join(out_dir, "ALL_BATCHES_TRACKLIST.txt")
+    with open(master_tl, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(combined_lines))
+
+    return {
+        "out_dir": os.path.abspath(out_dir),
+        "batches": results,
+        "batch_count": len(results),
+        "total_songs": total_songs,
+        "master_tracklist_file": os.path.abspath(master_tl),
+        "master_tracklist_text": "\n".join(combined_lines),
+    }
+
+
+def mark_untested_in_paths_safe(paths: list[str]) -> int:
+    """Mark every currently-untested song in *paths* as ``✅ Safe`` (leaves Claimed/Blocked untouched)."""
+    db = load_db()
+    count = 0
+    for p in paths:
+        if not p:
+            continue
+        if get_status(p, db)["status"] == STATUS_UNTESTED:
+            set_status(p, STATUS_SAFE)
+            count += 1
+    return count

@@ -8723,6 +8723,23 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 self.assertIn("00:00", vres["tracklist_text"])
                 self.assertIn("Song Beta", vres["tracklist_text"])
 
+                # Smart useful-music batch selection + multi-MP4 batch rendering + Mark Untested Safe
+                cpy.set_status(w1, cpy.STATUS_UNTESTED)
+                cpy.set_status(w2, cpy.STATUS_UNTESTED)
+                useful = cpy.suggest_useful_tracks_for_batch("montage_useful", limit=10, music_index=idx)
+                self.assertEqual(len(useful), 2)
+                b_dir = os.path.join(tmp, "smart_batches")
+                bres = cpy.build_copyright_test_batches(useful, b_dir, max_batch_sec=60.0, cap_sec=1.5, gap_sec=0.5)
+                self.assertEqual(bres["batch_count"], 1)
+                self.assertEqual(bres["total_songs"], 2)
+                self.assertTrue(os.path.isfile(bres["master_tracklist_file"]))
+                cpy.set_status(w2, cpy.STATUS_CLAIMED)
+                n_safe = cpy.mark_untested_in_paths_safe([w1, w2])
+                self.assertEqual(n_safe, 1)
+                self.assertEqual(cpy.get_status(w1)["status"], cpy.STATUS_SAFE)
+                self.assertEqual(cpy.get_status(w2)["status"], cpy.STATUS_CLAIMED)
+                cpy.set_status(w2, cpy.STATUS_BLOCKED)
+
             # 2. Test Flashback Studio sort system (ID/Seq, Type, Status, clickable column headers) + Copyright dialog UI
             r_tk = tk.Tk()
             r_tk.withdraw()

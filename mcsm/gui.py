@@ -275,6 +275,11 @@ BUTTON_TIPS = {
     "⏸ Pause": "Pause playback at the current timestamp so you can resume right here.",
     "+10s ⏭": "Jump forward 10 seconds in the currently loaded song.",
     "⚡ Drop": "Jump straight to this song's detected climax / beat drop timestamp.",
+    "⚡ Smart Batch Test…": "Automatically pick your most useful untested montage songs (Master Plans + top picks across all 7 vibes, Game OSTs, Peaceful Outro, or Epic/Hype) and split them into ready-to-upload YouTube Copyright Test MP4 batches!",
+    "✅ Mark Untested Safe": "Mark every remaining Untested song in the current Test Queue as ✅ Safe in 1 click (keeps any Claimed / Region-Blocked / Blocked verdicts untouched).",
+    "Load Batch 1 → Queue": "Load Batch 01's songs into the Copyright Test Queue so you can preview or tweak them before rendering.",
+    "Load All → Queue": "Load all selected useful songs into the Copyright Test Queue.",
+    "🎬 Render All Batch MP4s…": "Render every numbered Copyright Test Batch MP4 + a combined ALL_BATCHES_TRACKLIST.txt into one folder ready to upload to YouTube Studio.",
 }
 
 _DARK_ACTIVE = False
@@ -4881,7 +4886,8 @@ class App(ttk.Frame):
         lbtns = ttk.Frame(lib_box)
         lbtns.grid(row=3, column=0, sticky="ew")
         ttk.Button(lbtns, text="+ Add to Queue", command=lambda: _add_lib_sel()).pack(side="left", padx=(0, 4))
-        ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtns, text="⚡ Smart Batch Test…", command=lambda: _open_smart_batch()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
 
@@ -4928,7 +4934,8 @@ class App(ttk.Frame):
         ttk.Button(vrow, text="⚠ Claimed", command=lambda: _mark("claimed")).pack(side="left", padx=(0, 3))
         ttk.Button(vrow, text="🌍 Region-Blocked", command=lambda: _mark("region_blocked")).pack(side="left", padx=(0, 3))
         ttk.Button(vrow, text="🚫 Blocked", command=lambda: _mark("blocked")).pack(side="left", padx=(0, 3))
-        ttk.Button(vrow, text="Clear Verdict", command=lambda: _mark("")).pack(side="left")
+        ttk.Button(vrow, text="Clear Verdict", command=lambda: _mark("")).pack(side="left", padx=(0, 6))
+        ttk.Button(vrow, text="✅ Mark Untested Safe", command=lambda: _mark_rest_safe()).pack(side="right")
 
         total_var = tk.StringVar(value="")
         ttk.Label(q_box, textvariable=total_var, font=("Segoe UI", 9, "bold")).grid(row=3, column=0, sticky="w", pady=(0, 5))
@@ -5504,6 +5511,254 @@ class App(ttk.Frame):
                 except Exception:
                     pass
             status_var.set(f"Marked {len(sels)} song(s) as {last_lbl}.")
+
+        def _mark_rest_safe() -> None:
+            paths = list(q_state["paths"])
+            if not paths:
+                messagebox.showinfo(APP_NAME, "Your Test Queue is empty.", parent=win)
+                return
+            n = cpy.mark_untested_in_paths_safe(paths)
+            _refresh_all()
+            if on_status_change:
+                try:
+                    on_status_change()
+                except Exception:
+                    pass
+            if hasattr(self, "_mp_render"):
+                try:
+                    self._mp_render()
+                except Exception:
+                    pass
+            status_var.set(f"Marked {n} untested song(s) in the queue as ✅ Safe!" if n else "All songs in the queue already have a verdict.")
+
+        def _open_smart_batch() -> None:
+            bwin = tk.Toplevel(win)
+            bwin.title("Smart Batch Test — Pick Useful Montage Music & Auto-Split YouTube Batches")
+            bwin.transient(win)
+            bwin.geometry("920x600")
+            bwin.minsize(780, 500)
+            bwin.configure(bg=pal["bg"])
+
+            bfrm = ttk.Frame(bwin, padding=10)
+            bfrm.pack(fill="both", expand=True)
+            bfrm.columnconfigure(0, weight=1)
+            bfrm.rowconfigure(2, weight=1)
+
+            ttk.Label(
+                bfrm,
+                text="Automatically selects the most useful untested songs for your montages (Master Plans + top picks across all 7 vibes, Game OSTs, "
+                     "Peaceful Outros, or Epic/Hype) and splits them cleanly into YouTube-sized MP4 batch videos.",
+                wraplength=880,
+            ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+            ctrl = ttk.Frame(bfrm)
+            ctrl.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+            ttk.Label(ctrl, text="Preset:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+            pr_labels = [lbl for _, lbl in cpy.BATCH_PRESETS]
+            pr_ids = [pid for pid, _ in cpy.BATCH_PRESETS]
+            pr_var = tk.StringVar(value=pr_labels[0])
+            pr_cb = ttk.Combobox(ctrl, textvariable=pr_var, state="readonly", width=52, values=pr_labels)
+            pr_cb.grid(row=0, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=(0, 4))
+            ctrl.columnconfigure(1, weight=1)
+
+            ttk.Label(ctrl, text="Max songs:").grid(row=1, column=0, sticky="w", padx=(0, 4))
+            lim_var = tk.IntVar(value=36)
+            lim_sp = ttk.Spinbox(ctrl, from_=5, to=150, width=6, textvariable=lim_var)
+            lim_sp.grid(row=1, column=1, sticky="w", padx=(0, 12))
+
+            c_row2 = ttk.Frame(ctrl)
+            c_row2.grid(row=1, column=1, columnspan=3, sticky="e")
+            ttk.Label(c_row2, text="Per song:").pack(side="left", padx=(0, 4))
+            b_clip_var = tk.StringVar(value="First 60s (fast batch)")
+            b_clip_cb = ttk.Combobox(
+                c_row2, textvariable=b_clip_var, state="readonly", width=22,
+                values=["First 60s (fast batch)", "First 90s (balanced)", "Full songs (exact)"],
+            )
+            b_clip_cb.pack(side="left", padx=(0, 10))
+            ttk.Label(c_row2, text="Max per MP4:").pack(side="left", padx=(0, 4))
+            b_max_var = tk.StringVar(value="14 min (Unverified YT safe)")
+            b_max_cb = ttk.Combobox(
+                c_row2, textvariable=b_max_var, state="readonly", width=25,
+                values=["14 min (Unverified YT safe)", "30 min (Verified YT)", "60 min (Verified YT)"],
+            )
+            b_max_cb.pack(side="left")
+
+            btwrap = ttk.Frame(bfrm)
+            btwrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+            btwrap.columnconfigure(0, weight=1)
+            btwrap.rowconfigure(0, weight=1)
+            btree = ttk.Treeview(
+                btwrap, columns=("batch", "ts", "title", "cat", "vibe", "why"),
+                show="headings", height=14, selectmode="browse",
+            )
+            for cid, hd, w, anc, st in (
+                ("batch", "Batch", 62, "center", False),
+                ("ts", "Starts @", 64, "center", False),
+                ("title", "Song Title", 270, "w", True),
+                ("cat", "Category", 110, "w", False),
+                ("vibe", "Vibe", 80, "center", False),
+                ("why", "Why Useful", 190, "w", True),
+            ):
+                btree.heading(cid, text=hd)
+                btree.column(cid, width=w, anchor=anc, stretch=st)
+            btree.grid(row=0, column=0, sticky="nsew")
+            bsb = ttk.Scrollbar(btwrap, orient="vertical", command=btree.yview)
+            bsb.grid(row=0, column=1, sticky="ns")
+            btree.configure(yscrollcommand=bsb.set)
+
+            b_sum_var = tk.StringVar(value="")
+            ttk.Label(bfrm, textvariable=b_sum_var, font=("Segoe UI", 9, "bold")).grid(row=3, column=0, sticky="w", pady=(0, 6))
+
+            bfoot = ttk.Frame(bfrm)
+            bfoot.grid(row=4, column=0, sticky="ew")
+            bstate = {"tracks": [], "batches": []}
+
+            def _b_cap() -> float | None:
+                v = b_clip_var.get()
+                if "60s" in v:
+                    return 60.0
+                if "90s" in v:
+                    return 90.0
+                return None
+
+            def _b_max_sec() -> float:
+                v = b_max_var.get()
+                if "60 min" in v:
+                    return 59.0 * 60.0
+                if "30 min" in v:
+                    return 29.0 * 60.0
+                return 14.0 * 60.0
+
+            def _replan(*_a) -> None:
+                pi = pr_cb.current()
+                pid = pr_ids[pi] if 0 <= pi < len(pr_ids) else "montage_useful"
+                try:
+                    lim_n = max(1, int(lim_var.get() or 36))
+                except Exception:
+                    lim_n = 36
+                fb_prio = []
+                for r in self.fb_panel_rows:
+                    doc = fbpanel.read_panel(r["flashback"], r["uuid"])
+                    for s in (doc.get("songs") or []) + ([doc.get("music")] if isinstance(doc.get("music"), dict) else []):
+                        fp = (s or {}).get("file") if isinstance(s, dict) else ""
+                        if fp and os.path.isfile(fp):
+                            fb_prio.append(fp)
+                tracks = cpy.suggest_useful_tracks_for_batch(
+                    pid,
+                    limit=lim_n,
+                    music_index=q_state["index"],
+                    visible_rows=q_state["lib_rows"],
+                    priority_paths=fb_prio,
+                )
+                batches = cpy.plan_copyright_batches(tracks, max_batch_sec=_b_max_sec(), cap_sec=_b_cap())
+                bstate["tracks"] = tracks
+                bstate["batches"] = batches
+                btree.delete(*btree.get_children())
+                for b in batches:
+                    for it in b["items"]:
+                        btree.insert("", "end", values=(
+                            f"Batch {b['batch_num']:02d}",
+                            it["start_label"],
+                            it["title"],
+                            it["category"],
+                            it["vibe"].title(),
+                            it["reason"],
+                        ))
+                if batches:
+                    b_desc = ", ".join(f"B{b['batch_num']:02d}: {len(b['paths'])} ({b['total_label']})" for b in batches[:5])
+                    if len(batches) > 5:
+                        b_desc += f", +{len(batches) - 5} more"
+                    b_sum_var.set(f"{len(tracks)} useful untested song(s) → {len(batches)} MP4 batch video(s)   [{b_desc}]")
+                else:
+                    b_sum_var.set("No remaining untested songs match this preset!")
+
+            def _load_b1() -> None:
+                if not bstate["batches"]:
+                    return
+                cpy.clear_queue()
+                cpy.add_to_queue(bstate["batches"][0]["paths"])
+                clip_mode_var.set(
+                    "First 60s per song (fast batch)" if _b_cap() == 60.0
+                    else ("First 90s per song (compact)" if _b_cap() == 90.0 else "Full songs (exact Content ID check)")
+                )
+                bwin.destroy()
+                _refresh_all()
+                status_var.set(f"Loaded Smart Batch 01 ({len(bstate['batches'][0]['paths'])} songs) into the queue!")
+
+            def _load_all() -> None:
+                if not bstate["tracks"]:
+                    return
+                cpy.add_to_queue([t["path"] for t in bstate["tracks"]])
+                bwin.destroy()
+                _refresh_all()
+                status_var.set(f"Added {len(bstate['tracks'])} useful song(s) to the queue.")
+
+            def _render_batches() -> None:
+                if not bstate["tracks"]:
+                    messagebox.showinfo(APP_NAME, "No untested songs selected.", parent=bwin)
+                    return
+                from datetime import datetime as _dt
+                base_out = os.path.join(_documents_dir(), "mcsm-copyright-tests", f"Batch-{_dt.now().strftime('%Y-%m-%d_%H%M')}")
+                out_dir = filedialog.askdirectory(parent=bwin, title="Choose folder to save Copyright Test Batch MP4s", initialdir=os.path.dirname(base_out))
+                if not out_dir:
+                    return
+                target_dir = os.path.join(out_dir, f"Copyright-Batches-{_dt.now().strftime('%Y-%m-%d_%H%M')}")
+                cap_v = _b_cap()
+                max_v = _b_max_sec()
+                tracks_snap = list(bstate["tracks"])
+                # Also load Batch 1 into main queue so user can quickly review & click Mark Untested Safe!
+                cpy.clear_queue()
+                cpy.add_to_queue([t["path"] for t in tracks_snap])
+                _refresh_all()
+
+                def _bprog(done, tot, msg):
+                    def _u(m_=msg):
+                        if bwin.winfo_exists():
+                            b_sum_var.set(m_)
+                        if win.winfo_exists():
+                            status_var.set(m_)
+                    self.root.after(0, _u)
+
+                def work(_d):
+                    return cpy.build_copyright_test_batches(
+                        tracks_snap, target_dir, max_batch_sec=max_v, cap_sec=cap_v, progress=_bprog,
+                    )
+
+                def after(res):
+                    if win.winfo_exists():
+                        tl_txt.delete("1.0", "end")
+                        tl_txt.insert("1.0", res["master_tracklist_text"])
+                        status_var.set(f"Built {res['batch_count']} batch MP4(s) ({res['total_songs']} songs)!")
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(res["master_tracklist_text"])
+                    self.log(f"Built {res['batch_count']} Copyright Test Batch MP4s in {res['out_dir']}\n")
+                    par = bwin if bwin.winfo_exists() else (win if win.winfo_exists() else self.root)
+                    if messagebox.askyesno(
+                        APP_NAME,
+                        f"Smart Batch Copyright Test ready!\n\n"
+                        f"Rendered {res['batch_count']} MP4 batch video(s) covering {res['total_songs']} useful songs.\n"
+                        f"Folder: {res['out_dir']}\n"
+                        f"Combined Tracklist: ALL_BATCHES_TRACKLIST.txt (also copied to clipboard!)\n\n"
+                        "Tip: Upload each MP4 as PRIVATE to YouTube Studio. Once a batch clears, mark any claimed/blocked songs "
+                        "and click '✅ Mark Untested Safe' to approve all clean songs in 1 click!\n\n"
+                        "Open the output folder now?",
+                        parent=par,
+                    ):
+                        show_in_folder(res["master_tracklist_file"])
+
+                self._run(f"Rendering {len(bstate['batches'])} Copyright Test Batch MP4(s)…", work, after)
+
+            ttk.Button(bfoot, text="Load Batch 1 → Queue", command=_load_b1).pack(side="left", padx=(0, 5))
+            ttk.Button(bfoot, text="Load All → Queue", command=_load_all).pack(side="left", padx=(0, 5))
+            ttk.Button(bfoot, text="🎬 Render All Batch MP4s…", command=_render_batches).pack(side="left", padx=(0, 8))
+            ttk.Button(bfoot, text="Close", command=bwin.destroy).pack(side="right")
+
+            for cb in (pr_cb, b_clip_cb, b_max_cb):
+                cb.bind("<<ComboboxSelected>>", _replan)
+            lim_sp.configure(command=_replan)
+            lim_var.trace_add("write", _replan)
+            _replan()
+            add_button_tips(bwin)
 
         def _copy_tl() -> None:
             txt = tl_txt.get("1.0", "end").strip()
