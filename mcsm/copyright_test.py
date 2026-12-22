@@ -170,6 +170,165 @@ def clear_queue() -> None:
     save_db(db)
 
 
+def move_in_queue(path: str, delta: int) -> list[str]:
+    """Move *path* up (delta < 0) or down (delta > 0) in the test queue."""
+    db = load_db()
+    q = [p for p in (db.get("queue") or []) if isinstance(p, str) and os.path.isfile(p)]
+    target = os.path.normcase(os.path.abspath(path))
+    idx = next((i for i, p in enumerate(q) if os.path.normcase(os.path.abspath(p)) == target), -1)
+    if idx < 0:
+        return q
+    new_idx = max(0, min(len(q) - 1, idx + int(delta)))
+    if new_idx != idx:
+        item = q.pop(idx)
+        q.insert(new_idx, item)
+        db["queue"] = q
+        save_db(db)
+    return q
+
+
+_VERDICT_ORDER: dict[str, int] = {
+    STATUS_UNTESTED: 0,
+    STATUS_SAFE: 1,
+    STATUS_CLAIMED: 2,
+    STATUS_BLOCKED: 3,
+}
+
+
+def list_library_tracks(
+    *,
+    music_index: dict | None = None,
+    db: dict | None = None,
+    query: str = "",
+    category: str = "",
+    vibe: str = "",
+    status_filter: str = "all",
+    sort_by: str = "cat_title",
+    reverse: bool = False,
+) -> list[dict]:
+    """Return all music library tracks merged with YouTube verdicts, filtered & sorted for 1-click queueing."""
+    from . import music_match as mm
+
+    idx = music_index if music_index is not None else mm.load_index()
+    cdb = db if db is not None else load_db()
+    q_keys = {os.path.normcase(os.path.abspath(p)) for p in (cdb.get("queue") or []) if isinstance(p, str)}
+
+    raw_tracks = list((idx.get("tracks") or {}).values())
+    if not raw_tracks:
+        # Fallback: quick filesystem discovery without ffmpeg decode if index has not been built yet
+        prefs = mm.load_prefs()
+        folders = prefs.get("folders") or mm.default_music_folders()
+        for fp in mm.discover_audio_files(folders):
+            raw_tracks.append({
+                "path": fp,
+                "name": os.path.basename(fp),
+                "title": clean_song_title(fp),
+                "artist": "",
+                "album": "",
+                "category": os.path.basename(os.path.dirname(fp)) or "Music",
+                "duration_sec": 0.0,
+                "bpm": 0.0,
+                "top_vibe": "",
+            })
+
+    q_low = (query or "").strip().lower()
+    cat_low = (category or "").strip().lower()
+    vibe_low = (vibe or "").strip().lower()
+    st_flt = (status_filter or "all").strip().lower()
+
+    out: list[dict] = []
+    for tr in raw_tracks:
+        p = str(tr.get("path") or "")
+        if not p or not os.path.isfile(p):
+            continue
+        title = str(tr.get("title") or clean_song_title(p)).strip()
+        artist = str(tr.get("artist") or "").strip()
+        album = str(tr.get("album") or "").strip()
+        folder = os.path.basename(os.path.dirname(p)) or ""
+        cat = str(tr.get("category") or folder or "Other").strip()
+        top_vibe = str(tr.get("top_vibe") or "").strip().lower()
+        dur = float(tr.get("duration_sec") or 0.0)
+        bpm = float(tr.get("bpm") or 0.0)
+        st_info = get_status(p, cdb)
+        st = st_info["status"]
+
+        if cat_low and cat_low not in ("all", "all categories") and cat.lower() != cat_low:
+            continue
+        if vibe_low and vibe_low not in ("all", "all vibes") and top_vibe != vibe_low:
+            continue
+        if st_flt == "untested" and st != STATUS_UNTESTED:
+            continue
+        elif st_flt in (STATUS_SAFE, STATUS_CLAIMED, STATUS_BLOCKED) and st != st_flt:
+            continue
+        if q_low:
+            hay = f"{title} {artist} {album} {folder} {cat} {os.path.basename(p)}".lower()
+            if q_low not in hay:
+                continue
+
+        ap = os.path.abspath(p)
+        out.append({
+            "path": ap,
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "folder": folder,
+            "category": cat,
+            "top_vibe": top_vibe,
+            "duration_sec": dur,
+            "bpm": bpm,
+            "status": st,
+            "status_label": st_info["label"],
+            "in_queue": os.path.normcase(ap) in q_keys,
+        })
+
+    if sort_by == "title":
+        key_fn = lambda r: (r["title"].lower(), r["artist"].lower())
+    elif sort_by == "artist":
+        key_fn = lambda r: ((r["artist"] or "zzz").lower(), r["title"].lower())
+    elif sort_by == "folder":
+        key_fn = lambda r: (r["folder"].lower(), r["title"].lower())
+    elif sort_by == "vibe":
+        key_fn = lambda r: ((r["top_vibe"] or "zzz"), r["title"].lower())
+    elif sort_by == "verdict":
+        key_fn = lambda r: (_VERDICT_ORDER.get(r["status"], 9), r["category"].lower(), r["title"].lower())
+    elif sort_by == "duration":
+        key_fn = lambda r: (r["duration_sec"], r["title"].lower())
+    elif sort_by == "bpm":
+        key_fn = lambda r: (r["bpm"], r["title"].lower())
+    else:
+        # Default: grouped cleanly by Category -> Folder -> Title A-Z
+        key_fn = lambda r: (r["category"].lower(), r["folder"].lower(), r["title"].lower())
+
+    out.sort(key=key_fn, reverse=bool(reverse))
+    return out
+
+
+def pick_untested_batch(
+    tracks: list[dict],
+    *,
+    max_total_sec: float = 14.0 * 60.0,
+    cap_sec: float | None = None,
+    gap_sec: float = 1.0,
+) -> list[str]:
+    """Select the next untested, not-yet-queued tracks from *tracks* fitting inside *max_total_sec*."""
+    picked: list[str] = []
+    acc = 0.0
+    for r in tracks:
+        if r.get("status") != STATUS_UNTESTED or r.get("in_queue"):
+            continue
+        p = r.get("path") or ""
+        if not p or not os.path.isfile(p):
+            continue
+        d_full = float(r.get("duration_sec") or 0.0) or 180.0
+        d_use = min(d_full, cap_sec) if (cap_sec and cap_sec > 0) else d_full
+        need = d_use + (gap_sec if picked else 0.0)
+        if picked and acc + need > max_total_sec:
+            break
+        picked.append(p)
+        acc += need
+    return picked
+
+
 def _find_tool(name: str) -> str | None:
     try:
         from . import videotext as vt

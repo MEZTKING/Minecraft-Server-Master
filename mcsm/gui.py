@@ -233,6 +233,33 @@ BUTTON_TIPS = {
     "Copy Tracklist": "Copy the timestamped YouTube tracklist (00:00 Song 1, …) to your clipboard.",
     "Open YouTube Studio": "Open YouTube Studio in your browser to upload your Copyright Test video as Private.",
     "Open Web Tool": "Open the standalone web version of MEZTKING/copyright-test-video in your browser.",
+    "+ Add to Queue": "Add the selected song(s) from the sorted Music Library into the Copyright Test queue.",
+    "+ Batch Untested (<14m)": "Automatically add the next batch of untested songs from the current view fitting under YouTube's 15-minute unverified video limit.",
+    "▶ Preview": "Play a 15-second audio preview of the selected song.",
+    "■ Stop": "Stop the currently playing song preview.",
+    "Browse Files…": "Pick additional audio files from anywhere on disk to add to the Copyright Test queue.",
+    "Rescan Library": "Rescan your music folders to pick up newly added songs.",
+    "+ From Master Plan": "Load all unique songs from your active Master Plan into the Copyright Test queue.",
+    "Clear Verdict": "Reset the YouTube copyright verdict of the selected song(s) back to Untested.",
+    "Assign to Master Plan": "Assign the selected song to the chosen shot (or whole Act) in your Master Plan.",
+    "+ New Plan…": "Create a new empty Master Plan for a year or special video.",
+    "✨ Auto-Build Draft…": "Generate a thorough Master Plan draft combining your existing Flashback edits, top suggested Moments, a peaceful building-pan outro, and matching non-blocked songs.",
+    "Duplicate Plan": "Save a copy of this Master Plan so you can experiment with an alternate order safely.",
+    "Delete Plan": "Delete the active Master Plan file (never touches your replays, videos, or songs).",
+    "+ From Flashback…": "Pick one or more existing Flashback Studio replays / Safe Copies to add into your Master Plan.",
+    "+ From Moments…": "Browse scanned Find Moments highlights and insert them into your Master Plan.",
+    "+ Custom Shot / Pan…": "Add a planned custom shot (e.g. Peaceful Stationary Pan of main base, Aerial Glide, Title Card, Credits, or Discord Collage).",
+    "Edit Shot…": "Edit the selected shot's Act, title, vibe, target length, song, transition, and camera/pan notes.",
+    "🎵 Pick / Suggest Song…": "Open Suggest Music tuned to this shot's vibe to pick a song for this shot (or its entire Act).",
+    "Apply Song to Act": "Copy the selected shot's song across every shot in the same Act so one track plays continuously across the whole chapter.",
+    "Set #": "Jump the selected shot directly to an exact position number in the Master Plan sequence.",
+    "Toggle Done": "Mark or unmark the selected shot as Done.",
+    "Remove Shot": "Remove the selected shot from this Master Plan (never deletes any recordings or files).",
+    "📌 Apply Order → Flashback": "Stamp the exact #01, #02, #03… Master Plan order onto every linked Flashback Studio clip so Flashback and in-game mcsm-link match 1-to-1.",
+    "🎞 Sync → Montage": "Push this exact Master Plan shot order AND continuous chapter song spans into your Montage project.",
+    "🛡 Copyright Test Plan": "Send every unique song in this Master Plan straight into the Copyright Test Video Maker.",
+    "📄 Export Shot Sheet…": "Export a clean, printable Production Shot Sheet (.html or .md) with timestamps, song splits, camera directions, and YouTube status.",
+    "Generate Master Plan": "Build a complete Master Plan draft right now using the selected story arc and options.",
 }
 
 _DARK_ACTIVE = False
@@ -734,7 +761,7 @@ class App(ttk.Frame):
                         )
                     except tk.TclError:
                         pass
-                elif isinstance(c, tk.Canvas) and c is not getattr(self, "fm_canvas", None):
+                elif isinstance(c, tk.Canvas) and c not in (getattr(self, "fm_canvas", None), getattr(self, "mp_arc_canvas", None)):
                     try:
                         c.configure(background=pal["bg"])
                     except tk.TclError:
@@ -968,6 +995,7 @@ class App(ttk.Frame):
         nb.add(self._tab_library(nb), text="Library")
         nb.add(self._tab_history(nb), text="Find Moments")
         nb.add(self._tab_videos(nb), text="Flashback Studio")
+        nb.add(self._tab_master_plan(nb), text="Master Plan")
         nb.add(self._tab_montage(nb), text="Montage")
         nb.add(self._tab_tools(nb), text="Tools")
         nb.add(self._tab_extra_niche(nb), text="Extra / Niche")
@@ -4354,7 +4382,12 @@ class App(ttk.Frame):
         if mode in ("flashback", "moment"):
             ttk.Checkbutton(foot, textvariable=align_lbl_var, variable=align_var).pack(side="left", padx=(0, 12))
 
-        primary_lbl = {"flashback": "Attach to Clip", "moment": "Open in Flashback + Attach", "montage": "Add as Chapter Song"}[mode]
+        primary_lbl = {
+            "flashback": "Attach to Clip",
+            "moment": "Open in Flashback + Attach",
+            "montage": "Add as Chapter Song",
+            "masterplan": "Assign to Master Plan",
+        }[mode]
         ttk.Button(foot, text=primary_lbl, command=lambda: _apply_selected()).pack(side="left")
         ttk.Button(foot, text="Close", command=_on_close).pack(side="right")
 
@@ -4622,6 +4655,10 @@ class App(ttk.Frame):
                 mo_proj.save_project(self.mon_current)
                 self._mon_render_tables()
                 self.log(f"Added chapter song '{tr['title']}' to '{self.mon_current['name']}'.\n")
+                return
+
+            if mode == "masterplan" and isinstance(target, dict) and callable(target.get("on_pick")):
+                target["on_pick"](song_path, tr["title"], offset_s)
 
         scan_btn.configure(command=lambda: _run_scan(force=False))
         add_folder_btn.configure(command=_add_folder)
@@ -4640,9 +4677,9 @@ class App(ttk.Frame):
             _run_scan(force=False)
 
     def _open_copyright_test_dialog(self, *, source: str = "queue", on_status_change=None) -> None:
-        """Native Copyright Test Video Maker & Claim Tracker (integrated with MEZTKING/copyright-test-video)."""
+        """Native Copyright Test Video Maker & Sorted Music Library Browser (integrated with MEZTKING/copyright-test-video)."""
         import webbrowser
-        from . import copyright_test as cpy, fbpanel
+        from . import copyright_test as cpy, fbpanel, masterplan as mp_mod, music_match as mm
 
         if source == "flashback" and not cpy.get_queue():
             fb_songs = []
@@ -4658,49 +4695,158 @@ class App(ttk.Frame):
             m_songs = [s.get("file") for s in (self.mon_current.get("songs") or []) if isinstance(s, dict) and s.get("file") and os.path.isfile(s["file"])]
             if m_songs:
                 cpy.add_to_queue(m_songs)
+        elif source == "masterplan" and getattr(self, "mp_current", None):
+            p_songs = mp_mod.collect_plan_songs(self.mp_current)
+            if p_songs:
+                cpy.add_to_queue(p_songs)
 
         win = tk.Toplevel(self.root)
-        win.title("Copyright Test Video Maker — YouTube Content ID Batch Checker")
+        win.title("Copyright Test Video Maker — Music Library & YouTube Content ID Checker")
         win.transient(self.root)
-        win.geometry("860x620")
-        win.minsize(720, 520)
+        win.geometry("1240x710")
+        win.minsize(960, 560)
         pal = _DARK if _DARK_ACTIVE else _LIGHT
         win.configure(bg=pal["bg"])
+
+        def _on_close() -> None:
+            try:
+                mm.stop_preview()
+            except Exception:
+                pass
+            if win.winfo_exists():
+                win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
 
         outer = ttk.Frame(win, padding=10)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(1, weight=1)
 
         ttk.Label(
             outer,
-            text="Join candidate songs into one small title-card MP4 + timestamped tracklist (same workflow as "
-                 "MEZTKING/copyright-test-video). Upload to YouTube as Private to test every song in one pass, "
-                 "then mark each song Safe / Claimed / Blocked here so Suggest Music remembers forever!",
-            wraplength=820,
+            text="All your music is sorted & ready to click on the left — double-click any song (or click '+ Add to Queue' / '+ Batch Untested (<14m)') "
+                 "to load it into your YouTube Private Content ID test video, then mark verdicts Safe / Claimed / Blocked here.",
+            wraplength=1180,
         ).grid(row=0, column=0, sticky="w", pady=(0, 6))
 
-        top_btns = ttk.Frame(outer)
-        top_btns.grid(row=1, column=0, sticky="ew", pady=(0, 6))
-        ttk.Button(top_btns, text="+ Add Songs…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
-        ttk.Button(top_btns, text="+ From Flashback", command=lambda: _load_from_fb()).pack(side="left", padx=(0, 4))
-        ttk.Button(top_btns, text="+ From Montage", command=lambda: _load_from_mon()).pack(side="left", padx=(0, 4))
-        ttk.Button(top_btns, text="Remove Selected", command=lambda: _remove_sel()).pack(side="left", padx=(0, 4))
-        ttk.Button(top_btns, text="Clear Queue", command=lambda: (cpy.clear_queue(), _refresh())).pack(side="left", padx=(0, 10))
-        ttk.Button(top_btns, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="right")
+        pane = ttk.PanedWindow(outer, orient="horizontal")
+        pane.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
 
-        twrap = ttk.Frame(outer)
-        twrap.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        # ── LEFT PANE: Sorted & Searchable Music Library (ready to click!) ──
+        lib_box = ttk.LabelFrame(pane, text="Music Library — Sorted & Ready to Click (Double-click to add)", padding=6)
+        lib_box.columnconfigure(0, weight=1)
+        lib_box.rowconfigure(2, weight=1)
+        pane.add(lib_box, weight=3)
+
+        lflt = ttk.Frame(lib_box)
+        lflt.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Label(lflt, text="Search:").pack(side="left", padx=(0, 4))
+        lib_q_var = tk.StringVar()
+        ttk.Entry(lflt, textvariable=lib_q_var, width=22).pack(side="left", padx=(0, 6), fill="x", expand=True)
+        lib_cat_var = tk.StringVar(value="All categories")
+        lib_cat_cb = ttk.Combobox(lflt, textvariable=lib_cat_var, state="readonly", width=15)
+        lib_cat_cb.pack(side="left", padx=(0, 4))
+        lib_vibe_var = tk.StringVar(value="All vibes")
+        lib_vibe_cb = ttk.Combobox(
+            lflt, textvariable=lib_vibe_var, state="readonly", width=12,
+            values=["All vibes"] + [v["id"].title() for v in mm.VIBES],
+        )
+        lib_vibe_cb.pack(side="left", padx=(0, 4))
+
+        lflt2 = ttk.Frame(lib_box)
+        lflt2.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        ttk.Label(lflt2, text="Verdict:").pack(side="left", padx=(0, 4))
+        lib_st_var = tk.StringVar(value="All statuses")
+        lib_st_cb = ttk.Combobox(
+            lflt2, textvariable=lib_st_var, state="readonly", width=14,
+            values=["All statuses", "Untested only", "✅ Safe", "⚠ Claimed", "🚫 Blocked"],
+        )
+        lib_st_cb.pack(side="left", padx=(0, 8))
+        ttk.Label(lflt2, text="Sort:").pack(side="left", padx=(0, 4))
+        _SORT_MODES = [
+            ("Category → Title", "cat_title"),
+            ("Title A–Z", "title"),
+            ("Artist A–Z", "artist"),
+            ("Folder A–Z", "folder"),
+            ("Vibe", "vibe"),
+            ("Verdict (Untested first)", "verdict"),
+            ("Length", "duration"),
+            ("BPM", "bpm"),
+        ]
+        lib_sort_var = tk.StringVar(value=_SORT_MODES[0][0])
+        lib_sort_cb = ttk.Combobox(
+            lflt2, textvariable=lib_sort_var, state="readonly", width=22,
+            values=[lbl for lbl, _ in _SORT_MODES],
+        )
+        lib_sort_cb.pack(side="left", padx=(0, 6))
+        lib_cnt_var = tk.StringVar(value="")
+        ttk.Label(lflt2, textvariable=lib_cnt_var, foreground=pal.get("muted", "#5b687c")).pack(side="right")
+
+        ltwrap = ttk.Frame(lib_box)
+        ltwrap.grid(row=2, column=0, sticky="nsew", pady=(0, 5))
+        ltwrap.columnconfigure(0, weight=1)
+        ltwrap.rowconfigure(0, weight=1)
+        lib_tree = ttk.Treeview(
+            ltwrap,
+            columns=("title", "cat", "vibe", "dur", "status", "q"),
+            show="headings", height=16, selectmode="extended",
+        )
+        _LIB_COL_SORT = {"title": "title", "cat": "cat_title", "vibe": "vibe", "dur": "duration", "status": "verdict"}
+        for cid, hd, w, anc, st in (
+            ("title", "Song Title / Artist", 230, "w", True),
+            ("cat", "Category / Folder", 125, "w", False),
+            ("vibe", "Vibe", 72, "center", False),
+            ("dur", "Len", 48, "e", False),
+            ("status", "YouTube", 95, "center", False),
+            ("q", "In Q", 36, "center", False),
+        ):
+            if cid in _LIB_COL_SORT:
+                lib_tree.heading(cid, text=hd, command=lambda c=cid: _sort_lib_col(c))
+            else:
+                lib_tree.heading(cid, text=hd)
+            lib_tree.column(cid, width=w, anchor=anc, stretch=st)
+        lib_tree.grid(row=0, column=0, sticky="nsew")
+        lsb = ttk.Scrollbar(ltwrap, orient="vertical", command=lib_tree.yview)
+        lsb.grid(row=0, column=1, sticky="ns")
+        lib_tree.configure(yscrollcommand=lsb.set)
+
+        lbtns = ttk.Frame(lib_box)
+        lbtns.grid(row=3, column=0, sticky="ew")
+        ttk.Button(lbtns, text="+ Add to Queue", command=lambda: _add_lib_sel()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="+ Batch Untested (<14m)", command=lambda: _add_untested_batch()).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtns, text="▶ Preview", command=lambda: _preview_sel()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="■ Stop", command=lambda: mm.stop_preview()).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
+
+        # ── RIGHT PANE: Test Queue, Verdict Controls, Video Builder & Tracklist ──
+        q_box = ttk.LabelFrame(pane, text="YouTube Test Video Queue & Tracklist", padding=6)
+        q_box.columnconfigure(0, weight=1)
+        q_box.rowconfigure(1, weight=1)
+        pane.add(q_box, weight=2)
+
+        top_btns = ttk.Frame(q_box)
+        top_btns.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        ttk.Button(top_btns, text="+ From Flashback", command=lambda: _load_from_fb()).pack(side="left", padx=(0, 3))
+        ttk.Button(top_btns, text="+ From Master Plan", command=lambda: _load_from_mp()).pack(side="left", padx=(0, 3))
+        ttk.Button(top_btns, text="+ From Montage", command=lambda: _load_from_mon()).pack(side="left", padx=(0, 6))
+        ttk.Button(top_btns, text="▲", width=3, command=lambda: _move_q(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(top_btns, text="▼", width=3, command=lambda: _move_q(1)).pack(side="left", padx=(0, 4))
+        ttk.Button(top_btns, text="Remove Selected", command=lambda: _remove_sel()).pack(side="left", padx=(0, 3))
+        ttk.Button(top_btns, text="Clear Queue", command=lambda: (cpy.clear_queue(), _refresh_all())).pack(side="left")
+
+        twrap = ttk.Frame(q_box)
+        twrap.grid(row=1, column=0, sticky="nsew", pady=(0, 5))
         twrap.columnconfigure(0, weight=1)
         twrap.rowconfigure(0, weight=1)
-        tree = ttk.Treeview(twrap, columns=("num", "ts", "title", "folder", "dur", "status"), show="headings", height=10, selectmode="extended")
+        tree = ttk.Treeview(twrap, columns=("num", "ts", "title", "dur", "status"), show="headings", height=9, selectmode="extended")
         for cid, hd, w, anc, st in (
-            ("num", "#", 36, "center", False),
-            ("ts", "Starts @", 68, "center", False),
-            ("title", "Song Title", 280, "w", True),
-            ("folder", "Folder", 150, "w", False),
-            ("dur", "Clip Len", 64, "e", False),
-            ("status", "YouTube Verdict", 115, "center", False),
+            ("num", "#", 30, "center", False),
+            ("ts", "Starts @", 62, "center", False),
+            ("title", "Queued Song", 200, "w", True),
+            ("dur", "Clip Len", 56, "e", False),
+            ("status", "YouTube Verdict", 102, "center", False),
         ):
             tree.heading(cid, text=hd)
             tree.column(cid, width=w, anchor=anc, stretch=st)
@@ -4709,46 +4855,55 @@ class App(ttk.Frame):
         sb.grid(row=0, column=1, sticky="ns")
         tree.configure(yscrollcommand=sb.set)
 
-        # Verdict buttons
-        vrow = ttk.Frame(outer)
-        vrow.grid(row=3, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(vrow, text="Mark selected song(s):").pack(side="left", padx=(0, 6))
-        ttk.Button(vrow, text="✅ Mark Safe", command=lambda: _mark("safe")).pack(side="left", padx=(0, 4))
-        ttk.Button(vrow, text="⚠ Claimed", command=lambda: _mark("claimed")).pack(side="left", padx=(0, 4))
-        ttk.Button(vrow, text="🚫 Blocked", command=lambda: _mark("blocked")).pack(side="left", padx=(0, 12))
+        # Verdict buttons (work on Queue OR Library selection!)
+        vrow = ttk.Frame(q_box)
+        vrow.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        ttk.Label(vrow, text="Mark selected:").pack(side="left", padx=(0, 4))
+        ttk.Button(vrow, text="✅ Mark Safe", command=lambda: _mark("safe")).pack(side="left", padx=(0, 3))
+        ttk.Button(vrow, text="⚠ Claimed", command=lambda: _mark("claimed")).pack(side="left", padx=(0, 3))
+        ttk.Button(vrow, text="🚫 Blocked", command=lambda: _mark("blocked")).pack(side="left", padx=(0, 3))
+        ttk.Button(vrow, text="Clear Verdict", command=lambda: _mark("")).pack(side="left")
+
         total_var = tk.StringVar(value="")
-        ttk.Label(vrow, textvariable=total_var, font=("Segoe UI", 9, "bold")).pack(side="right")
+        ttk.Label(q_box, textvariable=total_var, font=("Segoe UI", 9, "bold")).grid(row=3, column=0, sticky="w", pady=(0, 5))
 
         # Build options
-        opt = ttk.LabelFrame(outer, text="Build Copyright Test Video (.mp4)", padding=8)
-        opt.grid(row=4, column=0, sticky="ew", pady=(0, 6))
-        opt.columnconfigure(1, weight=1)
-        ttk.Label(opt, text="Per-song length:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        opt = ttk.LabelFrame(q_box, text="Build Copyright Test Video (.mp4)", padding=6)
+        opt.grid(row=4, column=0, sticky="ew", pady=(0, 5))
+        opt.columnconfigure(0, weight=1)
         clip_mode_var = tk.StringVar(value="Full songs (exact Content ID check)")
         clip_cb = ttk.Combobox(
-            opt, textvariable=clip_mode_var, state="readonly", width=36,
+            opt, textvariable=clip_mode_var, state="readonly", width=32,
             values=["Full songs (exact Content ID check)", "First 90s per song (compact)", "First 60s per song (fast batch)"],
         )
-        clip_cb.grid(row=0, column=1, sticky="w")
-        ttk.Button(opt, text="🎬 Build Test Video (.mp4)", command=lambda: _build_video()).grid(row=0, column=2, padx=(10, 0))
+        clip_cb.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(opt, text="🎬 Build Test Video (.mp4)", command=lambda: _build_video()).grid(row=0, column=1)
 
         # Result tracklist box
-        tl_box = ttk.LabelFrame(outer, text="Timestamped Tracklist (copy & paste to compare against YouTube Studio Checks -> See details)", padding=6)
-        tl_box.grid(row=5, column=0, sticky="ew", pady=(0, 6))
+        tl_box = ttk.LabelFrame(q_box, text="Timestamped Tracklist (compare against YouTube Studio Checks)", padding=5)
+        tl_box.grid(row=5, column=0, sticky="ew")
         tl_box.columnconfigure(0, weight=1)
         tl_txt = tk.Text(tl_box, height=5, wrap="none", font=("Consolas", 9),
-                         bg=pal.get("input_bg", "#ffffff"), fg=pal.get("fg", "#1f2328"))
+                         bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"))
         tl_txt.grid(row=0, column=0, sticky="ew")
 
         foot = ttk.Frame(outer)
-        foot.grid(row=6, column=0, sticky="ew")
-        ttk.Button(foot, text="Copy Tracklist", command=lambda: _copy_tl()).pack(side="left", padx=(0, 6))
-        ttk.Button(foot, text="Open YouTube Studio", command=lambda: webbrowser.open(cpy.YOUTUBE_UPLOAD_URL)).pack(side="left", padx=(0, 6))
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="Copy Tracklist", command=lambda: _copy_tl()).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="Open YouTube Studio", command=lambda: webbrowser.open(cpy.YOUTUBE_UPLOAD_URL)).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="left", padx=(0, 10))
         status_var = tk.StringVar(value="")
         ttk.Label(foot, textvariable=status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
-        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        ttk.Button(foot, text="Close", command=_on_close).pack(side="right")
 
-        q_state = {"paths": [], "durs": {}}
+        q_state = {
+            "paths": [],
+            "durs": {},
+            "index": mm.load_index(),
+            "lib_rows": [],
+            "lib_rev": False,
+            "last_focus": "lib",
+        }
 
         def _cap_sec() -> float | None:
             v = clip_mode_var.get()
@@ -4758,32 +4913,160 @@ class App(ttk.Frame):
                 return 90.0
             return None
 
-        def _refresh(*_a) -> None:
+        def _refresh_cats() -> None:
+            cats = sorted({
+                str(t.get("category") or os.path.basename(os.path.dirname(t.get("path") or "")) or "Other").strip()
+                for t in (q_state["index"].get("tracks") or {}).values()
+                if t.get("path")
+            }, key=str.lower)
+            lib_cat_cb.configure(values=["All categories", *cats])
+
+        def _sort_key_from_combo() -> str:
+            lbl = lib_sort_var.get()
+            for l, k in _SORT_MODES:
+                if l == lbl:
+                    return k
+            return "cat_title"
+
+        def _sort_lib_col(cid: str) -> None:
+            sk = _LIB_COL_SORT.get(cid, "cat_title")
+            if _sort_key_from_combo() == sk:
+                q_state["lib_rev"] = not q_state["lib_rev"]
+            else:
+                q_state["lib_rev"] = False
+                for l, k in _SORT_MODES:
+                    if k == sk:
+                        lib_sort_var.set(l)
+                        break
+            _refresh_lib()
+
+        def _refresh_lib(*_a) -> None:
+            st_map = {
+                "All statuses": "all",
+                "Untested only": "untested",
+                "✅ Safe": cpy.STATUS_SAFE,
+                "⚠ Claimed": cpy.STATUS_CLAIMED,
+                "🚫 Blocked": cpy.STATUS_BLOCKED,
+            }
+            v_val = lib_vibe_var.get()
+            rows = cpy.list_library_tracks(
+                music_index=q_state["index"],
+                query=lib_q_var.get(),
+                category="" if lib_cat_var.get() == "All categories" else lib_cat_var.get(),
+                vibe="" if v_val == "All vibes" else v_val.lower(),
+                status_filter=st_map.get(lib_st_var.get(), "all"),
+                sort_by=_sort_key_from_combo(),
+                reverse=q_state["lib_rev"],
+            )
+            q_state["lib_rows"] = rows
+            lib_tree.delete(*lib_tree.get_children())
+            for i, r in enumerate(rows):
+                disp_title = f"{r['title']} — {r['artist']}" if r["artist"] else r["title"]
+                cat_f = f"{r['category']} / {r['folder']}" if (r["folder"] and r["folder"].lower() != r["category"].lower()) else (r["category"] or r["folder"])
+                dur_s = cpy.format_yt_timestamp(r["duration_sec"]) if r["duration_sec"] > 0 else "—"
+                lib_tree.insert("", "end", iid=str(i), values=(
+                    disp_title, cat_f, (r["top_vibe"] or "—").title(), dur_s, r["status_label"], "✓" if r["in_queue"] else "",
+                ))
+            tot_idx = len((q_state["index"].get("tracks") or {}))
+            lib_cnt_var.set(f"{len(rows)} / {tot_idx or len(rows)} songs")
+
+        def _refresh_queue(*_a) -> None:
             paths = cpy.get_queue()
             q_state["paths"] = paths
             db = cpy.load_db()
             cap = _cap_sec()
+            # Pre-seed durations from music_index so refreshing the queue is instant
+            for tr in (q_state["index"].get("tracks") or {}).values():
+                tp = tr.get("path")
+                td = float(tr.get("duration_sec") or 0.0)
+                if tp and td > 0:
+                    q_state["durs"].setdefault(os.path.abspath(tp), td)
             tree.delete(*tree.get_children())
             cursor = 0.0
             tl_lines = []
             for idx_i, p in enumerate(paths):
-                if p not in q_state["durs"]:
-                    q_state["durs"][p] = cpy.probe_duration_sec(p) or 180.0
-                d_full = q_state["durs"][p]
+                ap = os.path.abspath(p)
+                if ap not in q_state["durs"]:
+                    q_state["durs"][ap] = cpy.probe_duration_sec(ap) or 180.0
+                d_full = q_state["durs"][ap]
                 d_play = min(d_full, cap) if cap else d_full
                 ts_s = cpy.format_yt_timestamp(cursor)
-                st_info = cpy.get_status(p, db)
-                title = cpy.clean_song_title(p)
-                folder = os.path.basename(os.path.dirname(p))
+                st_info = cpy.get_status(ap, db)
+                title = cpy.clean_song_title(ap)
+                folder = os.path.basename(os.path.dirname(ap))
                 tree.insert("", "end", iid=str(idx_i), values=(
-                    f"{idx_i + 1}", ts_s, title, folder, cpy.format_yt_timestamp(d_play), st_info["label"],
+                    f"{idx_i + 1}", ts_s, title, cpy.format_yt_timestamp(d_play), st_info["label"],
                 ))
                 tl_lines.append(f"{ts_s}  {title}  ({folder})")
                 cursor += d_play + (1.0 if idx_i < len(paths) - 1 else 0.0)
             warn = "  ⚠ Over 15 min (needs verified YouTube account)" if cursor > 15 * 60 else ""
-            total_var.set(f"{len(paths)} song{'s' if len(paths) != 1 else ''} · Total: {cpy.format_yt_timestamp(cursor)}{warn}")
+            total_var.set(f"Queue: {len(paths)} song{'s' if len(paths) != 1 else ''} · Total: {cpy.format_yt_timestamp(cursor)}{warn}")
             tl_txt.delete("1.0", "end")
             tl_txt.insert("1.0", "\n".join(tl_lines))
+
+        def _refresh_all(*_a) -> None:
+            _refresh_queue()
+            _refresh_lib()
+
+        def _selected_lib_paths() -> list[str]:
+            return [
+                q_state["lib_rows"][int(i)]["path"]
+                for i in lib_tree.selection()
+                if str(i).isdigit() and int(i) < len(q_state["lib_rows"])
+            ]
+
+        def _selected_q_paths() -> list[str]:
+            return [
+                q_state["paths"][int(i)]
+                for i in tree.selection()
+                if str(i).isdigit() and int(i) < len(q_state["paths"])
+            ]
+
+        def _add_lib_sel(_e=None) -> None:
+            sels = _selected_lib_paths()
+            if not sels:
+                status_var.set("Click one or more songs in the Music Library first.")
+                return
+            cpy.add_to_queue(sels)
+            _refresh_all()
+            status_var.set(f"Added {len(sels)} song(s) to the Copyright Test queue.")
+
+        def _add_untested_batch() -> None:
+            cap = _cap_sec()
+            picked = cpy.pick_untested_batch(q_state["lib_rows"], max_total_sec=14.0 * 60.0, cap_sec=cap)
+            if not picked:
+                messagebox.showinfo(APP_NAME, "No remaining untested songs in the current library view.", parent=win)
+                return
+            cpy.add_to_queue(picked)
+            _refresh_all()
+            status_var.set(f"Queued {len(picked)} untested song(s) fitting neatly under 14 minutes!")
+
+        def _preview_sel() -> None:
+            sels = _selected_q_paths() if q_state["last_focus"] == "q" else _selected_lib_paths()
+            if not sels:
+                sels = _selected_lib_paths() or _selected_q_paths()
+            if not sels:
+                status_var.set("Select a song first to preview it.")
+                return
+            try:
+                mm.preview_track(sels[0], start_sec=0.0, duration_sec=15.0)
+                status_var.set(f"Playing 15s preview: {cpy.clean_song_title(sels[0])}")
+            except Exception as exc:
+                status_var.set(f"Preview error: {exc}")
+
+        def _rescan_lib() -> None:
+            status_var.set("Scanning music folders…")
+
+            def work(_data):
+                return mm.scan_music_folders(force=False)
+
+            def after(res):
+                q_state["index"] = res["index"]
+                _refresh_cats()
+                _refresh_all()
+                status_var.set(f"Library ready: {res['total']} tracks ({res['scanned']} new).")
+
+            self._run("Scanning music library…", work, after, quiet=True)
 
         def _add_files() -> None:
             fs = filedialog.askopenfilenames(
@@ -4792,7 +5075,7 @@ class App(ttk.Frame):
             )
             if fs:
                 cpy.add_to_queue(list(fs))
-                _refresh()
+                _refresh_all()
 
         def _load_from_fb() -> None:
             fb_songs = []
@@ -4806,7 +5089,24 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "No songs are currently attached to Flashback Studio clips.", parent=win)
                 return
             cpy.add_to_queue(fb_songs)
-            _refresh()
+            _refresh_all()
+            status_var.set(f"Loaded {len(fb_songs)} Flashback song(s) into the queue.")
+
+        def _load_from_mp() -> None:
+            plan = getattr(self, "mp_current", None)
+            if not plan:
+                plans = mp_mod.list_plans()
+                plan = plans[0] if plans else None
+            if not plan:
+                messagebox.showinfo(APP_NAME, "No Master Plan found yet — create or auto-build one in the Master Plan tab.", parent=win)
+                return
+            ps = mp_mod.collect_plan_songs(plan)
+            if not ps:
+                messagebox.showinfo(APP_NAME, f"No song files assigned yet in '{plan.get('name')}'.", parent=win)
+                return
+            cpy.add_to_queue(ps)
+            _refresh_all()
+            status_var.set(f"Loaded {len(ps)} song(s) from Master Plan '{plan.get('name')}'.")
 
         def _load_from_mon() -> None:
             if not self.mon_current:
@@ -4817,25 +5117,39 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "No chapter songs in the active Montage project.", parent=win)
                 return
             cpy.add_to_queue(ms)
-            _refresh()
+            _refresh_all()
+
+        def _move_q(delta: int) -> None:
+            sels = _selected_q_paths()
+            if not sels:
+                return
+            cpy.move_in_queue(sels[0], delta)
+            _refresh_queue()
 
         def _remove_sel() -> None:
-            sels = [q_state["paths"][int(i)] for i in tree.selection() if str(i).isdigit() and int(i) < len(q_state["paths"])]
+            sels = _selected_q_paths()
             if sels:
                 cpy.remove_from_queue(sels)
-                _refresh()
+                _refresh_all()
 
         def _mark(verdict: str) -> None:
-            sels = [q_state["paths"][int(i)] for i in tree.selection() if str(i).isdigit() and int(i) < len(q_state["paths"])]
+            sels = _selected_q_paths() if q_state["last_focus"] == "q" else _selected_lib_paths()
             if not sels:
-                messagebox.showinfo(APP_NAME, "Select one or more songs in the table first.", parent=win)
+                sels = _selected_q_paths() or _selected_lib_paths()
+            if not sels:
+                messagebox.showinfo(APP_NAME, "Select one or more songs in the Library or Queue first.", parent=win)
                 return
             for p in sels:
                 cpy.set_status(p, verdict)
-            _refresh()
+            _refresh_all()
             if on_status_change:
                 try:
                     on_status_change()
+                except Exception:
+                    pass
+            if hasattr(self, "_mp_render"):
+                try:
+                    self._mp_render()
                 except Exception:
                     pass
             status_var.set(f"Marked {len(sels)} song(s) as {cpy.STATUS_LABELS[verdict]}.")
@@ -4893,8 +5207,17 @@ class App(ttk.Frame):
 
             self._run(f"Building Copyright Test Video ({len(paths)} songs)…", work, after)
 
-        clip_cb.bind("<<ComboboxSelected>>", _refresh)
-        _refresh()
+        lib_tree.bind("<Double-1>", _add_lib_sel)
+        lib_tree.bind("<<TreeviewSelect>>", lambda _e: q_state.__setitem__("last_focus", "lib"))
+        tree.bind("<<TreeviewSelect>>", lambda _e: q_state.__setitem__("last_focus", "q"))
+        lib_q_var.trace_add("write", _refresh_lib)
+        for cb in (lib_cat_cb, lib_vibe_cb, lib_st_cb, lib_sort_cb):
+            cb.bind("<<ComboboxSelected>>", _refresh_lib)
+        clip_cb.bind("<<ComboboxSelected>>", _refresh_queue)
+
+        _refresh_cats()
+        _refresh_all()
+        add_button_tips(win)
 
     def _vid_equaliser_dialog(self) -> None:
         """Visual Cross-Clip Volume Equaliser & Loudness Matcher for Flashback Studio recordings."""
@@ -7087,6 +7410,1064 @@ class App(ttk.Frame):
         args = cli.parse_args(["music", song])
 
         self._run("Beat detection", lambda _d: cli.cmd_music(args))
+
+    # --- Master Plan tab (Ideation, Story Arc & Fixed Sequence Order Maker) --------------------------
+
+    def _tab_master_plan(self, nb) -> ttk.Frame:
+        f = ttk.Frame(nb, padding=10)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(3, weight=1, minsize=220)
+
+        # Row 0: Master Plan selector, Auto-Build Draft, Lock Order
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(top, text="Master Plan:", font=("", 9, "bold")).pack(side="left", padx=(0, 6))
+        self.mp_plan_var = tk.StringVar()
+        self.mp_plan_combo = ttk.Combobox(top, textvariable=self.mp_plan_var, state="readonly", width=28)
+        self.mp_plan_combo.pack(side="left", padx=(0, 6))
+        self.mp_plan_combo.bind("<<ComboboxSelected>>", lambda _e: self._mp_load_selected())
+        ttk.Button(top, text="✨ Auto-Build Draft…", command=self._mp_auto_build_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="+ New Plan…", command=self._mp_new_plan).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Duplicate Plan", command=self._mp_duplicate_plan).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Delete Plan", command=self._mp_delete_plan).pack(side="left", padx=(0, 10))
+        self.mp_lock_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            top, text="🔒 Lock Order", variable=self.mp_lock_var, command=self._mp_toggle_lock,
+        ).pack(side="left", padx=(0, 6))
+        self.mp_summary_var = tk.StringVar(value="Build or load a Master Plan to lock in your sequence.")
+        ttk.Label(top, textvariable=self.mp_summary_var, foreground="gray").pack(side="right")
+
+        # Row 1: Story Arc & Continuous Music Strip (visual energy curve + song blocks)
+        self.mp_arc_canvas = tk.Canvas(
+            f, height=64, bg="#141923", highlightthickness=1, highlightbackground="#30363d", cursor="hand2",
+        )
+        self.mp_arc_canvas.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.mp_arc_canvas.bind("<Configure>", lambda _e: self._mp_draw_arc())
+        self.mp_arc_canvas.bind("<Button-1>", self._mp_arc_click)
+
+        # Row 2: Ideation & Reordering toolbar
+        act = ttk.Frame(f)
+        act.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 8))
+        ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="Apply Song to Act", command=self._mp_apply_song_to_act).pack(side="left", padx=(0, 8))
+        ttk.Button(act, text="▲", width=3, command=lambda: self._mp_move_shot(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(act, text="▼", width=3, command=lambda: self._mp_move_shot(1)).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="Set #", command=self._mp_set_position).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="Toggle Done", command=self._mp_toggle_done).pack(side="left", padx=(0, 4))
+        ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left")
+
+        # Row 3: Fixed Master Sequence table
+        twrap = ttk.Frame(f)
+        twrap.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
+        twrap.columnconfigure(0, weight=1)
+        twrap.rowconfigure(0, weight=1)
+        cols = ("num", "act", "kind", "title", "vibe", "len", "movie_at", "song", "yt", "status", "cam")
+        tree = ttk.Treeview(twrap, columns=cols, show="headings", height=12, selectmode="browse")
+        for cid, hd, w, anc, st in (
+            ("num", "#", 38, "center", False),
+            ("act", "Act / Chapter", 165, "w", False),
+            ("kind", "Type", 96, "w", False),
+            ("title", "Shot / Moment", 225, "w", True),
+            ("vibe", "Vibe", 86, "center", False),
+            ("len", "Len", 48, "e", False),
+            ("movie_at", "Movie @", 80, "center", False),
+            ("song", "Song & Split", 195, "w", True),
+            ("yt", "YouTube", 86, "center", False),
+            ("status", "Status", 104, "w", False),
+            ("cam", "Camera / Direction", 180, "w", True),
+        ):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, anchor=anc, stretch=st)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vsb = ttk.Scrollbar(twrap, orient="vertical", command=tree.yview)
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb = ttk.Scrollbar(twrap, orient="horizontal", command=tree.xview)
+        hsb.grid(row=1, column=0, sticky="ew")
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        tree.bind("<Double-1>", lambda _e: self._mp_edit_shot())
+        tree.bind("<<TreeviewSelect>>", lambda _e: self._mp_on_select())
+        tree.bind("<Button-3>", self._mp_context_menu)
+        self.mp_tree = tree
+
+        # Row 4: Live selected-shot details & warnings
+        det = ttk.LabelFrame(f, text="Selected Shot Details & Continuity Check", padding=(8, 4))
+        det.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        det.columnconfigure(0, weight=1)
+        self.mp_detail_var = tk.StringVar(value="Select any shot above to see exact movie timestamps, song continuity, camera notes, and warnings.")
+        ttk.Label(det, textvariable=self.mp_detail_var, wraplength=1120).grid(row=0, column=0, sticky="w")
+
+        # Row 5: Fixed-Order Sync & Export Footer
+        bot = ttk.Frame(f)
+        bot.grid(row=5, column=0, sticky="ew")
+        ttk.Button(bot, text="📌 Apply Order → Flashback", command=self._mp_apply_to_flashback).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="🎞 Sync → Montage", command=self._mp_sync_to_montage).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="🛡 Copyright Test Plan", command=lambda: self._open_copyright_test_dialog(source="masterplan")).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="▶ Open in Flashback", command=self._mp_open_in_flashback).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="📄 Export Shot Sheet…", command=self._mp_export_sheet).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="Refresh", command=self._mp_render).pack(side="left", padx=(0, 10))
+        self.mp_status_var = tk.StringVar(value="")
+        ttk.Label(bot, textvariable=self.mp_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
+
+        self.mp_plans: list[dict] = []
+        self.mp_current: dict | None = None
+        self.mp_timeline: dict = {"rows": []}
+        self._mp_arc_rects: list[tuple[float, float, str]] = []
+        self.after(260, self._mp_refresh_list)
+        return f
+
+    def _mp_refresh_list(self, select_id: str | None = None) -> None:
+        from . import masterplan as mp_mod
+        self.mp_plans = mp_mod.list_plans()
+        if not self.mp_plans:
+            # First-time bootstrap: build a smart starter 2025 Master Plan from existing Flashback edits + Peaceful Outro!
+            try:
+                starter = mp_mod.auto_build_plan(
+                    name="2025 Master Plan",
+                    year="2025",
+                    template="classic_arc",
+                    include_existing=True,
+                    include_moments=bool(getattr(self, "fm_all_moments", None)),
+                    max_moments=6,
+                    include_peaceful_outro=True,
+                    auto_pick_songs=True,
+                    panels=self.fb_panel_rows or None,
+                    moments=getattr(self, "fm_all_moments", None) or None,
+                )
+                self.mp_plans = [starter]
+            except Exception:
+                self.mp_plans = [mp_mod.create_plan("2025 Master Plan", year="2025")]
+        labels = [
+            f"{'🔒 ' if p.get('locked') else ''}{p['name']}" + (f" ({p['year']})" if p.get("year") else "")
+            for p in self.mp_plans
+        ]
+        self.mp_plan_combo.configure(values=labels)
+        want = select_id or (self.mp_current["id"] if self.mp_current else self.mp_plans[0]["id"])
+        idx = next((i for i, p in enumerate(self.mp_plans) if p["id"] == want), 0)
+        self.mp_plan_combo.current(idx)
+        self.mp_current = self.mp_plans[idx]
+        self.mp_lock_var.set(bool(self.mp_current.get("locked")))
+        self._mp_render()
+
+    def _mp_load_selected(self) -> None:
+        from . import masterplan as mp_mod
+        idx = self.mp_plan_combo.current()
+        if 0 <= idx < len(self.mp_plans):
+            self.mp_current = mp_mod.load_plan(self.mp_plans[idx]["id"])
+            self.mp_lock_var.set(bool(self.mp_current.get("locked")))
+            self._mp_render()
+
+    def _mp_render(self) -> None:
+        from . import masterplan as mp_mod
+        plan = self.mp_current
+        if not plan:
+            return
+        tl = mp_mod.compute_timeline(plan, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+        self.mp_timeline = tl
+        tree = self.mp_tree
+        keep = tree.selection()[0] if tree.selection() else None
+        tree.delete(*tree.get_children())
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        tree.tag_configure("warn", foreground="#f59e0b" if _DARK_ACTIVE else "#9a6700")
+        tree.tag_configure("blocked", foreground="#f85149" if _DARK_ACTIVE else "#b91c1c")
+        tree.tag_configure("done", foreground="#3fb950" if _DARK_ACTIVE else "#1b6b3a")
+        tree.tag_configure("outro", foreground="#38bdf8" if _DARK_ACTIVE else "#0369a1")
+
+        for r in tl["rows"]:
+            it = r["item"]
+            song_disp = f"{r['song_name']}  [{r['song_part_label']}]" if r["song_name"] else "— (pick song)"
+            cam_disp = it.get("camera_notes") or it.get("notes") or "—"
+            tags: tuple[str, ...] = ()
+            if r["copyright_status"] == "blocked":
+                tags = ("blocked",)
+            elif r["warnings"]:
+                tags = ("warn",)
+            elif r["live_status"].startswith("✅"):
+                tags = ("done",)
+            elif it.get("vibe") == "chill" or "outro" in (it.get("act") or "").lower():
+                tags = ("outro",)
+
+            tree.insert("", "end", iid=it["id"], values=(
+                f"#{r['order']:02d}",
+                it.get("act") or "",
+                r["kind_label"],
+                it.get("title") or "",
+                r["vibe_badge"],
+                mp_mod._fmt_mmss(r["effective_dur"]),
+                r["movie_range_label"],
+                song_disp,
+                r["copyright_label"],
+                r["live_status"],
+                cam_disp,
+            ), tags=tags)
+
+        if keep and tree.exists(keep):
+            tree.selection_set(keep)
+            tree.see(keep)
+        lock_s = "🔒 LOCKED" if plan.get("locked") else "Unlocked"
+        warn_s = f" · ⚠ {tl['warnings_count']} check(s)" if tl["warnings_count"] else " · ✓ Clean"
+        self.mp_summary_var.set(
+            f"{lock_s} · {tl['total_shots']} shots ({tl['exported_count']} done) · {tl['total_label']} · "
+            f"{len(tl['unique_songs'])} song(s){warn_s}"
+        )
+        self._mp_draw_arc()
+        self._mp_on_select()
+
+    def _mp_draw_arc(self) -> None:
+        cv = getattr(self, "mp_arc_canvas", None)
+        if not cv or not cv.winfo_exists():
+            return
+        cv.delete("all")
+        self._mp_arc_rects = []
+        rows = (self.mp_timeline or {}).get("rows") or []
+        w = max(260, cv.winfo_width())
+        h = max(56, cv.winfo_height())
+        if not rows:
+            cv.create_text(
+                w // 2, h // 2,
+                text="Click '✨ Auto-Build Draft…' to generate a complete Master Plan (your edits + suggested moments + peaceful outro pan)!",
+                fill="#8b949e", font=("Segoe UI", 9),
+            )
+            return
+
+        total_sec = max(1.0, float(self.mp_timeline.get("total_sec") or 1.0))
+        sel_id = self.mp_tree.selection()[0] if self.mp_tree.selection() else ""
+        pad_x = 8
+        usable_w = max(120, w - 2 * pad_x)
+        bar_bottom = h - 18
+        max_bar_h = max(16, bar_bottom - 10)
+
+        # Draw subtle baseline & label
+        cv.create_line(pad_x, bar_bottom, w - pad_x, bar_bottom, fill="#2d3748")
+        song_palette = ("#2563eb", "#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2", "#4f46e5")
+        song_color_map: dict[str, str] = {}
+
+        for r in rows:
+            x0 = pad_x + (r["movie_start_sec"] / total_sec) * usable_w
+            x1 = pad_x + (r["movie_end_sec"] / total_sec) * usable_w
+            if x1 - x0 < 5:
+                x1 = x0 + 5
+            energy = float(r.get("vibe_energy") or 0.5)
+            bh = max(8, int(energy * max_bar_h))
+            y0 = bar_bottom - bh
+            is_sel = (r["item"]["id"] == sel_id)
+            outline = "#ffffff" if is_sel else "#0d1117"
+            lw = 2 if is_sel else 1
+            cv.create_rectangle(x0 + 1, y0, x1 - 1, bar_bottom - 1, fill=r["vibe_color"], outline=outline, width=lw)
+            if x1 - x0 >= 22:
+                cv.create_text(
+                    (x0 + x1) / 2, y0 + bh / 2,
+                    text=f"#{r['order']}", fill="#ffffff", font=("Segoe UI", 8, "bold"),
+                )
+            # Bottom continuous music strip
+            sk = r.get("song_key") or ""
+            if sk:
+                if sk not in song_color_map:
+                    song_color_map[sk] = song_palette[len(song_color_map) % len(song_palette)]
+                scol = "#ef4444" if r.get("copyright_status") == "blocked" else song_color_map[sk]
+                cv.create_rectangle(x0 + (0 if r["is_continued"] else 1), bar_bottom + 3, x1 - 1, h - 3, fill=scol, outline="")
+                if not r["is_continued"] and x1 - x0 >= 44:
+                    cv.create_text(
+                        x0 + 4, bar_bottom + 9, anchor="w",
+                        text=f"♪ {r['song_name'][:18]}", fill="#ffffff", font=("Segoe UI", 7),
+                    )
+            self._mp_arc_rects.append((x0, x1, r["item"]["id"]))
+
+    def _mp_arc_click(self, ev) -> None:
+        for x0, x1, iid in self._mp_arc_rects:
+            if x0 <= ev.x <= x1:
+                if self.mp_tree.exists(iid):
+                    self.mp_tree.selection_set(iid)
+                    self.mp_tree.see(iid)
+                    self._mp_on_select()
+                    self._mp_draw_arc()
+                break
+
+    def _mp_selected_row(self) -> tuple[int, dict | None]:
+        sel = self.mp_tree.selection()
+        if not sel or not self.mp_current:
+            return -1, None
+        iid = sel[0]
+        for idx, r in enumerate((self.mp_timeline or {}).get("rows") or []):
+            if r["item"]["id"] == iid:
+                return idx, r
+        return -1, None
+
+    def _mp_on_select(self) -> None:
+        idx, r = self._mp_selected_row()
+        if r is None:
+            self.mp_detail_var.set("Select any shot above to inspect exact movie timestamps, song split continuity, camera notes, and warnings.")
+            return
+        it = r["item"]
+        parts = [
+            f"#{r['order']:02d} [{it.get('act')}]  {it.get('title')}",
+            f"Movie @ {r['movie_range_label']} ({r['effective_dur']:.0f}s) · {r['vibe_badge']} · Transition: {it.get('transition') or '—'}",
+        ]
+        if r["song_name"]:
+            parts.append(f"Song: {r['song_name']}  ({r['song_part_label']}, YouTube: {r['copyright_label']})")
+        else:
+            parts.append("Song: None assigned yet — click '🎵 Pick / Suggest Song…'")
+        if it.get("camera_notes"):
+            parts.append(f"Camera / Direction: {it['camera_notes']}")
+        if r["warnings"]:
+            parts.append("⚠ Checks: " + " | ".join(r["warnings"]))
+        self.mp_detail_var.set("   |   ".join(parts[:2]) + "\n" + "   |   ".join(parts[2:]))
+        self._mp_draw_arc()
+
+    def _mp_check_unlocked(self, action_desc: str = "change the sequence") -> bool:
+        if self.mp_current and self.mp_current.get("locked"):
+            messagebox.showinfo(
+                APP_NAME,
+                f"This Master Plan's order is 🔒 LOCKED so you don't accidentally {action_desc}.\n\n"
+                "Untick '🔒 Lock Order' at the top if you want to reorder or edit shots.",
+            )
+            return False
+        return True
+
+    def _mp_toggle_lock(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        self.mp_current["locked"] = bool(self.mp_lock_var.get())
+        mp_mod.save_plan(self.mp_current)
+        self._mp_refresh_list(select_id=self.mp_current["id"])
+        self.mp_status_var.set("Order LOCKED — sequence is protected." if self.mp_current["locked"] else "Order unlocked for editing.")
+
+    def _mp_new_plan(self) -> None:
+        from . import masterplan as mp_mod
+        win = tk.Toplevel(self.root)
+        win.title("New Master Plan")
+        win.transient(self.root)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="Plan name (e.g. 2025 Master Plan, 2026 Finale):").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        nvar = tk.StringVar(value="2026 Master Plan")
+        ttk.Entry(frm, textvariable=nvar, width=32).grid(row=0, column=1, padx=(8, 0), pady=(0, 6))
+        ttk.Label(frm, text="Year scope (blank = All):").grid(row=1, column=0, sticky="w", pady=(0, 8))
+        yvar = tk.StringVar(value="2026")
+        ttk.Entry(frm, textvariable=yvar, width=12).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(0, 8))
+
+        def _ok():
+            nm = nvar.get().strip()
+            if not nm:
+                return
+            p = mp_mod.create_plan(nm, year=yvar.get().strip())
+            win.destroy()
+            self._mp_refresh_list(select_id=p["id"])
+
+        ttk.Button(frm, text="Create", command=_ok).grid(row=2, column=1, sticky="e")
+
+    def _mp_duplicate_plan(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        copy_name = f"{self.mp_current['name']} (Copy)"
+        p = mp_mod.create_plan(copy_name, year=self.mp_current.get("year") or "", template=self.mp_current.get("template") or "classic_arc")
+        p["items"] = [mp_mod.new_item(**{k: v for k, v in it.items() if k != "id"}) for it in (self.mp_current.get("items") or [])]
+        p["locked"] = False
+        mp_mod.save_plan(p)
+        self._mp_refresh_list(select_id=p["id"])
+        self.mp_status_var.set(f"Duplicated plan as '{p['name']}'.")
+
+    def _mp_delete_plan(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"Delete Master Plan '{self.mp_current['name']}'?\n\n"
+            "(Only deletes the plan checklist file — your Flashback edits, replays, videos & songs are untouched.)",
+        ):
+            return
+        mp_mod.delete_plan(self.mp_current["id"])
+        self.mp_current = None
+        self._mp_refresh_list()
+
+    def _mp_auto_build_dialog(self) -> None:
+        """Smart Master Plan Draft Generator combining existing edits, suggested moments, peaceful outro & music."""
+        from . import masterplan as mp_mod
+
+        win = tk.Toplevel(self.root)
+        win.title("Auto-Build Master Plan Draft")
+        win.transient(self.root)
+        win.geometry("620x400")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            frm,
+            text="Automatically combine everything you have made so far + top suggested Moments + a peaceful "
+                 "stationary building-pan Outro + matching non-blocked songs into one thorough, editable order:",
+            wraplength=580,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
+        cur_yr = (self.vid_year_var.get() if hasattr(self, "vid_year_var") and self.vid_year_var.get() != "All years" else "2025")
+        ttk.Label(frm, text="Plan name:").grid(row=1, column=0, sticky="w", pady=4)
+        name_var = tk.StringVar(value=f"{cur_yr} Master Plan" if cur_yr.isdigit() else "Full 2025–2026 Master Plan")
+        ttk.Entry(frm, textvariable=name_var).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Year scope:").grid(row=2, column=0, sticky="w", pady=4)
+        yr_var = tk.StringVar(value=cur_yr if cur_yr.isdigit() else "All years")
+        ttk.Combobox(
+            frm, textvariable=yr_var, state="readonly", width=16,
+            values=["2025", "2026", "All years"],
+        ).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Story arc template:").grid(row=3, column=0, sticky="w", pady=4)
+        tpl_labels = [t["label"] for t in mp_mod.TEMPLATES]
+        tpl_ids = [t["id"] for t in mp_mod.TEMPLATES]
+        tpl_var = tk.StringVar(value=tpl_labels[0])
+        tpl_cb = ttk.Combobox(frm, textvariable=tpl_var, state="readonly", values=tpl_labels)
+        tpl_cb.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        inc_existing = tk.BooleanVar(value=True)
+        inc_moments = tk.BooleanVar(value=True)
+        inc_outro = tk.BooleanVar(value=True)
+        auto_songs = tk.BooleanVar(value=True)
+
+        ttk.Checkbutton(frm, text="Include all my existing Flashback Studio edits (keep my saved Seq # & songs)", variable=inc_existing).grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        mrow = ttk.Frame(frm)
+        mrow.grid(row=5, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(mrow, text="Fill acts with top suggested Moments from Find Moments — max:", variable=inc_moments).pack(side="left")
+        max_m_var = tk.IntVar(value=8)
+        ttk.Spinbox(mrow, from_=2, to=25, width=4, textvariable=max_m_var).pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        def _build():
+            nm = name_var.get().strip() or "Master Plan"
+            yr_val = "" if yr_var.get() == "All years" else yr_var.get().strip()
+            ti = tpl_cb.current()
+            tid = tpl_ids[ti] if 0 <= ti < len(tpl_ids) else "classic_arc"
+            moms = list(getattr(self, "fm_all_moments", None) or [])
+            if inc_moments.get() and not moms and self.data is not None:
+                try:
+                    from . import moments as mo_scan
+                    moms = mo_scan.find_moments(self.data)
+                    self.fm_all_moments = moms
+                except Exception:
+                    moms = []
+            plan = mp_mod.auto_build_plan(
+                name=nm,
+                year=yr_val,
+                template=tid,
+                include_existing=bool(inc_existing.get()),
+                include_moments=bool(inc_moments.get()),
+                max_moments=int(max_m_var.get() or 8),
+                include_peaceful_outro=bool(inc_outro.get()),
+                auto_pick_songs=bool(auto_songs.get()),
+                panels=self.fb_panel_rows if self.fb_panel_rows else None,
+                moments=moms,
+            )
+            win.destroy()
+            self._mp_refresh_list(select_id=plan["id"])
+            self.mp_status_var.set(f"Generated Master Plan '{plan['name']}' with {len(plan['items'])} ordered shots!")
+            self.log(f"Auto-built Master Plan '{plan['name']}' ({len(plan['items'])} shots).\n")
+
+        ttk.Button(foot, text="Generate Master Plan", command=_build).pack(side="right", padx=(0, 6))
+        add_button_tips(win)
+
+    def _mp_add_from_flashback(self) -> None:
+        from . import fbpanel, masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("add shots"):
+            return
+        panels = self.fb_panel_rows if self.fb_panel_rows else fbpanel.list_panels()
+        if not panels:
+            messagebox.showinfo(APP_NAME, "No Flashback Studio replays found yet.")
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Add Existing Flashback Replay(s) to Master Plan")
+        win.transient(self.root)
+        win.geometry("760x440")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(frm)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(top, text="Insert into Act:").pack(side="left", padx=(0, 6))
+        act_var = tk.StringVar(value="Act II: Core Sequence (Your Existing Edits)")
+        ttk.Entry(top, textvariable=act_var, width=42).pack(side="left", fill="x", expand=True)
+
+        tree = ttk.Treeview(frm, columns=("yr", "seq", "name", "song", "st"), show="headings", selectmode="extended")
+        for cid, hd, w, st in (("yr", "Year", 50, False), ("seq", "Seq", 46, False), ("name", "Replay", 310, True), ("song", "Song", 190, True), ("st", "Status", 75, False)):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, stretch=st)
+        tree.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        for i, p in enumerate(panels):
+            tree.insert("", "end", iid=str(i), values=(
+                p.get("year") or "—",
+                f"#{p['seq_order']}" if int(p.get("seq_order") or 0) > 0 else "—",
+                p.get("name") or p.get("file") or "",
+                p.get("music_name") or "—",
+                p.get("status") or ("Copy" if p.get("copy") else "Orig"),
+            ))
+
+        def _add():
+            sels = [panels[int(i)] for i in tree.selection() if str(i).isdigit()]
+            if not sels:
+                return
+            for p in sels:
+                sf, sn = mp_mod._panel_song_info(p)
+                dur = float(p.get("export_sec") or 0.0) or 28.0
+                self.mp_current["items"].append(mp_mod.new_item(
+                    title=p.get("name") or p.get("file") or "Flashback Replay",
+                    act=act_var.get().strip() or "Act II: Core Sequence",
+                    kind=mp_mod.KIND_EXISTING,
+                    vibe=mp_mod._guess_vibe_from_text(p.get("name") or ""),
+                    duration_sec=dur,
+                    song_file=sf,
+                    song_name=sn,
+                    date=p.get("date_label") or "",
+                    mc_version=p.get("mc") or "",
+                    flashback_dir=p.get("flashback") or "",
+                    replay_uuid=p.get("uuid") or "",
+                    camera_notes=f"Existing Flashback edit ({p.get('keyframes_short') or 'ready'})",
+                    done=(str(p.get("status") or "").lower() == "exported"),
+                ))
+            mp_mod.save_plan(self.mp_current)
+            win.destroy()
+            self._mp_render()
+            self.mp_status_var.set(f"Added {len(sels)} Flashback replay(s) to '{self.mp_current['name']}'.")
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="Add Selected to Plan", command=_add).pack(side="left")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+    def _mp_add_from_moments(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("add moments"):
+            return
+        moms = list(getattr(self, "fm_all_moments", None) or [])
+        if not moms and self.data is not None:
+            try:
+                from . import moments as mo_scan
+                moms = mo_scan.find_moments(self.data)
+                self.fm_all_moments = moms
+            except Exception:
+                moms = []
+        if not moms:
+            messagebox.showinfo(APP_NAME, "Load your server/library world first (or click Scan in Find Moments).")
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Add Highlight Moment(s) to Master Plan")
+        win.transient(self.root)
+        win.geometry("820x480")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(1, weight=1)
+
+        flt = ttk.Frame(frm)
+        flt.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(flt, text="Search:").pack(side="left", padx=(0, 4))
+        qvar = tk.StringVar()
+        ttk.Entry(flt, textvariable=qvar, width=24).pack(side="left", padx=(0, 8))
+        yr_var = tk.StringVar(value=self.mp_current.get("year") or "All")
+        ttk.Combobox(flt, textvariable=yr_var, state="readonly", width=8, values=["All", "2025", "2026"]).pack(side="left", padx=(0, 8))
+        ttk.Label(flt, text="Act:").pack(side="left", padx=(0, 4))
+        act_var = tk.StringVar(value="Act III: Peak Climax & Chaos")
+        ttk.Entry(flt, textvariable=act_var, width=28).pack(side="left", fill="x", expand=True)
+
+        tree = ttk.Treeview(frm, columns=("date", "score", "title", "players", "mc"), show="headings", selectmode="extended")
+        for cid, hd, w, st in (("date", "Date", 118, False), ("score", "Score", 50, False), ("title", "Moment", 320, True), ("players", "Players", 140, False), ("mc", "MC", 60, False)):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, stretch=st)
+        tree.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+
+        shown: list[dict] = []
+
+        def _ref(*_a):
+            shown.clear()
+            tree.delete(*tree.get_children())
+            ql = qvar.get().strip().lower()
+            yv = yr_var.get().strip()
+            for m in sorted(moms, key=lambda x: float(x.get("score") or 0.0), reverse=True):
+                ds = mp_mod._moment_date_str(m)
+                if yv and yv != "All" and ds and not ds.startswith(yv):
+                    continue
+                t = str(m.get("title") or "")
+                pls = ", ".join(m.get("players") or [])
+                if ql and ql not in f"{t} {pls} {ds}".lower():
+                    continue
+                idx_i = len(shown)
+                shown.append(m)
+                tree.insert("", "end", iid=str(idx_i), values=(ds, f"{float(m.get('score') or 0):.1f}", t, pls, m.get("mc") or ""))
+                if len(shown) >= 250:
+                    break
+
+        qvar.trace_add("write", _ref)
+        yr_var.trace_add("write", _ref)
+        _ref()
+
+        def _add():
+            sels = [shown[int(i)] for i in tree.selection() if str(i).isdigit() and int(i) < len(shown)]
+            if not sels:
+                return
+            for m in sels:
+                ds = mp_mod._moment_date_str(m)
+                pls = ", ".join(m.get("players") or [])
+                self.mp_current["items"].append(mp_mod.new_item(
+                    title=str(m.get("title") or "Moment"),
+                    act=act_var.get().strip() or "Act III: Peak Climax & Chaos",
+                    kind=mp_mod.KIND_MOMENT,
+                    vibe=mp_mod._guess_vibe_from_text(str(m.get("title") or ""), m.get("tags") or [], m.get("mood")),
+                    duration_sec=25.0,
+                    date=ds,
+                    mc_version=str(m.get("mc") or ""),
+                    moment_id=str(m.get("id") or ""),
+                    camera_notes=f"Players: {pls}" if pls else "",
+                ))
+            mp_mod.save_plan(self.mp_current)
+            win.destroy()
+            self._mp_render()
+            self.mp_status_var.set(f"Added {len(sels)} moment(s) to '{self.mp_current['name']}'.")
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="Add Selected to Plan", command=_add).pack(side="left")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+    def _mp_add_custom_shot(self) -> None:
+        from . import masterplan as mp_mod, music_match as mm
+        if not self.mp_current or not self._mp_check_unlocked("add a custom shot"):
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Add Custom Shot / Stationary Pan / Outro Card")
+        win.transient(self.root)
+        win.geometry("600x360")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+
+        ttk.Label(frm, text="Quick preset:").grid(row=0, column=0, sticky="w", pady=4)
+        p_labels = [p["label"] for p in mp_mod.CUSTOM_SHOT_PRESETS]
+        p_var = tk.StringVar(value=p_labels[0])
+        p_cb = ttk.Combobox(frm, textvariable=p_var, state="readonly", values=p_labels)
+        p_cb.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Act / Chapter:").grid(row=1, column=0, sticky="w", pady=4)
+        act_var = tk.StringVar()
+        ttk.Entry(frm, textvariable=act_var).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Shot title:").grid(row=2, column=0, sticky="w", pady=4)
+        title_var = tk.StringVar()
+        ttk.Entry(frm, textvariable=title_var).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Vibe & Length (s):").grid(row=3, column=0, sticky="w", pady=4)
+        vr = ttk.Frame(frm)
+        vr.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=4)
+        vibe_var = tk.StringVar(value="chill")
+        ttk.Combobox(vr, textvariable=vibe_var, state="readonly", width=14, values=[v["id"] for v in mm.VIBES]).pack(side="left", padx=(0, 8))
+        dur_var = tk.DoubleVar(value=35.0)
+        ttk.Spinbox(vr, from_=3, to=300, width=6, textvariable=dur_var).pack(side="left", padx=(0, 8))
+        ttk.Label(vr, text="Transition:").pack(side="left", padx=(0, 4))
+        tr_var = tk.StringVar(value="Fade to peaceful outro")
+        ttk.Combobox(vr, textvariable=tr_var, state="readonly", width=22, values=list(mp_mod.TRANSITION_OPTIONS)).pack(side="left")
+
+        ttk.Label(frm, text="Camera / Pan notes:").grid(row=4, column=0, sticky="nw", pady=4)
+        cam_txt = tk.Text(frm, height=4, wrap="word", font=("Segoe UI", 9),
+                          bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"))
+        cam_txt.grid(row=4, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        def _load_preset(*_a):
+            i = p_cb.current()
+            if 0 <= i < len(mp_mod.CUSTOM_SHOT_PRESETS):
+                pr = mp_mod.CUSTOM_SHOT_PRESETS[i]
+                act_var.set(pr["act"])
+                title_var.set(pr["title"])
+                vibe_var.set(pr["vibe"])
+                dur_var.set(pr["duration_sec"])
+                tr_var.set(pr["transition"])
+                cam_txt.delete("1.0", "end")
+                cam_txt.insert("1.0", pr["camera_notes"])
+
+        p_cb.bind("<<ComboboxSelected>>", _load_preset)
+        _load_preset()
+
+        def _save():
+            t = title_var.get().strip()
+            if not t:
+                return
+            self.mp_current["items"].append(mp_mod.new_item(
+                title=t,
+                act=act_var.get().strip() or "Act V: Peaceful Outro — Base Showcase",
+                kind=mp_mod.KIND_CUSTOM,
+                vibe=vibe_var.get().strip() or "chill",
+                duration_sec=float(dur_var.get() or 25.0),
+                transition=tr_var.get().strip() or "Fade to peaceful outro",
+                camera_notes=cam_txt.get("1.0", "end").strip(),
+            ))
+            mp_mod.save_plan(self.mp_current)
+            win.destroy()
+            self._mp_render()
+            self.mp_status_var.set(f"Added custom shot '{t}'.")
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(foot, text="Add Shot to Plan", command=_save).pack(side="left")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+    def _mp_edit_shot(self) -> None:
+        from . import masterplan as mp_mod, music_match as mm
+        idx, r = self._mp_selected_row()
+        if r is None or not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Select a shot in the Master Plan table first.")
+            return
+        it = r["item"]
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Edit Shot #{r['order']:02d} — {it.get('title', '')[:40]}")
+        win.transient(self.root)
+        win.geometry("620x400")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+
+        ttk.Label(frm, text="Act / Chapter:").grid(row=0, column=0, sticky="w", pady=4)
+        act_var = tk.StringVar(value=it.get("act") or "")
+        ttk.Entry(frm, textvariable=act_var).grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Shot title:").grid(row=1, column=0, sticky="w", pady=4)
+        title_var = tk.StringVar(value=it.get("title") or "")
+        ttk.Entry(frm, textvariable=title_var).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Vibe / Len (s):").grid(row=2, column=0, sticky="w", pady=4)
+        vr = ttk.Frame(frm)
+        vr.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+        vibe_var = tk.StringVar(value=it.get("vibe") or "adventure")
+        ttk.Combobox(vr, textvariable=vibe_var, state="readonly", width=13, values=[v["id"] for v in mm.VIBES]).pack(side="left", padx=(0, 8))
+        dur_var = tk.DoubleVar(value=float(it.get("duration_sec") or 25.0))
+        ttk.Spinbox(vr, from_=2, to=600, width=6, textvariable=dur_var).pack(side="left", padx=(0, 8))
+        ttk.Label(vr, text="Transition:").pack(side="left", padx=(0, 4))
+        tr_var = tk.StringVar(value=it.get("transition") or "Continue song")
+        ttk.Combobox(vr, textvariable=tr_var, state="readonly", width=22, values=list(mp_mod.TRANSITION_OPTIONS)).pack(side="left")
+
+        ttk.Label(frm, text="Assigned song:").grid(row=3, column=0, sticky="w", pady=4)
+        srow = ttk.Frame(frm)
+        srow.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=4)
+        sfile_var = tk.StringVar(value=it.get("song_file") or "")
+        sname_var = tk.StringVar(value=it.get("song_name") or r.get("song_name") or "")
+        ttk.Entry(srow, textvariable=sname_var).pack(side="left", fill="x", expand=True, padx=(0, 4))
+
+        def _browse_song():
+            fp = filedialog.askopenfilename(
+                parent=win, title="Pick song for this shot",
+                filetypes=[("Audio", "*.mp3 *.flac *.wav *.ogg *.m4a *.opus *.aac"), ("All files", "*.*")],
+            )
+            if fp:
+                from . import copyright_test as cpy
+                sfile_var.set(fp)
+                sname_var.set(cpy.clean_song_title(fp))
+
+        ttk.Button(srow, text="Browse…", command=_browse_song).pack(side="left", padx=(0, 3))
+        ttk.Button(srow, text="Clear", command=lambda: (sfile_var.set(""), sname_var.set(""))).pack(side="left")
+
+        ttk.Label(frm, text="Camera / Pan notes:").grid(row=4, column=0, sticky="nw", pady=4)
+        cam_txt = tk.Text(frm, height=4, wrap="word", font=("Segoe UI", 9),
+                          bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"))
+        cam_txt.grid(row=4, column=1, sticky="ew", padx=(8, 0), pady=4)
+        cam_txt.insert("1.0", it.get("camera_notes") or "")
+
+        done_var = tk.BooleanVar(value=bool(it.get("done")))
+        ttk.Checkbutton(frm, text="Mark shot as Done", variable=done_var).grid(row=5, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        def _save():
+            it["act"] = act_var.get().strip() or it["act"]
+            it["title"] = title_var.get().strip() or it["title"]
+            it["vibe"] = vibe_var.get().strip() or it["vibe"]
+            it["duration_sec"] = max(2.0, float(dur_var.get() or 25.0))
+            it["transition"] = tr_var.get().strip() or "Continue song"
+            it["song_file"] = sfile_var.get().strip()
+            it["song_name"] = sname_var.get().strip()
+            it["camera_notes"] = cam_txt.get("1.0", "end").strip()
+            it["done"] = bool(done_var.get())
+            mp_mod.save_plan(self.mp_current)
+            win.destroy()
+            self._mp_render()
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(foot, text="Save Changes", command=_save).pack(side="left")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+    def _mp_pick_song(self) -> None:
+        from . import masterplan as mp_mod, music_match as mm
+        idx, r = self._mp_selected_row()
+        if r is None or not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Select a shot in the Master Plan first.")
+            return
+        it = r["item"]
+        scene = {
+            "primary": it.get("vibe") or "adventure",
+            "secondary": "emotional" if it.get("vibe") == "chill" else "adventure",
+            "reason": f"Master Plan #{r['order']:02d} · {it.get('act')} · Vibe: {r['vibe_badge']}",
+            "clip_duration_sec": float(r.get("effective_dur") or 25.0),
+            "climax_in_clip_sec": None,
+        }
+
+        def _on_pick(song_path: str, song_title: str, offset_s: float) -> None:
+            it["song_file"] = song_path
+            it["song_name"] = song_title
+            it["song_offset_sec"] = float(offset_s or 0.0)
+            mp_mod.save_plan(self.mp_current)
+            self._mp_render()
+            self.mp_status_var.set(f"Assigned '{song_title}' to shot #{r['order']:02d}. (Click 'Apply Song to Act' to span the whole chapter!)")
+
+        self._open_music_recommender(
+            mode="masterplan",
+            scene=scene,
+            scene_title=f"#{r['order']:02d} {it.get('title', '')}",
+            target={"on_pick": _on_pick},
+        )
+
+    def _mp_apply_song_to_act(self) -> None:
+        from . import masterplan as mp_mod
+        idx, r = self._mp_selected_row()
+        if r is None or not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Select a shot that has a song assigned first.")
+            return
+        sf = r.get("song_file") or ""
+        sn = r.get("song_name") or ""
+        if not sf and not sn:
+            messagebox.showinfo(APP_NAME, "Assign a song to this shot first (click '🎵 Pick / Suggest Song…').")
+            return
+        target_act = r["item"].get("act") or ""
+        count = 0
+        for it in self.mp_current.get("items") or []:
+            if (it.get("act") or "") == target_act:
+                it["song_file"] = sf
+                it["song_name"] = sn
+                count += 1
+        mp_mod.save_plan(self.mp_current)
+        self._mp_render()
+        self.mp_status_var.set(f"Applied '{sn}' across all {count} shot(s) in '{target_act}'.")
+
+    def _mp_move_shot(self, delta: int) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("reorder shots"):
+            return
+        idx, r = self._mp_selected_row()
+        if idx < 0:
+            return
+        items = self.mp_current["items"]
+        new_idx = max(0, min(len(items) - 1, idx + delta))
+        if new_idx == idx:
+            return
+        item = items.pop(idx)
+        items.insert(new_idx, item)
+        mp_mod.save_plan(self.mp_current)
+        self._mp_render()
+        self.mp_tree.selection_set(item["id"])
+        self.mp_tree.see(item["id"])
+
+    def _mp_set_position(self) -> None:
+        from tkinter import simpledialog
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("move shots"):
+            return
+        idx, r = self._mp_selected_row()
+        if idx < 0 or r is None:
+            messagebox.showinfo(APP_NAME, "Select a shot first.")
+            return
+        items = self.mp_current["items"]
+        new_pos = simpledialog.askinteger(
+            APP_NAME,
+            f"Move '{r['item']['title'][:48]}' to which position (1–{len(items)})?",
+            initialvalue=idx + 1, minvalue=1, maxvalue=len(items), parent=self.root,
+        )
+        if not new_pos or new_pos - 1 == idx:
+            return
+        item = items.pop(idx)
+        items.insert(new_pos - 1, item)
+        mp_mod.save_plan(self.mp_current)
+        self._mp_render()
+        self.mp_tree.selection_set(item["id"])
+        self.mp_tree.see(item["id"])
+
+    def _mp_toggle_done(self) -> None:
+        from . import masterplan as mp_mod
+        idx, r = self._mp_selected_row()
+        if r is None or not self.mp_current:
+            return
+        r["item"]["done"] = not bool(r["item"].get("done"))
+        mp_mod.save_plan(self.mp_current)
+        self._mp_render()
+
+    def _mp_remove_shot(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("remove shots"):
+            return
+        idx, r = self._mp_selected_row()
+        if idx < 0:
+            return
+        title = self.mp_current["items"][idx].get("title") or "shot"
+        self.mp_current["items"].pop(idx)
+        mp_mod.save_plan(self.mp_current)
+        self._mp_render()
+        self.mp_status_var.set(f"Removed '{title}' from plan.")
+
+    def _mp_context_menu(self, ev) -> None:
+        iid = self.mp_tree.identify_row(ev.y)
+        if iid:
+            self.mp_tree.selection_set(iid)
+            self._mp_on_select()
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Edit Shot…", command=self._mp_edit_shot)
+        menu.add_command(label="🎵 Pick / Suggest Song…", command=self._mp_pick_song)
+        menu.add_command(label="Apply Song to Whole Act", command=self._mp_apply_song_to_act)
+        menu.add_separator()
+        menu.add_command(label="▶ Open in Flashback", command=self._mp_open_in_flashback)
+        menu.add_command(label="Toggle Done", command=self._mp_toggle_done)
+        menu.add_separator()
+        menu.add_command(label="Move Up (▲)", command=lambda: self._mp_move_shot(-1))
+        menu.add_command(label="Move Down (▼)", command=lambda: self._mp_move_shot(1))
+        menu.add_command(label="Set Order #…", command=self._mp_set_position)
+        menu.add_command(label="Remove Shot", command=self._mp_remove_shot)
+        menu.tk_popup(ev.x_root, ev.y_root)
+
+    def _mp_apply_to_flashback(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        res = mp_mod.apply_order_to_flashback(self.mp_current, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+        self._vid_refresh_panels()
+        self._mp_render()
+        msg = (
+            f"Stamped fixed Master Plan order onto {res['updated']} linked Flashback Studio clip(s)! "
+            f"({res['skipped']} planned/custom shot(s) not yet in Flashback)"
+        )
+        self.mp_status_var.set(msg)
+        self.log(msg + "\n")
+        messagebox.showinfo(APP_NAME, msg + "\n\nFlashback Studio's '#' column now matches your Master Plan 1-to-1.")
+
+    def _mp_sync_to_montage(self) -> None:
+        from . import masterplan as mp_mod, montage as mo_proj
+        if not self.mp_current:
+            return
+        yr = (self.mp_current.get("year") or "").strip()
+        target_proj = self.mon_current
+        if yr and (not target_proj or (target_proj.get("year") or "") != yr):
+            projs = mo_proj.list_projects()
+            found = next((p for p in projs if (p.get("year") or "") == yr), None)
+            target_proj = found or mo_proj.create_project(f"{yr} Montage", year=yr)
+        if not target_proj:
+            target_proj = mo_proj.create_project(f"{self.mp_current['name']} Montage", year=yr)
+        res = mp_mod.sync_plan_to_montage(self.mp_current, target_proj, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+        self._mon_refresh_list(select_id=target_proj["id"])
+        msg = (
+            f"Synced {res['clips_synced']} ordered shot(s) & {res['songs_synced']} continuous chapter song(s) "
+            f"into Montage project '{res['project_name']}'!"
+        )
+        self.mp_status_var.set(msg)
+        self.log(msg + "\n")
+        messagebox.showinfo(APP_NAME, msg)
+
+    def _mp_open_in_flashback(self) -> None:
+        from . import fbpanel
+        idx, r = self._mp_selected_row()
+        if r is None:
+            messagebox.showinfo(APP_NAME, "Select a shot in the Master Plan first.")
+            return
+        panel = r.get("panel")
+        if panel and panel.get("flashback") and panel.get("file"):
+            def work(_d):
+                return fbpanel.open_in_flashback(panel["flashback"], panel["file"], instance_name=panel.get("instance"))
+
+            def after(res):
+                self.mp_status_var.set(res.get("message") or f"Opening {panel.get('name')}…")
+                self.log((res.get("message") or "Opened replay in Flashback") + "\n")
+
+            self._run(f"Opening '{panel.get('name', '')[:30]}' in Flashback…", work, after)
+            return
+
+        # Try matching moment in Find Moments if this slot came from Find Moments
+        it = r["item"]
+        mid = it.get("moment_id") or ""
+        moms = list(getattr(self, "fm_all_moments", None) or [])
+        m_match = next((m for m in moms if mid and str(m.get("id") or "") == mid), None)
+        if m_match is None:
+            m_match = next((m for m in moms if (m.get("title") or "").strip().lower() == (it.get("title") or "").strip().lower()), None)
+        if m_match is not None and self.data is not None:
+            from . import moments as mo_mod
+
+            def work(data):
+                res = mo_mod.watch_moment_in_flashback(data, m_match, launch=True, say=print)
+                return res
+
+            def after(res):
+                if res.get("uuid") and res.get("flashback"):
+                    it["replay_uuid"] = res["uuid"]
+                    it["flashback_dir"] = res["flashback"]
+                    from . import masterplan as mp_mod
+                    mp_mod.save_plan(self.mp_current)
+                self._vid_refresh_panels()
+                self._mp_render()
+                self.mp_status_var.set(res.get("started") or f"Opened '{it['title']}' in Flashback!")
+
+            self._run(f"Opening moment '{it['title'][:28]}' in Flashback…", work, after)
+            return
+
+        messagebox.showinfo(
+            APP_NAME,
+            f"'{it.get('title')}' is a Custom / Planned shot ({r['kind_label']}).\n\n"
+            "Camera / Direction:\n"
+            f"{it.get('camera_notes') or 'Record or open any base replay in Flashback, frame this shot, then link it here.'}",
+        )
+
+    def _mp_export_sheet(self) -> None:
+        import webbrowser
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        safe_nm = re.sub(r'[<>:"/\\|?*]+', "_", self.mp_current.get("name") or "Master-Plan").strip()
+        out_p = filedialog.asksaveasfilename(
+            title="Export Master Plan Shot Sheet",
+            initialdir=_documents_dir(),
+            initialfile=f"{safe_nm} - Shot Sheet.html",
+            defaultextension=".html",
+            filetypes=[("Interactive HTML Shot Sheet", "*.html"), ("Markdown Shot Sheet", "*.md")],
+        )
+        if not out_p:
+            return
+        saved = mp_mod.export_shot_sheet(self.mp_current, out_p, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+        self.mp_status_var.set(f"Exported Shot Sheet: {os.path.basename(saved)}")
+        self.log(f"Exported Master Plan Shot Sheet: {saved}\n")
+        if saved.lower().endswith(".html"):
+            if messagebox.askyesno(APP_NAME, f"Saved Shot Sheet:\n{saved}\n\nOpen it in your browser now?"):
+                webbrowser.open("file:///" + saved.replace("\\", "/"))
+        else:
+            messagebox.showinfo(APP_NAME, f"Saved Markdown Shot Sheet:\n{saved}")
 
     # --- Montage Project tab (2026 / 2025 multi-version year-in-review builder) -----------------------
 

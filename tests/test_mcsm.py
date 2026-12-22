@@ -7747,7 +7747,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             try:
                 app = gui.App(root)
                 tabs = [app.nb.tab(t, "text") for t in app.nb.tabs()]
-                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Montage", "Tools", "Extra / Niche"])
+                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Master Plan", "Montage", "Tools", "Extra / Niche"])
                 tool_tabs = [app.tools_nb.tab(t, "text") for t in app.tools_nb.tabs()]
                 self.assertEqual(len(tool_tabs), 5)
                 # Verify Dark Mode & Light Mode toggle cleanly without errors
@@ -8743,4 +8743,152 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 os.environ.pop("APPDATA", None)
             else:
                 os.environ["APPDATA"] = old_app
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_master_plan_and_copyright_library_browser(self):
+        import tkinter as tk
+        from mcsm import copyright_test as cpy, fbpanel, gui, masterplan as mp_mod, montage as mo_proj, music_match as mm
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        old_loc = os.environ.get("LOCALAPPDATA")
+        old_mp = os.environ.get("MCSM_MASTER_PLANS_DIR")
+        old_mon = os.environ.get("MCSM_MONTAGES_DIR")
+        os.environ["APPDATA"] = tmp
+        os.environ["LOCALAPPDATA"] = tmp
+        os.environ["MCSM_MASTER_PLANS_DIR"] = os.path.join(tmp, "master_plans")
+        os.environ["MCSM_MONTAGES_DIR"] = os.path.join(tmp, "montages")
+        try:
+            # 1. Create fake music files + index (chill, hype, blocked)
+            d_game = os.path.join(tmp, "Game Music")
+            d_rock = os.path.join(tmp, "Rock")
+            os.makedirs(d_game, exist_ok=True)
+            os.makedirs(d_rock, exist_ok=True)
+            s_chill = os.path.join(d_game, "Dawn Breeze.mp3")
+            s_hype = os.path.join(d_rock, "Blow Me Away.flac")
+            s_blk = os.path.join(d_rock, "Blocked Song.mp3")
+            for p in (s_chill, s_hype, s_blk):
+                with open(p, "wb") as fh:
+                    fh.write(b"ID3" + b"\x00" * 64)
+
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(s_chill): {
+                        "path": s_chill, "name": "Dawn Breeze.mp3", "title": "Dawn Breeze", "artist": "Keigo Hoashi",
+                        "category": "Game", "duration_sec": 210.0, "bpm": 88.0, "instrumental": 0.9, "top_vibe": "chill",
+                        "vibes": {"chill": 88.0, "emotional": 80.0, "adventure": 65.0, "epic": 25.0, "hype": 20.0, "tense": 30.0, "chaotic": 10.0},
+                    },
+                    os.path.normcase(s_hype): {
+                        "path": s_hype, "name": "Blow Me Away.flac", "title": "Blow Me Away", "artist": "Breaking Benjamin",
+                        "category": "Rock", "duration_sec": 205.0, "bpm": 124.0, "instrumental": 0.25, "top_vibe": "hype",
+                        "vibes": {"hype": 93.0, "epic": 85.0, "chaotic": 70.0, "adventure": 50.0, "tense": 40.0, "emotional": 30.0, "chill": 10.0},
+                    },
+                    os.path.normcase(s_blk): {
+                        "path": s_blk, "name": "Blocked Song.mp3", "title": "Blocked Song", "artist": "Label",
+                        "category": "Rock", "duration_sec": 195.0, "bpm": 130.0, "instrumental": 0.1, "top_vibe": "epic",
+                        "vibes": {"epic": 99.0, "hype": 99.0, "chill": 99.0},
+                    },
+                },
+            }
+            mm.save_index(idx)
+            cpy.set_status(s_blk, cpy.STATUS_BLOCKED)
+            cpy.set_status(s_chill, cpy.STATUS_SAFE)
+
+            # 2. Verify sorted Copyright Music Library browser & 14-min untested batch picker
+            lib_rows = cpy.list_library_tracks(music_index=idx, sort_by="title")
+            self.assertEqual([r["title"] for r in lib_rows], ["Blocked Song", "Blow Me Away", "Dawn Breeze"])
+            untested = cpy.list_library_tracks(music_index=idx, status_filter="untested")
+            self.assertEqual([r["title"] for r in untested], ["Blow Me Away"])
+            batch = cpy.pick_untested_batch(lib_rows, max_total_sec=14 * 60)
+            self.assertEqual([os.path.basename(p) for p in batch], ["Blow Me Away.flac"])
+
+            # Move queue ordering
+            cpy.add_to_queue([s_chill, s_hype])
+            moved = cpy.move_in_queue(s_hype, -1)
+            self.assertEqual(os.path.basename(moved[0]), "Blow Me Away.flac")
+
+            # 3. Auto-build Master Plan with fake Flashback edits + moments + peaceful outro
+            fb_dir = os.path.join(tmp, "fb_replays")
+            os.makedirs(fb_dir, exist_ok=True)
+            panels = [
+                {
+                    "flashback": fb_dir, "uuid": "u-edit-1", "name": "FirstMirror dies after 17 hours", "file": "edit1.zip",
+                    "mc": "1.21.10", "year": "2025", "date_label": "2025-11-14 20:40", "sort_ts": 100.0,
+                    "copy": True, "status": "Exported", "seq_order": 1, "keyframes_total": 13, "keyframes_short": "13 (Cam 12)",
+                    "export_sec": 30.0, "has_music": True, "music_name": "Blow Me Away.flac",
+                    "song_list": [{"file": s_hype}], "note": "Exported",
+                },
+                {
+                    "flashback": fb_dir, "uuid": "u-edit-2", "name": "A Terrible Fortress", "file": "edit2.zip",
+                    "mc": "1.21.10", "year": "2025", "date_label": "2025-11-17 16:36", "sort_ts": 200.0,
+                    "copy": True, "status": "", "seq_order": 2, "keyframes_total": 12, "keyframes_short": "12 (Cam 11)",
+                    "export_sec": 24.0, "has_music": True, "music_name": "Blow Me Away.flac",
+                    "song_list": [{"file": s_hype}], "note": "",
+                },
+            ]
+            moments = [
+                {"id": "m1", "title": "MEZTKING defeats Ender Dragon", "score": 15.0, "start": 1746403200000, "end": 1746403230000, "players": ["MEZTKING"], "mc": "1.21.5", "replays": ["r1.mcpr"], "tags": ["boss"]},
+                {"id": "m2", "title": "D_HumanCrafter finds Snowy Biome", "score": 9.0, "start": 1745251200000, "end": 1745251225000, "players": ["D_HumanCrafter"], "mc": "1.21.5", "replays": ["r2.mcpr"], "tags": ["biome"]},
+            ]
+            plan = mp_mod.auto_build_plan(
+                name="2025 Master Plan", year="2025", template="classic_arc",
+                include_existing=True, include_moments=True, max_moments=4,
+                include_peaceful_outro=True, auto_pick_songs=True,
+                panels=panels, moments=moments, music_index=idx,
+            )
+            self.assertGreaterEqual(len(plan["items"]), 6)
+            # Last act must be the Peaceful Outro with Stationary Pan + non-blocked chill song (Dawn Breeze, NEVER Blocked Song)
+            outro_items = [it for it in plan["items"] if "Peaceful Outro" in it["act"]]
+            self.assertEqual(len(outro_items), 3)
+            self.assertTrue(any("Stationary Sunset Pan" in it["title"] for it in outro_items))
+            self.assertEqual(outro_items[0]["song_name"], "Dawn Breeze")
+            self.assertTrue(all(it["song_name"] != "Blocked Song" for it in plan["items"]))
+
+            # 4. Compute timeline: check continuous song splits (↪ continuation across Blow Me Away clips)
+            tl = mp_mod.compute_timeline(plan, panels=panels, music_index=idx)
+            self.assertEqual(tl["total_shots"], len(plan["items"]))
+            self.assertTrue(any(r["is_continued"] for r in tl["rows"]))
+
+            # 5. Apply order -> Flashback Studio & Sync -> Montage & Export Shot Sheets (.md + .html)
+            ares = mp_mod.apply_order_to_flashback(plan, panels=panels)
+            self.assertEqual(ares["updated"], 2)
+            doc1 = fbpanel.read_panel(fb_dir, "u-edit-1")
+            doc2 = fbpanel.read_panel(fb_dir, "u-edit-2")
+            self.assertGreater(doc1.get("seq_order", 0), 0)
+            self.assertEqual(doc2.get("seq_order", 0), doc1["seq_order"] + 1)
+
+            proj = mo_proj.create_project("2025 Montage", year="2025")
+            sres = mp_mod.sync_plan_to_montage(plan, proj, panels=panels)
+            self.assertEqual(sres["clips_synced"], len(plan["items"]))
+            self.assertGreaterEqual(sres["songs_synced"], 2)
+
+            md_p = mp_mod.export_shot_sheet(plan, os.path.join(tmp, "sheet.md"), panels=panels)
+            html_p = mp_mod.export_shot_sheet(plan, os.path.join(tmp, "sheet.html"), panels=panels)
+            self.assertIn("Stationary Sunset Pan", open(md_p, encoding="utf-8").read())
+            self.assertIn("Peaceful Outro", open(html_p, encoding="utf-8").read())
+
+            # 6. Light & Dark Mode UI smoke test for Master Plan tab + dialogs + Copyright Test Library Browser
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app.fb_panel_rows = panels
+                    app._mp_refresh_list(select_id=plan["id"])
+                    app._mp_auto_build_dialog()
+                    app._mp_add_custom_shot()
+                    app._open_copyright_test_dialog(source="masterplan")
+                    r_tk.update_idletasks()
+                finally:
+                    mm.stop_preview()
+                    r_tk.destroy()
+        finally:
+            for k, v in (("APPDATA", old_app), ("LOCALAPPDATA", old_loc), ("MCSM_MASTER_PLANS_DIR", old_mp), ("MCSM_MONTAGES_DIR", old_mon)):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
             shutil.rmtree(tmp, ignore_errors=True)

@@ -1,0 +1,1172 @@
+"""Master Ideation & Fixed Sequence Order Maker (Storyboard Planner).
+
+Lets creators combine everything they have already edited in Flashback Studio, top suggested
+moments from Find Moments, Discord memories, and custom B-roll / stationary pan shots (e.g. a
+peaceful sunset pan of base builds for the outro) into a single fixed, lockable master order.
+
+Key features:
+- Persists named Master Plans in ``%LOCALAPPDATA%\\mcsm\\master_plans\\<id>.json``.
+- Auto-computes cumulative movie runtime, per-song continuous playback splits
+  (``0:00->0:30``, ``-> 0:30->0:45``), YouTube copyright badges, and Flashback sync warnings.
+- Smart ``auto_build_plan`` ideation generator supporting multiple story-arc templates
+  (Classic Movie Arc with Peaceful Outro, Chronological Year-in-Review, Hype Reel, Existing Only).
+- 1-click ``apply_order_to_flashback`` to stamp exact ``seq_order`` numbers onto every linked
+  Flashback Studio replay so the sequence never drifts.
+- 1-click ``sync_plan_to_montage`` to push both clip order AND continuous chapter song spans into
+  a Montage project ready for rendering or DaVinci Resolve ``.fcpxml`` export.
+- Exports a thorough Production Shot Sheet (``.md`` or interactive ``.html``).
+
+Pure Python standard library + internal ``mcsm`` helpers; never modifies original recordings or songs.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+
+from . import copyright_test as cpy
+from . import fbpanel
+from . import montage as mo_proj
+from . import music_match as mm
+
+VERSION = 1
+
+KIND_EXISTING = "existing_edit"
+KIND_MOMENT = "moment"
+KIND_DISCORD = "discord"
+KIND_CUSTOM = "custom_shot"
+
+KIND_LABELS: dict[str, str] = {
+    KIND_EXISTING: "🎬 Existing Edit",
+    KIND_MOMENT: "⭐ Moment",
+    KIND_DISCORD: "📸 Discord",
+    KIND_CUSTOM: "🎥 Custom Shot",
+}
+
+VIBE_ENERGY: dict[str, tuple[float, str, str]] = {
+    # vibe_id: (energy 0..1, short badge, hex color for story arc strip)
+    "epic":      (0.95, "🔥 Epic",      "#e05d44"),
+    "hype":      (0.88, "⚡ Hype",      "#f59e0b"),
+    "chaotic":   (0.82, "💥 Chaotic",   "#ec4899"),
+    "adventure": (0.62, "🧭 Adventure", "#10b981"),
+    "tense":     (0.55, "🌑 Tense",     "#8b5cf6"),
+    "emotional": (0.40, "💜 Emotional", "#6366f1"),
+    "chill":     (0.24, "🕊 Peaceful",  "#38bdf8"),
+}
+
+TRANSITION_OPTIONS: tuple[str, ...] = (
+    "Continue song",
+    "Crossfade song",
+    "Cut on beat drop",
+    "Fade to black",
+    "Fade to peaceful outro",
+    "Hard cut",
+)
+
+TEMPLATES: tuple[dict, ...] = (
+    {
+        "id": "classic_arc",
+        "label": "Classic Movie Arc (Intro → Rising → Climax → Peaceful Outro)",
+        "desc": "Builds energy across 4 story acts, then slows down into a peaceful stationary pan of your builds.",
+    },
+    {
+        "id": "chronological",
+        "label": "Chronological Year-in-Review (Earliest → Latest + Peaceful Outro)",
+        "desc": "Follows the real timeline from start of the year to the end, closing with a calm base showcase.",
+    },
+    {
+        "id": "hype_reel",
+        "label": "Hype Highlight Reel (Fast Hook → Pop-Offs → Boss Climax → Chill Credits)",
+        "desc": "Opens strong with your best edits, stacks action & chaos, then lands gently on credits.",
+    },
+    {
+        "id": "existing_only",
+        "label": "My Existing Flashback Edits Only (+ Peaceful Outro)",
+        "desc": "Locks in every replay you already edited in Flashback Studio, plus a peaceful ending showcase.",
+    },
+)
+
+CUSTOM_SHOT_PRESETS: tuple[dict, ...] = (
+    {
+        "id": "peaceful_pan_base",
+        "label": "Peaceful Stationary Pan — Main Base & Buildings (Outro)",
+        "act": "Act V: Peaceful Outro — Base Showcase",
+        "title": "Stationary Sunset Pan — Main Base & Landmarks",
+        "vibe": "chill",
+        "duration_sec": 35.0,
+        "transition": "Fade to peaceful outro",
+        "camera_notes": "Stationary wide pan across main base & builds at sunset (Golden Hour, slow yaw sweep, HUD hidden, shaders on).",
+    },
+    {
+        "id": "aerial_base_glide",
+        "label": "Slow Aerial Glide Over Finished Builds (Outro)",
+        "act": "Act V: Peaceful Outro — Base Showcase",
+        "title": "Slow Aerial Glide — Houses, Farms & Monuments",
+        "vibe": "chill",
+        "duration_sec": 30.0,
+        "transition": "Continue song",
+        "camera_notes": "Gentle high-altitude camera glide smoothly framing each player's builds; zero sudden cuts.",
+    },
+    {
+        "id": "outro_credits",
+        "label": "Outro Credits & Server Year Stamp",
+        "act": "Act V: Peaceful Outro — Base Showcase",
+        "title": "Outro Credits — Twilight Base Vista & Player Roster",
+        "vibe": "emotional",
+        "duration_sec": 22.0,
+        "transition": "Fade to black",
+        "camera_notes": "Hold on calm twilight view of the base while player names & year stamp fade in; gently fade song to silence.",
+    },
+    {
+        "id": "opening_title",
+        "label": "Opening Title Card / Cold Open",
+        "act": "Act I: Opening & Early Memories",
+        "title": "Opening Title Card — World Establishing Shot",
+        "vibe": "adventure",
+        "duration_sec": 14.0,
+        "transition": "Crossfade song",
+        "camera_notes": "Slow cinematic push-in toward spawn or central landmark with 3D world title text.",
+    },
+    {
+        "id": "chapter_break",
+        "label": "Chapter Transition / Scenic Interlude",
+        "act": "Act II: Rising Action & Highlights",
+        "title": "Scenic Interlude — Day-to-Night Timelapse",
+        "vibe": "adventure",
+        "duration_sec": 10.0,
+        "transition": "Crossfade song",
+        "camera_notes": "Short stationary sunrise/sunset timelapse bridging two chapters and resetting pacing.",
+    },
+    {
+        "id": "discord_collage",
+        "label": "Discord Screenshots & Chat Collage (Bridging Missing Footage)",
+        "act": "Act II: Rising Action & Highlights",
+        "title": "Discord Memories — Screenshot & Chat Montage",
+        "vibe": "chaotic",
+        "duration_sec": 18.0,
+        "transition": "Cut on beat drop",
+        "camera_notes": "Pop in 4–6 dated Discord screenshots & funny quotes synced to beats for days without replay footage.",
+    },
+)
+
+
+def plans_dir() -> str:
+    env = os.environ.get("MCSM_MASTER_PLANS_DIR")
+    if env:
+        return env
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "mcsm", "master_plans")
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", (name or "master-plan").strip().lower()).strip("-")
+    return s or "master-plan"
+
+
+def plan_path(plan_id: str) -> str:
+    return os.path.join(plans_dir(), f"{_slug(plan_id)}.json")
+
+
+def new_item(title: str = "New Shot", **extra) -> dict:
+    kind = str(extra.pop("kind", KIND_CUSTOM) or KIND_CUSTOM)
+    if kind not in KIND_LABELS:
+        kind = KIND_CUSTOM
+    vibe = str(extra.pop("vibe", "adventure") or "adventure").lower()
+    if vibe not in VIBE_ENERGY:
+        vibe = "adventure"
+    song_file = str(extra.pop("song_file", "") or "").strip()
+    song_name = str(extra.pop("song_name", "") or "").strip()
+    if song_file and not song_name:
+        song_name = cpy.clean_song_title(song_file)
+    try:
+        dur = max(2.0, float(extra.pop("duration_sec", 25.0) or 25.0))
+    except (TypeError, ValueError):
+        dur = 25.0
+    return {
+        "id": str(extra.pop("id", "") or uuid.uuid4().hex[:8]),
+        "act": str(extra.pop("act", "Act I: Opening & Early Memories") or "Act I: Opening & Early Memories").strip(),
+        "kind": kind,
+        "title": str(title or "New Shot").strip(),
+        "vibe": vibe,
+        "duration_sec": round(dur, 1),
+        "song_file": song_file,
+        "song_name": song_name,
+        "song_offset_sec": max(0.0, float(extra.pop("song_offset_sec", 0.0) or 0.0)),
+        "transition": str(extra.pop("transition", "Continue song") or "Continue song").strip(),
+        "camera_notes": str(extra.pop("camera_notes", "") or "").strip(),
+        "notes": str(extra.pop("notes", "") or "").strip(),
+        "date": str(extra.pop("date", "") or "").strip(),
+        "mc_version": str(extra.pop("mc_version", "") or "").strip(),
+        "flashback_dir": str(extra.pop("flashback_dir", "") or "").strip(),
+        "replay_uuid": str(extra.pop("replay_uuid", "") or "").strip(),
+        "moment_id": str(extra.pop("moment_id", "") or "").strip(),
+        "done": bool(extra.pop("done", False)),
+    }
+
+
+def _normalize_plan(doc: dict) -> dict:
+    return {
+        "version": VERSION,
+        "id": _slug(doc.get("id") or doc.get("name") or "master-plan"),
+        "name": str(doc.get("name") or doc.get("id") or "Untitled Master Plan").strip(),
+        "year": str(doc.get("year") or "").strip(),
+        "locked": bool(doc.get("locked", False)),
+        "template": str(doc.get("template") or "classic_arc").strip(),
+        "notes": str(doc.get("notes") or "").strip(),
+        "updated_at": str(doc.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        "items": [new_item(**it) for it in (doc.get("items") or []) if isinstance(it, dict)],
+    }
+
+
+def list_plans() -> list[dict]:
+    d = plans_dir()
+    if not os.path.isdir(d):
+        return []
+    out: list[dict] = []
+    for name in sorted(os.listdir(d)):
+        if not name.lower().endswith(".json"):
+            continue
+        p = os.path.join(d, name)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                out.append(_normalize_plan(json.load(fh)))
+        except (OSError, ValueError):
+            continue
+    out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+    return out
+
+
+def load_plan(plan_id: str) -> dict:
+    p = plan_path(plan_id)
+    if not os.path.isfile(p):
+        raise FileNotFoundError(f"master plan not found: {plan_id}")
+    with open(p, encoding="utf-8") as fh:
+        return _normalize_plan(json.load(fh))
+
+
+def save_plan(plan: dict) -> str:
+    doc = _normalize_plan(plan)
+    doc["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    p = plan_path(doc["id"])
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".part"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+    os.replace(tmp, p)
+    return p
+
+
+def create_plan(name: str, year: str = "", template: str = "classic_arc") -> dict:
+    base_id = _slug(name)
+    pid = base_id
+    n = 2
+    while os.path.exists(plan_path(pid)):
+        pid = f"{base_id}-{n}"
+        n += 1
+    doc = _normalize_plan({"id": pid, "name": name.strip() or pid, "year": year.strip(), "template": template})
+    save_plan(doc)
+    return doc
+
+
+def delete_plan(plan_id: str) -> bool:
+    p = plan_path(plan_id)
+    if os.path.isfile(p):
+        os.remove(p)
+        return True
+    return False
+
+
+def _fmt_mmss(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    h, rem = divmod(s, 3600)
+    m_, sc = divmod(rem, 60)
+    return f"{h}:{m_:02d}:{sc:02d}" if h > 0 else f"{m_}:{sc:02d}"
+
+
+def _norm_song_key(song_file: str, song_name: str = "") -> str:
+    if song_file:
+        return os.path.normcase(os.path.abspath(song_file))
+    return (song_name or "").strip().lower()
+
+
+def _track_duration_map(index: dict | None = None) -> dict[str, float]:
+    idx = index if index is not None else mm.load_index()
+    out: dict[str, float] = {}
+    for tr in (idx.get("tracks") or {}).values():
+        p = tr.get("path") or ""
+        d = float(tr.get("duration_sec") or 0.0)
+        if p and d > 0:
+            out[os.path.normcase(os.path.abspath(p))] = d
+            out[os.path.basename(p).lower()] = d
+    return out
+
+
+def compute_timeline(
+    plan: dict,
+    *,
+    panels: list[dict] | None = None,
+    cpy_db: dict | None = None,
+    music_index: dict | None = None,
+) -> dict:
+    """Compute live runtime, song continuity splits, copyright badges, and warnings for every slot."""
+    p_rows = list(panels) if panels is not None else fbpanel.list_panels()
+    by_uid = {str(r.get("uuid") or ""): r for r in p_rows if r.get("uuid")}
+    by_name = {(r.get("name") or "").strip().lower(): r for r in p_rows if r.get("name")}
+    cdb = cpy_db if cpy_db is not None else cpy.load_db()
+    dur_map = _track_duration_map(music_index)
+
+    rows: list[dict] = []
+    movie_cursor = 0.0
+    prev_song_key = ""
+    song_cursor = 0.0
+    song_start_slot = 0
+    warnings_total = 0
+    exported_count = 0
+    blocked_count = 0
+    unique_songs: list[str] = []
+    seen_song_keys: set[str] = set()
+
+    for idx_i, item in enumerate(plan.get("items") or [], 1):
+        panel = by_uid.get(item.get("replay_uuid") or "") or by_name.get((item.get("title") or "").strip().lower())
+
+        # Effective duration: prefer live Flashback export_sec when linked and > 0
+        eff_dur = float(item.get("duration_sec") or 25.0)
+        if panel and float(panel.get("export_sec") or 0.0) >= 2.0:
+            eff_dur = float(panel["export_sec"])
+
+        # Song resolution: prefer plan's explicit song, else fall back to live Flashback song
+        song_file = item.get("song_file") or ""
+        song_name = item.get("song_name") or ""
+        if not song_file and not song_name and panel:
+            song_file, song_name = _panel_song_info(panel)
+        if song_file and not song_name:
+            song_name = cpy.clean_song_title(song_file)
+
+        skey = _norm_song_key(song_file, song_name)
+        is_cont = False
+        song_start_s = 0.0
+        song_end_s = 0.0
+        song_part_label = "—"
+        song_dur_s = 0.0
+        if skey:
+            if skey not in seen_song_keys:
+                seen_song_keys.add(skey)
+                unique_songs.append(song_file or song_name)
+            song_dur_s = dur_map.get(skey) or (dur_map.get(os.path.basename(song_file).lower()) if song_file else 0.0) or 0.0
+            if skey == prev_song_key and (item.get("transition") or "") != "Crossfade song":
+                is_cont = True
+                song_start_s = song_cursor
+            else:
+                song_start_s = float(item.get("song_offset_sec") or 0.0)
+                song_start_slot = idx_i
+            song_end_s = song_start_s + eff_dur
+            song_cursor = song_end_s
+            prefix = "↪ " if is_cont else ""
+            song_part_label = f"{prefix}{_fmt_mmss(song_start_s)}→{_fmt_mmss(song_end_s)}"
+            prev_song_key = skey
+        else:
+            prev_song_key = ""
+            song_cursor = 0.0
+
+        # Copyright verdict
+        c_info = cpy.get_status(song_file or song_name, cdb) if (song_file or song_name) else {"status": "", "label": "—"}
+        c_status = c_info.get("status") or ""
+        c_label = c_info.get("label") or ("—" if not (song_file or song_name) else "Untested")
+        if c_status == cpy.STATUS_BLOCKED:
+            blocked_count += 1
+
+        # Live editing status + warnings
+        warns: list[str] = []
+        if c_status == cpy.STATUS_BLOCKED:
+            warns.append("Blocked song on YouTube")
+        if song_dur_s > 0 and song_end_s > song_dur_s + 2.0:
+            warns.append(f"Song ends at {_fmt_mmss(song_dur_s)} (clip runs to {_fmt_mmss(song_end_s)})")
+
+        if item.get("done"):
+            live_status = "✅ Done"
+            exported_count += 1
+        elif panel:
+            fb_st = str(panel.get("status") or "").strip().lower()
+            exp_f = str(panel.get("exported_file") or "").strip()
+            if fb_st == "exported" or (exp_f and os.path.isfile(exp_f)):
+                live_status = "✅ Exported"
+                exported_count += 1
+            elif int(panel.get("keyframes_total") or 0) > 0:
+                live_status = f"🎬 Editing ({panel.get('keyframes_total')} kf)"
+            else:
+                live_status = "📂 In Flashback"
+            fb_seq = int(panel.get("seq_order") or 0)
+            if fb_seq != idx_i:
+                warns.append(f"FB Seq is #{fb_seq or '—'} (plan is #{idx_i})")
+            fb_mname = str(panel.get("music_name") or "").strip()
+            if song_name and fb_mname and song_name.lower() not in fb_mname.lower() and os.path.basename(song_file).lower() not in fb_mname.lower():
+                warns.append("FB song differs")
+        elif item.get("kind") == KIND_CUSTOM:
+            live_status = "🎥 To Film"
+        elif item.get("kind") == KIND_DISCORD:
+            live_status = "📸 Discord Asset"
+        else:
+            live_status = "📝 Planned"
+
+        if warns:
+            warnings_total += 1
+
+        m_start = movie_cursor
+        m_end = movie_cursor + eff_dur
+        movie_cursor = m_end
+
+        v_info = VIBE_ENERGY.get(item.get("vibe") or "adventure", VIBE_ENERGY["adventure"])
+        rows.append({
+            "order": idx_i,
+            "item": item,
+            "panel": panel,
+            "effective_dur": round(eff_dur, 1),
+            "movie_start_sec": round(m_start, 1),
+            "movie_end_sec": round(m_end, 1),
+            "movie_range_label": f"{_fmt_mmss(m_start)}–{_fmt_mmss(m_end)}",
+            "song_file": song_file,
+            "song_name": song_name,
+            "song_key": skey,
+            "song_start_sec": round(song_start_s, 1),
+            "song_end_sec": round(song_end_s, 1),
+            "song_dur_sec": round(song_dur_s, 1),
+            "song_part_label": song_part_label,
+            "is_continued": is_cont,
+            "song_start_slot": song_start_slot if skey else 0,
+            "copyright_status": c_status,
+            "copyright_label": c_label,
+            "live_status": live_status,
+            "warnings": warns,
+            "vibe_energy": v_info[0],
+            "vibe_badge": v_info[1],
+            "vibe_color": v_info[2],
+            "kind_label": KIND_LABELS.get(item.get("kind") or KIND_CUSTOM, "🎥 Custom Shot"),
+        })
+
+    return {
+        "rows": rows,
+        "total_shots": len(rows),
+        "total_sec": round(movie_cursor, 1),
+        "total_label": _fmt_mmss(movie_cursor),
+        "exported_count": exported_count,
+        "unique_songs": unique_songs,
+        "warnings_count": warnings_total,
+        "blocked_count": blocked_count,
+    }
+
+
+def _pick_best_song_for_vibe(
+    vibe: str,
+    *,
+    index: dict,
+    cpy_db: dict,
+    exclude_keys: set[str],
+    prefer_instrumental: bool = False,
+) -> tuple[str, str]:
+    """Return ``(path, clean_title)`` for the strongest non-blocked local track matching *vibe*."""
+    tracks = list((index.get("tracks") or {}).values())
+    if not tracks:
+        return "", ""
+    scored: list[tuple[float, dict]] = []
+    for tr in tracks:
+        p = str(tr.get("path") or "")
+        if not p or not os.path.isfile(p):
+            continue
+        k = os.path.normcase(os.path.abspath(p))
+        if k in exclude_keys:
+            continue
+        cst = cpy.get_status(p, cpy_db).get("status") or ""
+        if cst == cpy.STATUS_BLOCKED:
+            continue
+        dur = float(tr.get("duration_sec") or 0.0)
+        if dur > 0 and dur < 45.0:
+            continue
+        base = float((tr.get("vibes") or {}).get(vibe, 0.0))
+        if prefer_instrumental:
+            base += float(tr.get("instrumental") or 0.0) * 14.0
+        if cst == cpy.STATUS_SAFE:
+            base += 12.0
+        elif cst == cpy.STATUS_CLAIMED:
+            base -= 3.0
+        scored.append((base, tr))
+    if not scored:
+        return "", ""
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best = scored[0][1]
+    p = str(best["path"])
+    return p, cpy.clean_song_title(p)
+
+
+def _guess_vibe_from_text(title: str, tags: list[str] | None = None, mood: str | None = None) -> str:
+    try:
+        sc = mm.detect_scene_vibe(title=title, tags=tags or [], mood=mood)
+        v = str(sc.get("primary") or sc.get("vibe_id") or "adventure")
+        if v in VIBE_ENERGY:
+            return v
+    except Exception:
+        pass
+    low = (title or "").lower()
+    if any(w in low for w in ("dragon", "wither", "fortress", "boss", "warden", "raid")):
+        return "epic"
+    if any(w in low for w in ("died", "dies", "drowned", "farewell", "ending", "lost")):
+        return "emotional"
+    if any(w in low for w in ("chat", "chaos", "troll", "fail", "streak")):
+        return "chaotic"
+    if any(w in low for w in ("first", "diamond", "100 hours", "elytra", "achievement")):
+        return "hype"
+    if any(w in low for w in ("sunset", "pan", "peaceful", "base", "build", "pet", "cozy")):
+        return "chill"
+    return "adventure"
+
+
+def _panel_song_info(p: dict) -> tuple[str, str]:
+    slist = p.get("song_list") or []
+    for s in slist:
+        if isinstance(s, dict) and s.get("file"):
+            fp = str(s["file"])
+            return fp, cpy.clean_song_title(fp)
+    # Read full panel JSON on disk when available to recover the exact audio file path
+    fb_dir = str(p.get("flashback") or "")
+    uid = str(p.get("uuid") or "")
+    if fb_dir and uid:
+        try:
+            doc = fbpanel.read_panel(fb_dir, uid)
+            for s in (doc.get("songs") or []) + ([doc.get("music")] if isinstance(doc.get("music"), dict) else []):
+                fp = str((s or {}).get("file") or "") if isinstance(s, dict) else ""
+                if fp:
+                    return fp, cpy.clean_song_title(fp)
+        except Exception:
+            pass
+    mname = re.sub(r"\s*\(\+\d+\s+more\)\s*$", "", str(p.get("music_name") or "")).strip()
+    return "", cpy.clean_song_title(mname) if mname else ""
+
+
+def _moment_date_str(m: dict) -> str:
+    st = m.get("start") or 0
+    if not st:
+        return ""
+    try:
+        sec = float(st) / 1000.0 if float(st) > 1e11 else float(st)
+        return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OSError):
+        return ""
+
+
+def _similar_title(a: str, b: str) -> bool:
+    na = re.sub(r"[^a-z0-9]+", " ", (a or "").lower()).strip()
+    nb = re.sub(r"[^a-z0-9]+", " ", (b or "").lower()).strip()
+    if not na or not nb:
+        return False
+    if na in nb or nb in na:
+        return True
+    ta = set(na.split())
+    tb = set(nb.split())
+    if len(ta) >= 3 and len(tb) >= 3 and len(ta & tb) >= min(len(ta), len(tb)) * 0.65:
+        return True
+    return False
+
+
+def auto_build_plan(
+    *,
+    name: str,
+    year: str = "",
+    template: str = "classic_arc",
+    include_existing: bool = True,
+    include_moments: bool = True,
+    max_moments: int = 8,
+    include_peaceful_outro: bool = True,
+    auto_pick_songs: bool = True,
+    panels: list[dict] | None = None,
+    moments: list[dict] | None = None,
+    music_index: dict | None = None,
+    cpy_db: dict | None = None,
+) -> dict:
+    """Generate a thorough, editable Master Plan draft combining existing edits, top moments,
+    a peaceful building-pan outro, and non-blocked song suggestions per Act."""
+    yr = (year or "").strip()
+    p_rows = list(panels) if panels is not None else fbpanel.list_panels()
+    idx = music_index if music_index is not None else mm.load_index()
+    cdb = cpy_db if cpy_db is not None else cpy.load_db()
+
+    # 1. Gather existing Flashback edits matching the year filter
+    existing_items: list[dict] = []
+    if include_existing:
+        copy_names = [
+            (p.get("name") or "").strip().lower()
+            for p in p_rows
+            if p.get("copy") and (not yr or not yr.isdigit() or str(p.get("year") or "") == yr)
+        ]
+        cand_panels = []
+        for p in p_rows:
+            if yr and yr.isdigit() and str(p.get("year") or "") != yr:
+                continue
+            pname_low = (p.get("name") or "").strip().lower()
+            # Skip an Original replay if a Safe Copy of it already exists
+            if not p.get("copy") and pname_low and any(cn.startswith(pname_low) for cn in copy_names):
+                continue
+            has_work = bool(
+                int(p.get("seq_order") or 0) > 0
+                or p.get("has_music")
+                or int(p.get("keyframes_total") or 0) > 0
+                or str(p.get("status") or "").strip().lower() == "exported"
+                or p.get("copy")
+            )
+            if has_work:
+                cand_panels.append(p)
+        # Prefer sequenced first, then edited/music copies, then other copies
+        cand_panels.sort(key=lambda r: (
+            0 if int(r.get("seq_order") or 0) > 0 else 1,
+            int(r.get("seq_order") or 9999),
+            0 if (r.get("has_music") or int(r.get("keyframes_total") or 0) > 0) else 1,
+            float(r.get("sort_ts") or 0.0),
+            (r.get("name") or "").lower(),
+        ))
+        for p in cand_panels:
+            s_file, s_name = _panel_song_info(p)
+            dur = float(p.get("export_sec") or 0.0)
+            if dur < 2.0:
+                dur = 28.0
+            vibe = _guess_vibe_from_text(p.get("name") or "")
+            existing_items.append(new_item(
+                title=p.get("name") or p.get("file") or "Flashback Replay",
+                act="Act II: Rising Action & Highlights" if int(p.get("seq_order") or 0) > 0 else "Act III: Peak Chaos & Climax",
+                kind=KIND_EXISTING,
+                vibe=vibe,
+                duration_sec=dur,
+                song_file=s_file,
+                song_name=s_name,
+                transition="Continue song",
+                camera_notes=(f"Existing Flashback edit ({p.get('keyframes_short')})" if p.get("keyframes_short") and p.get("keyframes_short") != "—" else "Already in Flashback Studio"),
+                notes=p.get("note") or "",
+                date=p.get("date_label") or "",
+                mc_version=p.get("mc") or "",
+                flashback_dir=p.get("flashback") or "",
+                replay_uuid=p.get("uuid") or "",
+                done=(str(p.get("status") or "").strip().lower() == "exported"),
+            ))
+
+    # 2. Gather top non-duplicate moments from Find Moments
+    moment_items: list[dict] = []
+    if include_moments and template != "existing_only" and moments:
+        existing_titles = [it["title"] for it in existing_items]
+        scored_m = []
+        for m in moments:
+            if not isinstance(m, dict):
+                continue
+            dstr = _moment_date_str(m)
+            if yr and yr.isdigit() and dstr and not dstr.startswith(yr):
+                continue
+            # Prefer moments that actually have recordings
+            has_rec = bool(m.get("recordings") or m.get("replays") or m.get("has_replay") or m.get("replay_count"))
+            if not has_rec and len(moments) > 20:
+                continue
+            title = str(m.get("title") or "").strip()
+            if not title:
+                continue
+            if any(_similar_title(title, et) for et in existing_titles):
+                continue
+            scored_m.append((float(m.get("score") or 0.0), dstr, m))
+        scored_m.sort(key=lambda x: x[0], reverse=True)
+        picked_m = []
+        picked_days: dict[str, int] = {}
+        for _sc, dstr, m in scored_m:
+            day = dstr[:10] if dstr else ""
+            # Spread across days so one session doesn't hog every slot
+            if day and picked_days.get(day, 0) >= 2:
+                continue
+            if any(_similar_title(str(m.get("title") or ""), str(pm.get("title") or "")) for pm in picked_m):
+                continue
+            picked_m.append(m)
+            if day:
+                picked_days[day] = picked_days.get(day, 0) + 1
+            if len(picked_m) >= max(1, int(max_moments)):
+                break
+
+        for m in picked_m:
+            dstr = _moment_date_str(m)
+            vibe = _guess_vibe_from_text(str(m.get("title") or ""), m.get("tags") or [], m.get("mood"))
+            start_ms = float(m.get("start") or 0)
+            end_ms = float(m.get("end") or start_ms)
+            est_dur = max(15.0, min(40.0, (end_ms - start_ms) / 1000.0 if end_ms > start_ms else 25.0))
+            players = ", ".join(m.get("players") or [])
+            moment_items.append(new_item(
+                title=str(m.get("title") or "Highlight Moment"),
+                act="Act I: Opening & Early Memories",
+                kind=KIND_MOMENT,
+                vibe=vibe,
+                duration_sec=est_dur,
+                transition="Continue song",
+                camera_notes=f"Players: {players}" if players else "Open in Flashback to frame key moment.",
+                date=dstr,
+                mc_version=str(m.get("mc") or ""),
+                moment_id=str(m.get("id") or ""),
+            ))
+
+    # 3. Arrange into Acts according to chosen template
+    ordered: list[dict] = []
+    if template == "existing_only":
+        for i, it in enumerate(existing_items):
+            it["act"] = "Act I: My Edited Sequence" if i < 6 else "Act II: Additional Edits"
+            ordered.append(it)
+    elif template == "chronological":
+        # Keep explicitly sequenced edits together in their chain, merge remaining chronologically
+        combined = existing_items + moment_items
+        combined.sort(key=lambda it: (it.get("date") or "9999-99-99", it.get("title") or ""))
+        n = max(1, len(combined))
+        for i, it in enumerate(combined):
+            frac = i / n
+            if frac < 0.25:
+                it["act"] = "Act I: Early Year & Foundations"
+            elif frac < 0.55:
+                it["act"] = "Act II: Mid-Year Adventures & Grind"
+            elif frac < 0.85:
+                it["act"] = "Act III: Late-Year Chaos & Milestones"
+            else:
+                it["act"] = "Act IV: Final Stretch"
+            ordered.append(it)
+    elif template == "hype_reel":
+        # Open with existing sequenced edits, then high-energy moments, then epic climax
+        ordered.append(new_item(
+            title=f"Cold Open — {yr or 'Server'} Highlights Teaser",
+            act="Act I: Hook & Cold Open",
+            kind=KIND_CUSTOM,
+            vibe="hype",
+            duration_sec=12.0,
+            transition="Cut on beat drop",
+            camera_notes="Fast 2-second flash cuts of the biggest moments synced to the intro beat drop.",
+        ))
+        for it in existing_items:
+            it["act"] = "Act II: Main Sequence (Your Edits)"
+            ordered.append(it)
+        moment_items.sort(key=lambda it: VIBE_ENERGY.get(it["vibe"], (0.5,))[0], reverse=True)
+        mid = max(1, len(moment_items) // 2)
+        for i, it in enumerate(moment_items):
+            it["act"] = "Act III: Peak Action & Pop-Offs" if i < mid else "Act IV: Big Climax & Chaos"
+            ordered.append(it)
+    else:
+        # classic_arc: Intro -> Existing Sequenced Block -> Rising/Climax -> Turning Point
+        ordered.append(new_item(
+            title=f"Opening Title Card — {yr or 'Main_world'} Story Begins",
+            act="Act I: Opening & Early Memories",
+            kind=KIND_CUSTOM,
+            vibe="adventure",
+            duration_sec=14.0,
+            transition="Crossfade song",
+            camera_notes="Slow cinematic zoom over spawn/main landmark with 3D world title text.",
+        ))
+        # Split moments by energy/date: early/adventure for Act I, hype/epic/chaotic for Act III, emotional/milestones for Act IV
+        early_m = [m for m in moment_items if m["vibe"] in ("adventure", "chill", "tense")]
+        peak_m = [m for m in moment_items if m["vibe"] in ("epic", "hype", "chaotic")]
+        turn_m = [m for m in moment_items if m["vibe"] == "emotional"]
+        # Rebalance if any bucket is empty
+        if not early_m and len(peak_m) > 2:
+            early_m.append(peak_m.pop(0))
+
+        early_m.sort(key=lambda it: it.get("date") or "")
+        for it in early_m:
+            it["act"] = "Act I: Opening & Early Memories"
+            ordered.append(it)
+
+        # Keep existing edits right in Act II in their exact user sequence!
+        for it in existing_items:
+            it["act"] = "Act II: Core Sequence (Your Existing Edits)"
+            ordered.append(it)
+
+        peak_m.sort(key=lambda it: VIBE_ENERGY.get(it["vibe"], (0.5,))[0], reverse=True)
+        for it in peak_m:
+            it["act"] = "Act III: Peak Climax & Chaos"
+            ordered.append(it)
+
+        for it in turn_m:
+            it["act"] = "Act IV: Turning Point & Memories"
+            ordered.append(it)
+
+    # 4. Append Peaceful Outro Showcase (stationary pan of buildings + slow glide + credits)
+    if include_peaceful_outro:
+        for preset_id in ("peaceful_pan_base", "aerial_base_glide", "outro_credits"):
+            pr = next(p for p in CUSTOM_SHOT_PRESETS if p["id"] == preset_id)
+            ordered.append(new_item(
+                title=pr["title"],
+                act=pr["act"],
+                kind=KIND_CUSTOM,
+                vibe=pr["vibe"],
+                duration_sec=pr["duration_sec"],
+                transition=pr["transition"],
+                camera_notes=pr["camera_notes"],
+            ))
+
+    # 5. Auto-assign non-blocked songs per Act (preserving songs already attached to existing edits!)
+    if auto_pick_songs and ordered:
+        used_keys: set[str] = set()
+        for it in ordered:
+            if it.get("song_file"):
+                used_keys.add(os.path.normcase(os.path.abspath(it["song_file"])))
+        # Group consecutive items by Act
+        act_song_cache: dict[str, tuple[str, str]] = {}
+        # First check if an Act already has a dominant song from existing edits
+        for it in ordered:
+            if it.get("song_file") and it["act"] not in act_song_cache:
+                act_song_cache[it["act"]] = (it["song_file"], it["song_name"])
+
+        # Reserve the best peaceful / chill instrumental track for any Peaceful Outro act FIRST
+        for it in ordered:
+            act = it["act"]
+            is_outro = "outro" in act.lower() or "peaceful" in act.lower()
+            if is_outro and act not in act_song_cache and not (it.get("song_file") or it.get("song_name")):
+                sf, sn = _pick_best_song_for_vibe(
+                    "chill", index=idx, cpy_db=cdb, exclude_keys=used_keys, prefer_instrumental=True,
+                )
+                if sf:
+                    used_keys.add(os.path.normcase(os.path.abspath(sf)))
+                    act_song_cache[act] = (sf, sn)
+
+        for it in ordered:
+            if it.get("song_file") or it.get("song_name"):
+                continue
+            act = it["act"]
+            if act not in act_song_cache:
+                is_outro = "outro" in act.lower() or "peaceful" in act.lower() or it["vibe"] == "chill"
+                target_vibe = "chill" if is_outro else it["vibe"]
+                sf, sn = _pick_best_song_for_vibe(
+                    target_vibe,
+                    index=idx,
+                    cpy_db=cdb,
+                    exclude_keys=used_keys,
+                    prefer_instrumental=is_outro,
+                )
+                if not sf:
+                    # Small library fallback: allow best non-blocked song even if already used in another act
+                    sf, sn = _pick_best_song_for_vibe(
+                        target_vibe,
+                        index=idx,
+                        cpy_db=cdb,
+                        exclude_keys=set(),
+                        prefer_instrumental=is_outro,
+                    )
+                if sf:
+                    used_keys.add(os.path.normcase(os.path.abspath(sf)))
+                    act_song_cache[act] = (sf, sn)
+                else:
+                    act_song_cache[act] = ("", "")
+            sf, sn = act_song_cache[act]
+            if sf:
+                it["song_file"] = sf
+                it["song_name"] = sn
+
+        # Mark clean song transition cues wherever the song changes
+        prev_sk = ""
+        for i, it in enumerate(ordered):
+            sk = _norm_song_key(it.get("song_file") or "", it.get("song_name") or "")
+            if i == 0:
+                if not it.get("transition"):
+                    it["transition"] = "Crossfade song"
+            elif sk and prev_sk and sk == prev_sk:
+                if it.get("transition") not in ("Fade to black", "Cut on beat drop"):
+                    it["transition"] = "Continue song"
+            elif sk and prev_sk and sk != prev_sk:
+                if "outro" in (it.get("act") or "").lower() or it.get("vibe") == "chill":
+                    it["transition"] = "Fade to peaceful outro"
+                else:
+                    it["transition"] = "Crossfade song"
+            prev_sk = sk
+
+    plan = create_plan(name=name, year=yr, template=template)
+    plan["items"] = ordered
+    save_plan(plan)
+    return plan
+
+
+def collect_plan_songs(plan: dict) -> list[str]:
+    """Return unique existing song file paths in exact Master Plan playback order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in plan.get("items") or []:
+        fp = str(it.get("song_file") or "").strip()
+        if not fp or not os.path.isfile(fp):
+            continue
+        k = os.path.normcase(os.path.abspath(fp))
+        if k not in seen:
+            seen.add(k)
+            out.append(os.path.abspath(fp))
+    return out
+
+
+def apply_order_to_flashback(plan: dict, *, panels: list[dict] | None = None) -> dict:
+    """Stamp exact 1-based Master Plan order numbers onto every linked Flashback Studio panel."""
+    p_rows = list(panels) if panels is not None else fbpanel.list_panels()
+    by_uid = {str(r.get("uuid") or ""): r for r in p_rows if r.get("uuid")}
+    by_name = {(r.get("name") or "").strip().lower(): r for r in p_rows if r.get("name")}
+    updated = 0
+    skipped = 0
+    for idx_i, it in enumerate(plan.get("items") or [], 1):
+        panel = by_uid.get(it.get("replay_uuid") or "") or by_name.get((it.get("title") or "").strip().lower())
+        if not panel or not panel.get("flashback") or not panel.get("uuid"):
+            skipped += 1
+            continue
+        fbpanel.set_sequence_order(
+            panel["flashback"],
+            panel["uuid"],
+            idx_i,
+            name=panel.get("name") or it.get("title") or "",
+            file=panel.get("file") or "",
+            copy=bool(panel.get("copy")),
+        )
+        # Remember resolved link on the plan item too
+        it["flashback_dir"] = panel["flashback"]
+        it["replay_uuid"] = panel["uuid"]
+        updated += 1
+    if updated:
+        save_plan(plan)
+    return {"updated": updated, "skipped": skipped, "total": len(plan.get("items") or [])}
+
+
+def sync_plan_to_montage(plan: dict, proj: dict, *, panels: list[dict] | None = None) -> dict:
+    """Push exact Master Plan shot order AND continuous chapter songs into a Montage project."""
+    tl = compute_timeline(plan, panels=panels)
+    rows = tl["rows"]
+    existing_clips = list(proj.get("clips") or [])
+    by_uid = {}
+    by_title = {}
+    for c in existing_clips:
+        for k in (c.get("safe_copy_uuid"), c.get("replay_uuid")):
+            if k:
+                by_uid.setdefault(k, c)
+        t = (c.get("title") or "").strip().lower()
+        if t:
+            by_title.setdefault(t, c)
+
+    new_clips: list[dict] = []
+    used_ids: set[str] = set()
+    for r in rows:
+        it = r["item"]
+        panel = r["panel"]
+        uid = (panel.get("uuid") if panel else "") or it.get("replay_uuid") or ""
+        exp = str(panel.get("exported_file") or "").strip() if panel else ""
+        vp = os.path.abspath(exp) if (exp and os.path.isfile(exp)) else ""
+        match = (by_uid.get(uid) if uid else None) or by_title.get((it.get("title") or "").strip().lower())
+        trans = "fade"
+        tr_low = (it.get("transition") or "").lower()
+        if "hard cut" in tr_low or "beat" in tr_low:
+            trans = "cut"
+        elif "fade to black" in tr_low:
+            trans = "fadeblack"
+
+        if match is not None and match["id"] not in used_ids:
+            if vp and (not match.get("video_path") or not os.path.isfile(match["video_path"])):
+                match["video_path"] = vp
+            match["chapter_title"] = it.get("act") or ""
+            if it.get("camera_notes") and not match.get("notes"):
+                match["notes"] = it["camera_notes"]
+            new_clips.append(match)
+            used_ids.add(match["id"])
+        else:
+            clip = mo_proj.new_clip(
+                title=it.get("title") or "Shot",
+                mc_version=(panel.get("mc") if panel else "") or it.get("mc_version") or "",
+                date=(panel.get("date_label") if panel else "") or it.get("date") or "",
+                flashback_dir=(panel.get("flashback") if panel else "") or it.get("flashback_dir") or "",
+                replay_uuid=uid,
+                safe_copy_uuid=uid if (panel and panel.get("copy")) else "",
+                video_path=vp,
+                transition=trans,
+                chapter_title=it.get("act") or "",
+                notes=it.get("camera_notes") or it.get("notes") or "",
+                done=bool(it.get("done")),
+            )
+            new_clips.append(clip)
+            used_ids.add(clip["id"])
+
+    # Group consecutive clips sharing the same existing song file into continuous Montage chapter songs
+    chapter_songs: list[dict] = []
+    cur_file = ""
+    cur_key = ""
+    cur_start = 0
+    cur_offset = 0.0
+    for idx0, r in enumerate(rows):
+        sf = r.get("song_file") or ""
+        valid = bool(sf and os.path.isfile(sf))
+        sk = os.path.normcase(os.path.abspath(sf)) if valid else ""
+        force_new = (r["item"].get("transition") or "") == "Crossfade song"
+        if sk and sk == cur_key and not force_new:
+            continue
+        if cur_key and cur_file:
+            chapter_songs.append(mo_proj.new_song(
+                cur_file,
+                start_clip=cur_start,
+                end_clip=idx0 - 1,
+                offset=cur_offset,
+                volume=0.88,
+                fade_in=1.2,
+                fade_out=2.2,
+            ))
+        if sk:
+            cur_file = os.path.abspath(sf)
+            cur_key = sk
+            cur_start = idx0
+            cur_offset = float(r["item"].get("song_offset_sec") or 0.0)
+        else:
+            cur_file = ""
+            cur_key = ""
+    if cur_key and cur_file and rows:
+        chapter_songs.append(mo_proj.new_song(
+            cur_file,
+            start_clip=cur_start,
+            end_clip=len(rows) - 1,
+            offset=cur_offset,
+            volume=0.88,
+            fade_in=1.2,
+            fade_out=3.0,
+        ))
+
+    proj["clips"] = new_clips
+    if chapter_songs:
+        proj["songs"] = chapter_songs
+    mo_proj.save_project(proj)
+    return {
+        "clips_synced": len(new_clips),
+        "songs_synced": len(chapter_songs),
+        "project_name": proj.get("name") or proj.get("id"),
+    }
+
+
+def export_shot_sheet(
+    plan: dict,
+    out_path: str,
+    *,
+    panels: list[dict] | None = None,
+    cpy_db: dict | None = None,
+) -> str:
+    """Export a clean, thorough Master Sequence Shot Sheet as ``.md`` or ``.html``."""
+    tl = compute_timeline(plan, panels=panels, cpy_db=cpy_db)
+    rows = tl["rows"]
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    is_html = out_path.lower().endswith((".html", ".htm"))
+
+    if not is_html:
+        lines = [
+            f"# {plan.get('name') or 'Master Plan'} — Fixed Sequence Shot Sheet",
+            "",
+            f"- **Year:** {plan.get('year') or 'All'}",
+            f"- **Order Lock:** {'🔒 Locked' if plan.get('locked') else 'Unlocked'}",
+            f"- **Total Shots:** {tl['total_shots']} ({tl['exported_count']} exported/done)",
+            f"- **Estimated Runtime:** {tl['total_label']}",
+            f"- **Unique Songs:** {len(tl['unique_songs'])}",
+            f"- **Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            "",
+        ]
+        if plan.get("notes"):
+            lines += [f"> {plan['notes']}", ""]
+        cur_act = None
+        for r in rows:
+            it = r["item"]
+            if it["act"] != cur_act:
+                cur_act = it["act"]
+                lines += [
+                    f"## {cur_act}",
+                    "",
+                    "| # | Movie @ | Type | Shot / Moment | Vibe | Len | Song & Split | YouTube | Transition | Status | Camera / Direction |",
+                    "|---:|:---:|---|---|---|---:|---|---|---|---|---|",
+                ]
+            song_col = f"{r['song_name']} (`{r['song_part_label']}`)" if r["song_name"] else "—"
+            cam = (it.get("camera_notes") or it.get("notes") or "—").replace("|", "/").replace("\n", " ")
+            title = it["title"].replace("|", "/")
+            warn_txt = f" ⚠ {'; '.join(r['warnings'])}" if r["warnings"] else ""
+            lines.append(
+                f"| **#{r['order']:02d}** | {r['movie_range_label']} | {r['kind_label']} | **{title}** | "
+                f"{r['vibe_badge']} | {_fmt_mmss(r['effective_dur'])} | {song_col} | {r['copyright_label']} | "
+                f"{it.get('transition') or '—'} | {r['live_status']}{warn_txt} | {cam} |"
+            )
+        lines += ["", "---", "*Generated by Minecraft Server Master — Master Plan & Order Maker*"]
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        return os.path.abspath(out_path)
+
+    # Interactive HTML Shot Sheet (dark theme, printable, checkable)
+    sections = []
+    cur_act = None
+    act_rows: list[str] = []
+
+    def _flush_act():
+        if cur_act is not None and act_rows:
+            sections.append(
+                f"<section class='act'><h2>{html.escape(cur_act)}</h2>"
+                "<table><thead><tr><th>#</th><th>Movie @</th><th>Type</th><th>Shot / Moment</th>"
+                "<th>Vibe</th><th>Len</th><th>Song &amp; Split</th><th>YouTube</th>"
+                "<th>Transition</th><th>Status</th><th>Camera / Direction</th></tr></thead>"
+                f"<tbody>{''.join(act_rows)}</tbody></table></section>"
+            )
+
+    for r in rows:
+        it = r["item"]
+        if it["act"] != cur_act:
+            _flush_act()
+            cur_act = it["act"]
+            act_rows = []
+        song_html = (
+            f"<strong>{html.escape(r['song_name'])}</strong><br><span class='muted'>{html.escape(r['song_part_label'])}</span>"
+            if r["song_name"] else "<span class='muted'>—</span>"
+        )
+        warn_html = (
+            f"<div class='warn'>⚠ {html.escape('; '.join(r['warnings']))}</div>"
+            if r["warnings"] else ""
+        )
+        act_rows.append(
+            "<tr>"
+            f"<td class='num'>#{r['order']:02d}</td>"
+            f"<td class='mono'>{html.escape(r['movie_range_label'])}</td>"
+            f"<td>{html.escape(r['kind_label'])}</td>"
+            f"<td><strong>{html.escape(it['title'])}</strong>{warn_html}</td>"
+            f"<td><span class='vibe' style='border-color:{r['vibe_color']}'>{html.escape(r['vibe_badge'])}</span></td>"
+            f"<td class='mono'>{html.escape(_fmt_mmss(r['effective_dur']))}</td>"
+            f"<td>{song_html}</td>"
+            f"<td>{html.escape(r['copyright_label'])}</td>"
+            f"<td>{html.escape(it.get('transition') or '—')}</td>"
+            f"<td>{html.escape(r['live_status'])}</td>"
+            f"<td class='cam'>{html.escape(it.get('camera_notes') or it.get('notes') or '—')}</td>"
+            "</tr>"
+        )
+    _flush_act()
+
+    doc_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html.escape(plan.get('name') or 'Master Plan')} — Shot Sheet</title>
+<style>
+  body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #0f141d; color: #e6edf3; margin: 24px; }}
+  h1 {{ margin: 0 0 6px; font-size: 24px; }}
+  .meta {{ color: #8b9bb4; margin-bottom: 18px; font-size: 14px; }}
+  .act {{ margin-bottom: 24px; background: #161d2b; border: 1px solid #263248; border-radius: 10px; padding: 14px; }}
+  .act h2 {{ margin: 0 0 10px; font-size: 16px; color: #7cc4fa; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th, td {{ text-align: left; padding: 8px 9px; border-bottom: 1px solid #233044; vertical-align: top; }}
+  th {{ color: #9fb0c7; font-weight: 600; font-size: 12px; text-transform: uppercase; }}
+  .num {{ font-weight: 700; color: #58a6ff; white-space: nowrap; }}
+  .mono {{ font-family: Consolas, monospace; white-space: nowrap; }}
+  .muted {{ color: #8b9bb4; font-size: 12px; }}
+  .vibe {{ display: inline-block; padding: 2px 7px; border-radius: 999px; border: 1px solid #58a6ff; font-size: 12px; white-space: nowrap; }}
+  .warn {{ color: #fbbf24; font-size: 12px; margin-top: 3px; }}
+  .cam {{ color: #cbd5e1; max-width: 280px; }}
+  @media print {{ body {{ background: #fff; color: #111; }} .act {{ background: #fff; border-color: #ccc; }} }}
+</style>
+</head>
+<body>
+  <h1>{html.escape(plan.get('name') or 'Master Plan')} — Fixed Master Sequence</h1>
+  <div class="meta">
+    Year: <strong>{html.escape(plan.get('year') or 'All')}</strong> ·
+    Shots: <strong>{tl['total_shots']}</strong> ({tl['exported_count']} exported/done) ·
+    Runtime: <strong>{html.escape(tl['total_label'])}</strong> ·
+    Songs: <strong>{len(tl['unique_songs'])}</strong> ·
+    Order: <strong>{'🔒 Locked' if plan.get('locked') else 'Unlocked'}</strong>
+  </div>
+  {''.join(sections)}
+</body>
+</html>
+"""
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(doc_html)
+    return os.path.abspath(out_path)
