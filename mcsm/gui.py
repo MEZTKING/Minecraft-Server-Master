@@ -4357,10 +4357,38 @@ class App(ttk.Frame):
         play_status_var = tk.StringVar(value="Tip: Double-click any track to audition its Climax / Drop immediately!")
         ttk.Button(aud, text="▶ Play Start", command=lambda: _audition(False)).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="⚡ Play Drop", command=lambda: _audition(True)).pack(side="left", padx=(0, 4))
-        ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 10))
+        ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 8))
+        ttk.Label(aud, text="Vol:").pack(side="left", padx=(0, 3))
+        rec_vol_var = tk.DoubleVar(value=mm.get_preview_volume_pct())
+        rec_vol_lbl_var = tk.StringVar(value="")
+
+        def _fmt_pvol(pct_v: float) -> str:
+            g, db = mm.preview_volume_gain(pct_v)
+            return "Muted" if g <= 0.0 else f"{pct_v:.0f}% ({db:.0f} dB)"
+
+        rec_vol_lbl_var.set(_fmt_pvol(rec_vol_var.get()))
+
+        def _on_rec_vol_drag(val=None) -> None:
+            p = max(0.0, min(100.0, float(rec_vol_var.get())))
+            rec_vol_lbl_var.set(_fmt_pvol(p))
+
+        def _on_rec_vol_release(_e=None) -> None:
+            p = mm.set_preview_volume_pct(rec_vol_var.get())
+            rec_vol_lbl_var.set(_fmt_pvol(p))
+            if mm.is_preview_playing() and state.get("last_aud"):
+                tr_p, st_s = state["last_aud"]
+                threading.Thread(
+                    target=lambda: mm.preview_track(tr_p, start_sec=st_s, duration_sec=15.0, volume_pct=p),
+                    daemon=True,
+                ).start()
+
+        rec_vol_scale = ttk.Scale(aud, from_=0.0, to=100.0, length=210, variable=rec_vol_var, command=_on_rec_vol_drag)
+        rec_vol_scale.pack(side="left", padx=(0, 4))
+        rec_vol_scale.bind("<ButtonRelease-1>", _on_rec_vol_release)
+        ttk.Label(aud, textvariable=rec_vol_lbl_var, width=13).pack(side="left", padx=(0, 8))
         ttk.Button(aud, text="★ Favorite", command=lambda: _taste("fav")).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="+ Tag to Vibe", command=lambda: _taste("tag")).pack(side="left", padx=(0, 4))
-        ttk.Button(aud, text="👎 Not for Vibe", command=lambda: _taste("dislike")).pack(side="left", padx=(0, 10))
+        ttk.Button(aud, text="👎 Not for Vibe", command=lambda: _taste("dislike")).pack(side="left", padx=(0, 8))
         ttk.Label(aud, textvariable=play_status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
 
         # Row 6: Copyright Verdict & Batch Test Bar (MEZTKING/copyright-test-video integration)
@@ -4518,12 +4546,14 @@ class App(ttk.Frame):
                 return
             tr = rec["track"]
             st = max(0.0, float(rec.get("drop_sec") or 0.0) - 2.0) if at_drop else 0.0
+            pvol = mm.set_preview_volume_pct(rec_vol_var.get())
+            state["last_aud"] = (tr["path"], st)
             play_status_var.set(f"Decoding preview for '{tr['title'][:36]}' @ {_fmt_t(st)}…")
 
             def _bg():
                 try:
-                    mm.preview_track(tr["path"], start_sec=st, duration_sec=15.0)
-                    win.after(0, lambda: play_status_var.set(f"Playing '{tr['title'][:36]}' @ {_fmt_t(st)} (15s preview)"))
+                    mm.preview_track(tr["path"], start_sec=st, duration_sec=15.0, volume_pct=pvol)
+                    win.after(0, lambda: play_status_var.set(f"Playing '{tr['title'][:36]}' @ {_fmt_t(st)} ({_fmt_pvol(pvol)})"))
                 except Exception as exc:
                     win.after(0, lambda e=str(exc): play_status_var.set(f"Preview failed: {e}"))
 
@@ -4834,6 +4864,37 @@ class App(ttk.Frame):
         ttk.Button(lbtns, text="Browse Files…", command=lambda: _add_files()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Rescan Library", command=lambda: _rescan_lib()).pack(side="right")
 
+        pvol_row = ttk.Frame(lib_box)
+        pvol_row.grid(row=4, column=0, sticky="ew", pady=(5, 0))
+        pvol_row.columnconfigure(1, weight=1)
+        ttk.Label(pvol_row, text="Preview Vol (smooth dB):").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        cpy_vol_var = tk.DoubleVar(value=mm.get_preview_volume_pct())
+        cpy_vol_lbl_var = tk.StringVar(value="")
+
+        def _fmt_cvol(pct_v: float) -> str:
+            g, db = mm.preview_volume_gain(pct_v)
+            return "Muted" if g <= 0.0 else f"{pct_v:.0f}% ({db:.0f} dB)"
+
+        cpy_vol_lbl_var.set(_fmt_cvol(cpy_vol_var.get()))
+
+        def _on_cpy_vol_drag(val=None) -> None:
+            cpy_vol_lbl_var.set(_fmt_cvol(float(cpy_vol_var.get())))
+
+        def _on_cpy_vol_release(_e=None) -> None:
+            p = mm.set_preview_volume_pct(cpy_vol_var.get())
+            cpy_vol_lbl_var.set(_fmt_cvol(p))
+            if mm.is_preview_playing() and q_state.get("last_preview"):
+                lp = q_state["last_preview"]
+                threading.Thread(
+                    target=lambda: mm.preview_track(lp, start_sec=0.0, duration_sec=15.0, volume_pct=p),
+                    daemon=True,
+                ).start()
+
+        cpy_vol_scale = ttk.Scale(pvol_row, from_=0.0, to=100.0, length=260, variable=cpy_vol_var, command=_on_cpy_vol_drag)
+        cpy_vol_scale.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        cpy_vol_scale.bind("<ButtonRelease-1>", _on_cpy_vol_release)
+        ttk.Label(pvol_row, textvariable=cpy_vol_lbl_var, width=14).grid(row=0, column=2, sticky="e")
+
         # ── RIGHT PANE: Test Queue, Verdict Controls, Video Builder & Tracklist ──
         q_box = ttk.LabelFrame(pane, text="YouTube Test Video Queue & Tracklist", padding=6)
         q_box.columnconfigure(0, weight=1)
@@ -5064,9 +5125,11 @@ class App(ttk.Frame):
             if not sels:
                 status_var.set("Select a song first to preview it.")
                 return
+            pvol = mm.set_preview_volume_pct(cpy_vol_var.get())
+            q_state["last_preview"] = sels[0]
             try:
-                mm.preview_track(sels[0], start_sec=0.0, duration_sec=15.0)
-                status_var.set(f"Playing 15s preview: {cpy.clean_song_title(sels[0])}")
+                mm.preview_track(sels[0], start_sec=0.0, duration_sec=15.0, volume_pct=pvol)
+                status_var.set(f"Playing 15s preview: {cpy.clean_song_title(sels[0])} ({_fmt_cvol(pvol)})")
             except Exception as exc:
                 status_var.set(f"Preview error: {exc}")
 

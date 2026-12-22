@@ -1050,6 +1050,48 @@ def mark_disliked(track_path: str, vibe_id: str) -> None:
 
 _PREVIEW_LOCK = threading.Lock()
 _PREVIEW_WAV: str | None = None
+_PREVIEW_LAST: dict | None = None
+
+DEFAULT_PREVIEW_VOLUME_PCT = 30.0  # Gentle ~-29 dB default so previews never blast your ears
+
+
+def preview_volume_gain(pct: float) -> tuple[float, float]:
+    """Convert a 0..100 preview slider percentage into ``(linear_gain, db)`` on a smooth perceptual dB curve.
+
+    Every 10% step across the entire slider changes loudness by an even +4.2 dB (-42 dB -> 0 dB),
+    eliminating the huge volume spike that linear sliders suffer near the bottom.
+    """
+    p = max(0.0, min(100.0, float(pct)))
+    if p <= 0.5:
+        return 0.0, -96.0
+    db = -42.0 * (1.0 - p / 100.0)
+    return 10.0 ** (db / 20.0), round(db, 1)
+
+
+def get_preview_volume_pct() -> float:
+    """Return the user's saved preview volume percentage (default 30% / -29.4 dB)."""
+    prefs = load_prefs()
+    try:
+        val = prefs.get("preview_volume_pct")
+        if val is not None:
+            return max(0.0, min(100.0, float(val)))
+    except (TypeError, ValueError):
+        pass
+    return DEFAULT_PREVIEW_VOLUME_PCT
+
+
+def set_preview_volume_pct(pct: float) -> float:
+    """Persist the user's preview volume percentage (0..100) in ``music_prefs.json``."""
+    p = round(max(0.0, min(100.0, float(pct))), 1)
+    prefs = load_prefs()
+    prefs["preview_volume_pct"] = p
+    save_prefs(prefs)
+    return p
+
+
+def is_preview_playing() -> bool:
+    with _PREVIEW_LOCK:
+        return _PREVIEW_WAV is not None
 
 
 def stop_preview() -> None:
@@ -1070,8 +1112,14 @@ def stop_preview() -> None:
         _PREVIEW_WAV = None
 
 
-def preview_track(track_path: str, *, start_sec: float = 0.0, duration_sec: float = 15.0) -> str:
-    """Render a short 15s WAV snippet via ``ffmpeg`` and play it asynchronously via ``winsound``."""
+def preview_track(
+    track_path: str,
+    *,
+    start_sec: float = 0.0,
+    duration_sec: float = 15.0,
+    volume_pct: float | None = None,
+) -> str:
+    """Render a short 15s WAV snippet via ``ffmpeg`` at perceptual preview volume and play via ``winsound``."""
     stop_preview()
     if not os.path.isfile(track_path):
         raise FileNotFoundError(f"Audio file not found: {track_path}")
@@ -1079,15 +1127,19 @@ def preview_track(track_path: str, *, start_sec: float = 0.0, duration_sec: floa
     if not exe:
         raise RuntimeError("ffmpeg is required for instant audio preview.")
 
+    pct = get_preview_volume_pct() if volume_pct is None else max(0.0, min(100.0, float(volume_pct)))
+    gain, _db = preview_volume_gain(pct)
+
     fd, wav_path = tempfile.mkstemp(prefix="mcsm-prev-", suffix=".wav")
     os.close(fd)
     ss = max(0.0, float(start_sec))
     dur = max(3.0, min(30.0, float(duration_sec)))
+    af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.5, dur - 0.8):.2f}:d=0.75"
     cmd = [
         exe, "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{ss:.2f}", "-t", f"{dur:.2f}", "-i", track_path,
         "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
-        "-af", f"afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.5, dur - 0.8):.2f}:d=0.75",
+        "-af", af_chain,
         wav_path,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, creationflags=_WIN_NO_WINDOW)
@@ -1099,8 +1151,9 @@ def preview_track(track_path: str, *, start_sec: float = 0.0, duration_sec: floa
         raise RuntimeError(res.stderr.strip() or "Failed to decode audio preview.")
 
     with _PREVIEW_LOCK:
-        global _PREVIEW_WAV
+        global _PREVIEW_WAV, _PREVIEW_LAST
         _PREVIEW_WAV = wav_path
+        _PREVIEW_LAST = {"path": track_path, "start_sec": ss, "duration_sec": dur}
         if os.name == "nt":
             import winsound
             winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)

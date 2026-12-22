@@ -8624,6 +8624,21 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             res2 = mm.recommend_music(sc, index=idx)
             self.assertEqual(res2["recommendations"][0]["track"]["title"], "Farewell Piano")
 
+            # Verify gentle default preview volume (30% -> ~-29.4 dB) & smooth perceptual dB curve (even steps, no low-end spike)
+            self.assertEqual(mm.get_preview_volume_pct(), mm.DEFAULT_PREVIEW_VOLUME_PCT)
+            g0, db0 = mm.preview_volume_gain(0.0)
+            g10, db10 = mm.preview_volume_gain(10.0)
+            g30, db30 = mm.preview_volume_gain(30.0)
+            g60, db60 = mm.preview_volume_gain(60.0)
+            g100, db100 = mm.preview_volume_gain(100.0)
+            self.assertEqual(g0, 0.0)
+            self.assertLess(g30, 0.05)  # gentle low default (< -26 dB)
+            self.assertAlmostEqual(db30 - db10, 8.4, places=1)
+            self.assertAlmostEqual(db60 - db30, 12.6, places=1)
+            self.assertAlmostEqual(g100, 1.0, places=4)
+            self.assertEqual(mm.set_preview_volume_pct(42.5), 42.5)
+            self.assertEqual(mm.get_preview_volume_pct(), 42.5)
+
             # Verify GUI dialog opens cleanly in Light & Dark Mode
             import tkinter as tk
             from mcsm import gui
