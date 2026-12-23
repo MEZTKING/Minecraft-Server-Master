@@ -1030,6 +1030,112 @@ YOUTUBE_STUDIO_EXTRACTOR_JS = r"""(async () => {
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const vis = el => !!(el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden');
 
+  const regionNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
+  const fmtTerrList = arr => {
+    const clean = [];
+    for (const raw of arr) {
+      const s = norm(String(raw || ''));
+      if (!s) continue;
+      if (/^[A-Z]{2}$/.test(s) && regionNames) {
+        try { const nm = regionNames.of(s); if (nm) { clean.push(nm); continue; } } catch {}
+      }
+      clean.push(s);
+    }
+    const uniq = Array.from(new Set(clean));
+    if (uniq.length > 8) return `${uniq.slice(0, 8).join(', ')} (+${uniq.length - 8} more)`;
+    return uniq.join(', ');
+  };
+  const scanDomForTerritories = root => {
+    const q = [root, document.body];
+    const seen = new Set();
+    while (q.length) {
+      const node = q.shift();
+      if (!node || seen.has(node)) continue;
+      seen.add(node);
+      const tips = node.querySelectorAll
+        ? node.querySelectorAll('ytcp-paper-tooltip-body, tp-yt-paper-tooltip, ytcp-tooltip, ytcp-text-tooltip, [role="tooltip"], [id*="tooltip" i], ytcr-territories-tooltip')
+        : [];
+      for (const el of tips) {
+        const tx = (el.innerText || el.textContent || '').trim();
+        if (/blocking the video in these territories|blocked in these territories|territories where/i.test(tx)) {
+          const lines = tx.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          const idx = lines.findIndex(l => /territor/i.test(l));
+          const body = (idx >= 0 ? lines.slice(idx + 1) : lines.slice(1)).join(', ').replace(/\s*,\s*/g, ', ').trim();
+          if (body && body.length < 600) return body;
+        }
+      }
+      if (node.querySelectorAll) {
+        for (const el of node.querySelectorAll('*')) {
+          if (el.shadowRoot && !seen.has(el.shadowRoot)) q.push(el.shadowRoot);
+        }
+      }
+    }
+    return '';
+  };
+  const scanPolymerTerritories = root => {
+    const els = [root, ...(root.querySelectorAll ? Array.from(root.querySelectorAll('*')).filter(e => /^YTCR-|^YTCP-/.test(e.tagName)) : [])];
+    const visited = new WeakSet();
+    const walk = (obj, depth) => {
+      if (!obj || typeof obj !== 'object' || depth > 5 || visited.has(obj)) return '';
+      visited.add(obj);
+      if (Array.isArray(obj)) {
+        if (obj.length >= 1 && obj.length <= 260 && obj.every(x => typeof x === 'string' && /^[A-Z]{2}$/.test(x))) {
+          return fmtTerrList(obj);
+        }
+        for (const it of obj) { const r = walk(it, depth + 1); if (r) return r; }
+        return '';
+      }
+      for (const k of Object.keys(obj)) {
+        if (/territor|countr|region|blocked|restrict/i.test(k)) {
+          const v = obj[k];
+          if (Array.isArray(v) && v.length >= 1 && v.length <= 260 && v.every(x => typeof x === 'string' && x.length >= 2 && x.length <= 45)) {
+            return fmtTerrList(v);
+          }
+          const r = walk(v, depth + 1);
+          if (r) return r;
+        }
+      }
+      if (depth < 3) {
+        for (const k of ['__data', 'data', 'claim', 'claimDetails', 'details', 'policy', 'appliedPolicy', 'matchedPolicy', 'impact', 'restriction']) {
+          if (obj[k]) { const r = walk(obj[k], depth + 1); if (r) return r; }
+        }
+      }
+      return '';
+    };
+    for (const el of els) {
+      const r = walk(el.__data || el.data || el, 0);
+      if (r) return r;
+    }
+    return '';
+  };
+  const extractTerritories = async top => {
+    let t = scanDomForTerritories(top) || scanPolymerTerritories(top);
+    if (t) return t;
+    // Find the deepest element mentioning "some territories" and hover its adjacent (i) info icon
+    const cands = Array.from(top.querySelectorAll('*'))
+      .filter(el => /some territories/i.test(el.innerText || '') && (el.innerText || '').length < 220);
+    cands.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+    const anchors = [];
+    for (const c of cands.slice(0, 3)) {
+      for (const scope of [c, c.parentElement, c.parentElement?.parentElement]) {
+        if (!scope) continue;
+        for (const ic of scope.querySelectorAll('ytcp-help-tooltip, iron-icon, tp-yt-iron-icon, yt-icon, ytcp-icon-button, button, svg')) {
+          if (vis(ic) && !anchors.includes(ic)) anchors.push(ic);
+        }
+      }
+    }
+    for (const ic of anchors.slice(0, 6)) {
+      for (const evName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
+        ic.dispatchEvent(new MouseEvent(evName, { bubbles: true, composed: true }));
+      }
+      if (typeof ic.focus === 'function') { try { ic.focus(); } catch {} }
+      await sleep(320);
+      t = scanDomForTerritories(top);
+      if (t) return t;
+    }
+    return '';
+  };
+
   // Deduplicate rows (ytcp-button wraps an inner <button>, so pick one clickable button per claim row!)
   const getRowBtns = () => {
     const raw = Array.from(document.querySelectorAll('button, ytcp-button, tp-yt-paper-button'))
@@ -1090,22 +1196,7 @@ YOUTUBE_STUDIO_EXTRACTOR_JS = r"""(async () => {
           rec.impact = 'Blocking the video globally.';
         } else if (/blocked in some territories|blocking the video in some territories/i.test(dlgText)) {
           rec.impact = 'Blocking the video in some territories.';
-          // Only hover info icons inside the "some territories" block (never the top Send Feedback icon!)
-          const impactEl = Array.from(top.querySelectorAll('*'))
-            .find(el => /some territories/i.test(el.innerText || '') && el.querySelector('iron-icon, tp-yt-iron-icon, yt-icon, svg') && (el.innerText || '').length < 400);
-          const icons = impactEl ? Array.from(impactEl.querySelectorAll('iron-icon, tp-yt-iron-icon, yt-icon, ytcp-icon-button, button')).filter(vis) : [];
-          for (const ic of icons) {
-            ic.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-            ic.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-            await sleep(160);
-            const tip = Array.from(document.querySelectorAll('ytcp-tooltip, tp-yt-paper-tooltip, [role="tooltip"]'))
-              .map(el => el.innerText || '').find(tx => /blocking the video in these territories/i.test(tx));
-            if (tip) {
-              const lines = tip.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-              rec.territories = lines.slice(1).join(', ');
-              break;
-            }
-          }
+          rec.territories = await extractTerritories(top);
         }
         // Close the Claim details dialog cleanly and wait until it disappears
         const closeBtn = Array.from(top.querySelectorAll('button, ytcp-icon-button'))
@@ -1613,6 +1704,7 @@ def match_claims_to_tracklist(
             "path": p,
             "old_status": old["status"],
             "old_label": old["label"],
+            "old_note": old["note"],
             "new_status": STATUS_SAFE if mark_unclaimed_safe else old["status"],
             "note": "",
             "match_source": "Unclaimed in batch" if mark_unclaimed_safe else "No claim",
@@ -1671,7 +1763,8 @@ def match_claims_to_tracklist(
             best_row["new_status"] = cl_st
             terr = str(cl.get("territories") or "").strip()
             if cl_st == STATUS_REGION_BLOCKED:
-                best_row["note"] = terr or best_row["note"] or "Some territories"
+                prev_specific = best_row.get("old_note") if (best_row.get("old_note") and best_row.get("old_note").lower() != "some territories") else ""
+                best_row["note"] = terr or (best_row["note"] if best_row["note"].lower() != "some territories" else "") or prev_specific or "Some territories"
             elif cl_st == STATUS_CLAIMED and not best_row["note"]:
                 best_row["note"] = str(cl.get("title") or "")[:80]
             best_row["claim_title"] = str(cl.get("title") or "")
