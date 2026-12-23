@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -1028,21 +1029,36 @@ YOUTUBE_STUDIO_EXTRACTOR_JS = r"""(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const vis = el => !!(el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden');
-  const getViewBtns = () => Array.from(document.querySelectorAll('button, ytcp-button, tp-yt-paper-button'))
-    .filter(b => vis(b) && /^view details$/i.test(norm(b.innerText)));
 
-  const btns = getViewBtns();
-  if (!btns.length) {
+  // Deduplicate rows (ytcp-button wraps an inner <button>, so pick one clickable button per claim row!)
+  const getRowBtns = () => {
+    const raw = Array.from(document.querySelectorAll('button, ytcp-button, tp-yt-paper-button'))
+      .filter(b => vis(b) && /^view details$/i.test(norm(b.innerText)));
+    const seen = new Set();
+    const out = [];
+    for (const b of raw) {
+      const inner = (b.tagName !== 'BUTTON' && b.querySelector('button')) ? b.querySelector('button') : b;
+      const row = inner.closest('ytcr-video-content-list-row, [role="row"], tr') || inner.parentElement?.parentElement;
+      const key = row || inner;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ btn: inner, row });
+    }
+    return out;
+  };
+
+  const items = getRowBtns();
+  if (!items.length) {
     console.warn('[MCSM] No "View details" buttons found. Open YouTube Studio -> Checks -> See details (Claim overview) first.');
     return;
   }
-  console.log(`[MCSM] Found ${btns.length} claims — reading exact timestamps & blocked countries...`);
+  console.log(`[MCSM] Found ${items.length} unique claim(s) — reading exact timestamps & blocked countries...`);
   const results = [];
 
-  for (let i = 0; i < btns.length; i++) {
-    const btn = getViewBtns()[i] || btns[i];
-    if (!btn) break;
-    let row = btn.closest('ytcr-video-content-list-row, [role="row"], tr') || btn.parentElement?.parentElement;
+  for (let i = 0; i < items.length; i++) {
+    const cur = getRowBtns()[i] || items[i];
+    if (!cur) break;
+    const { btn, row } = cur;
     const rowText = (row ? row.innerText : '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     const title = rowText[0] || '';
     const impactLine = rowText.find(l => /no impact|blocking|blocked|cannot be seen|muted|monetiz|earning|ineligible/i.test(l)) || '';
@@ -1052,60 +1068,101 @@ YOUTUBE_STUDIO_EXTRACTOR_JS = r"""(async () => {
     try {
       btn.scrollIntoView({ block: 'center' });
       btn.click();
-      let dlgText = '';
-      for (let t = 0; t < 25; t++) {
-        await sleep(160);
+      let top = null;
+      // Wait for Claim details dialog AND for "Found in HH:MM:SS" to finish loading
+      for (let t = 0; t < 24; t++) {
+        await sleep(140);
         const dlgs = Array.from(document.querySelectorAll('ytcr-video-content-details-dialog, tp-yt-paper-dialog, [role="dialog"]')).filter(vis);
-        const top = dlgs[dlgs.length - 1];
-        if (top && /Claim details|Found in/i.test(top.innerText || '')) {
-          dlgText = top.innerText || '';
-          const mClaim = dlgText.match(/Claim:\s*([^\n]+)/i);
-          if (mClaim && norm(mClaim[1])) rec.title = norm(mClaim[1]);
-          const mTs = dlgText.match(/Found in\s*\n?\s*(\d{1,2}:\d{2}(?::\d{2})?\s*[–—-]\s*\d{1,2}:\d{2}(?::\d{2})?)/i);
-          if (mTs) rec.timestamp = norm(mTs[1]);
-          if (/blocked in all territories|blocking the video globally|video cannot be seen/i.test(dlgText)) {
-            rec.impact = 'Blocking the video globally.';
-          } else if (/blocked in some territories|blocking the video in some territories/i.test(dlgText)) {
-            rec.impact = 'Blocking the video in some territories.';
-            // Try hovering info icon to reveal territory list tooltip
-            const icons = Array.from(top.querySelectorAll('iron-icon, tp-yt-iron-icon, yt-icon, [aria-label*="info" i], [aria-label*="territor" i]')).filter(vis);
-            for (const ic of icons) {
-              ic.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-              ic.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-              await sleep(140);
-              const tip = Array.from(document.querySelectorAll('ytcp-tooltip, tp-yt-paper-tooltip, [role="tooltip"]'))
-                .map(el => el.innerText || '').find(tx => /blocking the video in these territories/i.test(tx));
-              if (tip) {
-                const lines = tip.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-                rec.territories = lines.slice(1).join(', ');
-                break;
-              }
+        const cand = dlgs[dlgs.length - 1];
+        if (cand && /Claim details|Found in/i.test(cand.innerText || '')) {
+          top = cand;
+          if (/Found in\s*\n?\s*\d{1,2}:\d{2}/i.test(top.innerText || '')) break;
+          if (t >= 10) break; // fallback if claim has no timestamp (e.g. entire video)
+        }
+      }
+      if (top) {
+        const dlgText = top.innerText || '';
+        const mClaim = dlgText.match(/Claim:\s*([^\n]+)/i);
+        if (mClaim && norm(mClaim[1])) rec.title = norm(mClaim[1]);
+        const mTs = dlgText.match(/Found in\s*\n?\s*(\d{1,2}:\d{2}(?::\d{2})?\s*[–—-]\s*\d{1,2}:\d{2}(?::\d{2})?)/i);
+        if (mTs) rec.timestamp = norm(mTs[1]);
+        if (/blocked in all territories|blocking the video globally|video cannot be seen/i.test(dlgText)) {
+          rec.impact = 'Blocking the video globally.';
+        } else if (/blocked in some territories|blocking the video in some territories/i.test(dlgText)) {
+          rec.impact = 'Blocking the video in some territories.';
+          // Only hover info icons inside the "some territories" block (never the top Send Feedback icon!)
+          const impactEl = Array.from(top.querySelectorAll('*'))
+            .find(el => /some territories/i.test(el.innerText || '') && el.querySelector('iron-icon, tp-yt-iron-icon, yt-icon, svg') && (el.innerText || '').length < 400);
+          const icons = impactEl ? Array.from(impactEl.querySelectorAll('iron-icon, tp-yt-iron-icon, yt-icon, ytcp-icon-button, button')).filter(vis) : [];
+          for (const ic of icons) {
+            ic.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+            ic.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            await sleep(160);
+            const tip = Array.from(document.querySelectorAll('ytcp-tooltip, tp-yt-paper-tooltip, [role="tooltip"]'))
+              .map(el => el.innerText || '').find(tx => /blocking the video in these territories/i.test(tx));
+            if (tip) {
+              const lines = tip.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+              rec.territories = lines.slice(1).join(', ');
+              break;
             }
           }
-          // Close the Claim details dialog cleanly
-          const closeBtn = Array.from(top.querySelectorAll('button, ytcp-icon-button'))
-            .find(b => /close/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
-          if (closeBtn) closeBtn.click();
-          else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-          await sleep(180);
-          break;
+        }
+        // Close the Claim details dialog cleanly and wait until it disappears
+        const closeBtn = Array.from(top.querySelectorAll('button, ytcp-icon-button'))
+          .find(b => /close/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+        if (closeBtn) closeBtn.click();
+        else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+        for (let w = 0; w < 10; w++) {
+          await sleep(80);
+          if (!vis(top)) break;
         }
       }
     } catch (e) {
       console.warn('[MCSM] Skipped details for row', i + 1, e);
     }
     results.push(rec);
-    console.log(`[MCSM] ${i + 1}/${btns.length}: ${rec.title} | ${rec.timestamp || 'no-ts'} | ${rec.impact}${rec.territories ? ' (' + rec.territories + ')' : ''}`);
+    console.log(`[MCSM] ${i + 1}/${items.length}: ${rec.title} | ${rec.timestamp || 'no-ts'} | ${rec.impact}${rec.territories ? ' (' + rec.territories + ')' : ''}`);
   }
 
   const out = JSON.stringify({ mcsm_yt_claims: 1, claims: results }, null, 2);
+  window.__mcsmClaimsJSON = out;
+
+  // Show a floating 1-click Copy button right on YouTube Studio (guaranteed clipboard copy in Firefox, Chrome & Edge!)
+  document.getElementById('mcsm-copy-banner')?.remove();
+  const bar = document.createElement('div');
+  bar.id = 'mcsm-copy-banner';
+  bar.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;background:#14532d;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.55);font:600 13px/1.4 system-ui,sans-serif;display:flex;align-items:center;gap:10px;border:2px solid #4ade80;';
+  const msg = document.createElement('span');
+  msg.textContent = `MCSM: Read ${results.length} claims!`;
+  const cpBtn = document.createElement('button');
+  cpBtn.textContent = '📋 Copy Claims for MCSM';
+  cpBtn.style.cssText = 'background:#22c55e;color:#052e16;border:none;border-radius:6px;padding:7px 14px;font:700 13px system-ui,sans-serif;cursor:pointer;';
+  cpBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(out);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = out;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    cpBtn.textContent = '✅ Copied! Switch to MCSM -> Paste & Preview';
+    cpBtn.style.background = '#bbf7d0';
+  };
+  const xBtn = document.createElement('button');
+  xBtn.textContent = '✕';
+  xBtn.style.cssText = 'background:transparent;color:#bbf7d0;border:none;font:700 15px system-ui;cursor:pointer;padding:2px 6px;';
+  xBtn.onclick = () => bar.remove();
+  bar.append(msg, cpBtn, xBtn);
+  document.body.appendChild(bar);
+
   try {
-    if (typeof copy === 'function') { copy(out); }
-    else if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(out); }
-    console.log(`%c[MCSM] DONE! Copied ${results.length} claims to clipboard — switch back to MCSM and click "Paste & Preview"!`, 'color:#22c55e;font-weight:bold;font-size:13px');
-  } catch (e) {
-    console.log('[MCSM] Copy this JSON block into MCSM:\nMCSM_CLAIMS_JSON_START\n' + out + '\nMCSM_CLAIMS_JSON_END');
-  }
+    if (typeof copy === 'function') copy(out);
+    else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(out);
+  } catch {}
+  console.log(`%c[MCSM] DONE (${results.length} claims)! Click the green "📋 Copy Claims for MCSM" button at the top-right of YouTube Studio (or run: copy(window.__mcsmClaimsJSON))!`, 'color:#4ade80;font-weight:bold;font-size:13px');
 })();"""
 
 _STATUS_SEVERITY: dict[str, int] = {
@@ -1129,7 +1186,8 @@ def parse_yt_timestamp(ts_str: str) -> float | None:
 
 
 def _norm_match_text(s: str) -> str:
-    txt = str(s or "").lower().strip()
+    txt = unicodedata.normalize("NFKD", str(s or ""))
+    txt = "".join(ch for ch in txt if unicodedata.category(ch) != "Mn").lower().strip()
     # Strip leading track numbers like "01. ", "1-07. ", "16- ", "02 "
     txt = re.sub(r"^\s*\d+(?:-\d+)?\s*[.\-–]\s*", "", txt)
     # Strip trailing YouTube IDs like [abc12345678]
@@ -1300,7 +1358,7 @@ def classify_yt_impact(impact_text: str) -> str:
 
 
 def parse_youtube_claims_input(raw_text: str) -> list[dict]:
-    """Parse either MCSM Extractor JSON OR raw Ctrl+A/Ctrl+C text from YouTube Studio Claim overview/details."""
+    """Parse MCSM Extractor JSON, `[MCSM] N/M:` console output, OR raw Ctrl+A/Ctrl+C YouTube Studio text."""
     txt = str(raw_text or "").strip()
     if not txt:
         return []
@@ -1347,6 +1405,44 @@ def parse_youtube_claims_input(raw_text: str) -> list[dict]:
                 return out
         except ValueError:
             pass
+
+    # 1b. Parse `[MCSM] 4/70: Title | 34:34 – 35:35 | No impact on your video.` console log lines directly!
+    mcsm_log_re = re.compile(r"\[MCSM\]\s+\d+/\d+:\s+(.+?)\s*\|\s*([^|]+?)\s*\|\s*(.+?)(?:\s+debugger eval code.*)?$")
+    log_claims: list[dict] = []
+    for ln in txt.splitlines():
+        ml = mcsm_log_re.search(ln.strip())
+        if not ml:
+            continue
+        title = ml.group(1).strip()
+        ts_raw = ml.group(2).strip()
+        imp_raw = ml.group(3).strip()
+        terr = ""
+        m_terr = re.search(r"\(([^()]+)\)\s*$", imp_raw)
+        if m_terr and "territor" in imp_raw.lower():
+            terr = m_terr.group(1).strip()
+            imp_raw = imp_raw[: m_terr.start()].strip()
+        s_sec, e_sec = None, None
+        if ts_raw.lower() != "no-ts":
+            m_ts = re.search(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[–—-]\s*(\d{1,2}:\d{2}(?::\d{2})?)", ts_raw)
+            if m_ts:
+                s_sec = parse_yt_timestamp(m_ts.group(1))
+                e_sec = parse_yt_timestamp(m_ts.group(2))
+        log_claims.append({
+            "title": title,
+            "artist": "",
+            "impact": imp_raw,
+            "status": classify_yt_impact(imp_raw),
+            "start_sec": s_sec,
+            "end_sec": e_sec,
+            "timestamp": "" if ts_raw.lower() == "no-ts" else ts_raw,
+            "territories": terr,
+        })
+    if log_claims:
+        return log_claims
+
+    # Guard against accidentally pasting the extractor JavaScript source itself back into MCSM!
+    if "document.querySelectorAll" in txt and "mcsm_yt_claims" in txt:
+        return []
 
     # 2. Try single Claim Details paste ("Claim: BRAVE NEW WORLD" + "Found in\n2:02:32 – 2:03:31")
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]

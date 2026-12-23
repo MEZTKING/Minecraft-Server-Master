@@ -9349,6 +9349,17 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(by_idx_j[6]["new_status"], cpy.STATUS_CLAIMED)
             self.assertEqual(by_idx_j[1]["new_status"], cpy.STATUS_SAFE)
 
+            # 3b. Console log output paste + JS-script accidental paste guard + umlaut matching
+            self.assertEqual(cpy.parse_youtube_claims_input(cpy.YOUTUBE_STUDIO_EXTRACTOR_JS), [])
+            log_paste = (
+                "[MCSM] 1/2: Feel It | 1:01 – 2:01 | Blocking the video in some territories. (Japan, Russia) debugger eval code:72:13\n"
+                "[MCSM] 2/2: Number One - Bankai | 2:02 – 3:02 | Blocking the video globally. debugger eval code:72:13\n"
+            )
+            parsed_log = cpy.parse_youtube_claims_input(log_paste)
+            self.assertEqual(len(parsed_log), 2)
+            self.assertEqual(parsed_log[0]["territories"], "Japan, Russia")
+            self.assertEqual(parsed_log[1]["status"], cpy.STATUS_BLOCKED)
+
             # 4. Atomic apply & persistence check
             applied = cpy.apply_imported_verdicts(mres_j["rows"])
             self.assertEqual(applied["applied"], 6)

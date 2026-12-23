@@ -6033,8 +6033,8 @@ class App(ttk.Frame):
             iwin.clipboard_clear()
             iwin.clipboard_append(cpy.YOUTUBE_STUDIO_EXTRACTOR_JS)
             sum_var.set(
-                "Copied Studio Extractor Script! In YouTube Studio -> Claim overview, press F12 -> Console, "
-                "paste & press Enter (type 'allow pasting' first if Chrome asks). When it says DONE, click '📋 Paste & Preview'!"
+                "Copied Studio Script! In YouTube Studio -> Claim overview, press F12 -> Console, paste & press Enter. "
+                "When done, click the green '📋 Copy Claims for MCSM' button at the top-right of YouTube Studio, then click '📋 Paste & Preview'!"
             )
 
         def _paste_and_preview() -> None:
@@ -6126,7 +6126,10 @@ class App(ttk.Frame):
         def _render_preview_tree() -> None:
             ptree.delete(*ptree.get_children())
             counts = {"safe": 0, "claimed": 0, "region_blocked": 0, "blocked": 0, "skipped": 0}
-            for i, r in enumerate(state["rows"]):
+            _rank = {cpy.STATUS_BLOCKED: 0, cpy.STATUS_REGION_BLOCKED: 1, cpy.STATUS_CLAIMED: 2, cpy.STATUS_SAFE: 3, "": 4}
+            order = sorted(range(len(state["rows"])), key=lambda idx: (_rank.get(state["rows"][idx].get("new_status") or "", 4), idx))
+            for i in order:
+                r = state["rows"][i]
                 st = r.get("new_status") or ""
                 lbl = cpy.STATUS_LABELS.get(st, "Untested")
                 if st == cpy.STATUS_REGION_BLOCKED and r.get("note"):
@@ -6175,6 +6178,16 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "Load a Copyright Test Tracklist first (Step 1).", parent=iwin)
                 return
             raw = raw_txt.get("1.0", "end").strip()
+            if raw and "document.querySelectorAll" in raw and "mcsm_yt_claims" in raw and "[MCSM] " not in raw:
+                messagebox.showinfo(
+                    APP_NAME,
+                    "Looks like your clipboard still holds the Studio Script itself!\n\n"
+                    "1. Run the script in YouTube Studio's Console (F12 -> Console -> Enter).\n"
+                    "2. When it finishes, click the green '📋 Copy Claims for MCSM' button that pops up at the top-right of YouTube Studio.\n"
+                    "3. Then come back here and click '📋 Paste & Preview'!",
+                    parent=iwin,
+                )
+                return
             claims = cpy.parse_youtube_claims_input(raw) if raw else []
             if not raw and not messagebox.askyesno(
                 APP_NAME,
