@@ -9269,3 +9269,109 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(res.get("done"), 0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_youtube_studio_claims_auto_importer(self):
+        import tkinter as tk
+        from mcsm import copyright_test as cpy, gui, music_match as mm
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            # Create dummy music files + index
+            songs = [
+                ("Game Music", "Proi Proi.mp3", "Proi Proi"),
+                ("Movie Music", "Feel It (From Invincible).mp3", "Feel It (From Invincible)"),
+                ("Anime Music", "Number One - Bankai.mp3", "Number One - Bankai"),
+                ("Anime Music", "Death Note OST- 07- Solitude (孤独 Kodoku).mp3", "Death Note OST- 07- Solitude (孤独 Kodoku)"),
+                ("Anime Music", "attack ON titan.mp3", "attack ON titan"),
+                ("Game Music", "Arknights Fan Sings Endfield song Brave New World.mp3", "Arknights Fan Sings Endfield song Brave New World"),
+            ]
+            paths = []
+            idx_tracks = {}
+            for fld, fn, title in songs:
+                d = os.path.join(tmp, fld)
+                os.makedirs(d, exist_ok=True)
+                p = os.path.join(d, fn)
+                with open(p, "wb") as fh:
+                    fh.write(b"ID3" + b"\x00" * 32)
+                paths.append(p)
+                idx_tracks[os.path.normcase(p)] = {"path": p, "name": fn, "title": title, "category": fld}
+            idx = {"version": mm._INDEX_VERSION, "tracks": idx_tracks}
+            mm.save_index(idx)
+
+            # 1. Tracklist .txt parsing (including nested parens + H:MM:SS timestamps)
+            tl_file = os.path.join(tmp, "Copyright-Test - Tracklist.txt")
+            with open(tl_file, "w", encoding="utf-8") as fh:
+                fh.write("YOUTUBE COPYRIGHT TEST TRACKLIST\n=====\n\n")
+                fh.write("0:00:00  Proi Proi  (Game Music)  [0:00:00–0:01:00]\n")
+                fh.write("0:01:01  Feel It (From Invincible)  (Movie Music)  [0:01:01–0:02:01]\n")
+                fh.write("0:02:02  Number One - Bankai  (Anime Music)  [0:02:02–0:03:02]\n")
+                fh.write("0:03:03  Death Note OST- 07- Solitude (孤独 Kodoku)  (Anime Music)  [0:03:03–0:04:03]\n")
+                fh.write("0:04:04  attack ON titan  (Anime Music)  [0:04:04–0:05:04]\n")
+                fh.write("2:02:30  Arknights Fan Sings Endfield song Brave New World  (Game Music)  [2:02:30–2:03:30]\n")
+            tl = cpy.parse_tracklist_file(tl_file, music_index=idx)
+            self.assertEqual(len(tl), 6)
+            self.assertEqual(sum(1 for e in tl if e["path"]), 6)
+
+            # 2. Raw Ctrl+A / Ctrl+C YouTube Studio paste parsing + matching
+            raw_paste = (
+                "Feel It\nd4vd\nCopyright\nAudio\nBlocking the video in some territories.\nView details\nTake action\n"
+                "Number One - Bankai\nShiro SAGISU\nCopyright\nAudio\nBlocking the video globally.\nView details\nTake action\n"
+                "孤独\nタニウチヒデキ\nCopyright\nAudio\nNo impact on your video.\nView details\nTake action\n"
+                "attack ON titan <Vocal: MIKA KOB...\n澤野弘之\nCopyright\nAudio\nNo impact on your video.\nView details\nTake action\n"
+            )
+            parsed = cpy.parse_youtube_claims_input(raw_paste)
+            self.assertEqual(len(parsed), 4)
+            mres = cpy.match_claims_to_tracklist(parsed, tl, mark_unclaimed_safe=True)
+            self.assertEqual(len(mres["unmatched_claims"]), 0)
+            by_idx = {r["index"]: r for r in mres["rows"]}
+            self.assertEqual(by_idx[1]["new_status"], cpy.STATUS_SAFE)
+            self.assertEqual(by_idx[2]["new_status"], cpy.STATUS_REGION_BLOCKED)
+            self.assertEqual(by_idx[3]["new_status"], cpy.STATUS_BLOCKED)
+            self.assertEqual(by_idx[4]["new_status"], cpy.STATUS_CLAIMED)
+            self.assertEqual(by_idx[5]["new_status"], cpy.STATUS_CLAIMED)
+
+            # 3. Exact Studio Extractor JSON with timestamp + blocked territories
+            json_paste = json.dumps({
+                "mcsm_yt_claims": 1,
+                "claims": [
+                    {"title": "Unrelated Official Label Name", "impact": "Blocking the video in some territories.",
+                     "timestamp": "0:01:02 – 0:02:00", "territories": "Japan, Russia"},
+                    {"title": "BRAVE NEW WORLD", "impact": "No impact on your video.", "timestamp": "2:02:32 – 2:03:31"},
+                ],
+            })
+            parsed_j = cpy.parse_youtube_claims_input(json_paste)
+            mres_j = cpy.match_claims_to_tracklist(parsed_j, tl, mark_unclaimed_safe=True)
+            by_idx_j = {r["index"]: r for r in mres_j["rows"]}
+            self.assertEqual(by_idx_j[2]["new_status"], cpy.STATUS_REGION_BLOCKED)
+            self.assertEqual(by_idx_j[2]["note"], "Japan, Russia")
+            self.assertEqual(by_idx_j[6]["new_status"], cpy.STATUS_CLAIMED)
+            self.assertEqual(by_idx_j[1]["new_status"], cpy.STATUS_SAFE)
+
+            # 4. Atomic apply & persistence check
+            applied = cpy.apply_imported_verdicts(mres_j["rows"])
+            self.assertEqual(applied["applied"], 6)
+            self.assertEqual(cpy.get_status(paths[0])["status"], cpy.STATUS_SAFE)
+            self.assertEqual(cpy.get_status(paths[1])["status"], cpy.STATUS_REGION_BLOCKED)
+            self.assertEqual(cpy.get_status(paths[1])["note"], "Japan, Russia")
+            self.assertEqual(cpy.get_status(paths[5])["status"], cpy.STATUS_CLAIMED)
+
+            # 5. Light & Dark Mode UI smoke test for Import YT Claims dialog
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_import_claims_dialog()
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
+            shutil.rmtree(tmp, ignore_errors=True)

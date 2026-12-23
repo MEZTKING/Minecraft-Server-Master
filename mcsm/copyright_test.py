@@ -658,15 +658,41 @@ def build_copyright_test_video(
 
         os.replace(part_mp4, out_mp4)
 
-        # Save companion timestamped tracklist right beside the MP4
+        # Save companion timestamped tracklist right beside the MP4 (+ machine-readable .json manifest)
         tl_path = os.path.splitext(out_mp4)[0] + " - Tracklist.txt"
         with open(tl_path, "w", encoding="utf-8") as fh:
             fh.write("YOUTUBE COPYRIGHT TEST TRACKLIST\n")
             fh.write("Upload the companion MP4 to YouTube Studio as PRIVATE, wait for Checks -> See details,\n")
-            fh.write("then mark each song Safe / Claimed / Blocked in MCSM -> Suggest Music / Copyright Test.\n")
+            fh.write("then click '📥 Import YT Claims…' in MCSM -> Copyright Test to apply all verdicts automatically.\n")
             fh.write("Web tool: " + WEB_TOOL_URL + "\n")
             fh.write("=" * 72 + "\n\n")
             fh.write(tracklist_text + "\n")
+
+        manifest_path = os.path.splitext(out_mp4)[0] + " - Tracklist.json"
+        try:
+            with open(manifest_path, "w", encoding="utf-8") as mfh:
+                json.dump(
+                    {
+                        "video": os.path.abspath(out_mp4),
+                        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "total_sec": round(total_sec, 1),
+                        "entries": [
+                            {
+                                "index": e["index"],
+                                "path": e["path"],
+                                "title": e["title"],
+                                "folder": e["folder"],
+                                "start_sec": round(float(e["start_sec"]), 2),
+                                "end_sec": round(float(e["end_sec"]), 2),
+                            }
+                            for e in entries
+                        ],
+                    },
+                    mfh,
+                    indent=2,
+                )
+        except OSError:
+            pass
 
         db = load_db()
         db["last_video"] = os.path.abspath(out_mp4)
@@ -675,6 +701,7 @@ def build_copyright_test_video(
         return {
             "video": os.path.abspath(out_mp4),
             "tracklist_file": os.path.abspath(tl_path),
+            "manifest_file": os.path.abspath(manifest_path),
             "tracklist_text": tracklist_text,
             "entries": entries,
             "total_sec": round(total_sec, 1),
@@ -991,3 +1018,616 @@ def mark_untested_in_paths_safe(paths: list[str]) -> int:
             set_status(p, STATUS_SAFE)
             count += 1
     return count
+
+
+# ---------------------------------------------------------------------------
+# Automated YouTube Studio Claims Importer (Tracklist parser + Claim matcher)
+# ---------------------------------------------------------------------------
+
+YOUTUBE_STUDIO_EXTRACTOR_JS = r"""(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const vis = el => !!(el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden');
+  const getViewBtns = () => Array.from(document.querySelectorAll('button, ytcp-button, tp-yt-paper-button'))
+    .filter(b => vis(b) && /^view details$/i.test(norm(b.innerText)));
+
+  const btns = getViewBtns();
+  if (!btns.length) {
+    console.warn('[MCSM] No "View details" buttons found. Open YouTube Studio -> Checks -> See details (Claim overview) first.');
+    return;
+  }
+  console.log(`[MCSM] Found ${btns.length} claims — reading exact timestamps & blocked countries...`);
+  const results = [];
+
+  for (let i = 0; i < btns.length; i++) {
+    const btn = getViewBtns()[i] || btns[i];
+    if (!btn) break;
+    let row = btn.closest('ytcr-video-content-list-row, [role="row"], tr') || btn.parentElement?.parentElement;
+    const rowText = (row ? row.innerText : '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const title = rowText[0] || '';
+    const impactLine = rowText.find(l => /no impact|blocking|blocked|cannot be seen|muted|monetiz|earning|ineligible/i.test(l)) || '';
+    const artist = (rowText[1] && !/^copyright/i.test(rowText[1]) && rowText[1] !== impactLine) ? rowText[1] : '';
+    const rec = { title, artist, impact: impactLine, timestamp: '', territories: '' };
+
+    try {
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+      let dlgText = '';
+      for (let t = 0; t < 25; t++) {
+        await sleep(160);
+        const dlgs = Array.from(document.querySelectorAll('ytcr-video-content-details-dialog, tp-yt-paper-dialog, [role="dialog"]')).filter(vis);
+        const top = dlgs[dlgs.length - 1];
+        if (top && /Claim details|Found in/i.test(top.innerText || '')) {
+          dlgText = top.innerText || '';
+          const mClaim = dlgText.match(/Claim:\s*([^\n]+)/i);
+          if (mClaim && norm(mClaim[1])) rec.title = norm(mClaim[1]);
+          const mTs = dlgText.match(/Found in\s*\n?\s*(\d{1,2}:\d{2}(?::\d{2})?\s*[–—-]\s*\d{1,2}:\d{2}(?::\d{2})?)/i);
+          if (mTs) rec.timestamp = norm(mTs[1]);
+          if (/blocked in all territories|blocking the video globally|video cannot be seen/i.test(dlgText)) {
+            rec.impact = 'Blocking the video globally.';
+          } else if (/blocked in some territories|blocking the video in some territories/i.test(dlgText)) {
+            rec.impact = 'Blocking the video in some territories.';
+            // Try hovering info icon to reveal territory list tooltip
+            const icons = Array.from(top.querySelectorAll('iron-icon, tp-yt-iron-icon, yt-icon, [aria-label*="info" i], [aria-label*="territor" i]')).filter(vis);
+            for (const ic of icons) {
+              ic.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+              ic.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+              await sleep(140);
+              const tip = Array.from(document.querySelectorAll('ytcp-tooltip, tp-yt-paper-tooltip, [role="tooltip"]'))
+                .map(el => el.innerText || '').find(tx => /blocking the video in these territories/i.test(tx));
+              if (tip) {
+                const lines = tip.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                rec.territories = lines.slice(1).join(', ');
+                break;
+              }
+            }
+          }
+          // Close the Claim details dialog cleanly
+          const closeBtn = Array.from(top.querySelectorAll('button, ytcp-icon-button'))
+            .find(b => /close/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+          if (closeBtn) closeBtn.click();
+          else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+          await sleep(180);
+          break;
+        }
+      }
+    } catch (e) {
+      console.warn('[MCSM] Skipped details for row', i + 1, e);
+    }
+    results.push(rec);
+    console.log(`[MCSM] ${i + 1}/${btns.length}: ${rec.title} | ${rec.timestamp || 'no-ts'} | ${rec.impact}${rec.territories ? ' (' + rec.territories + ')' : ''}`);
+  }
+
+  const out = JSON.stringify({ mcsm_yt_claims: 1, claims: results }, null, 2);
+  try {
+    if (typeof copy === 'function') { copy(out); }
+    else if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(out); }
+    console.log(`%c[MCSM] DONE! Copied ${results.length} claims to clipboard — switch back to MCSM and click "Paste & Preview"!`, 'color:#22c55e;font-weight:bold;font-size:13px');
+  } catch (e) {
+    console.log('[MCSM] Copy this JSON block into MCSM:\nMCSM_CLAIMS_JSON_START\n' + out + '\nMCSM_CLAIMS_JSON_END');
+  }
+})();"""
+
+_STATUS_SEVERITY: dict[str, int] = {
+    STATUS_UNTESTED: 0,
+    STATUS_SAFE: 1,
+    STATUS_CLAIMED: 2,
+    STATUS_REGION_BLOCKED: 3,
+    STATUS_BLOCKED: 4,
+}
+
+
+def parse_yt_timestamp(ts_str: str) -> float | None:
+    """Parse ``MM:SS`` or ``H:MM:SS`` into seconds (or ``None``)."""
+    m = re.match(r"^\s*(\d+):(\d{2})(?::(\d{2}))?\s*$", str(ts_str or ""))
+    if not m:
+        return None
+    a, b, c = int(m.group(1)), int(m.group(2)), m.group(3)
+    if c is None:
+        return float(a * 60 + b)
+    return float(a * 3600 + b * 60 + int(c))
+
+
+def _norm_match_text(s: str) -> str:
+    txt = str(s or "").lower().strip()
+    # Strip leading track numbers like "01. ", "1-07. ", "16- ", "02 "
+    txt = re.sub(r"^\s*\d+(?:-\d+)?\s*[.\-–]\s*", "", txt)
+    # Strip trailing YouTube IDs like [abc12345678]
+    txt = re.sub(r"\[[A-Za-z0-9_-]{8,14}\]", " ", txt)
+    # Normalize unicode quotes/dashes and strip punctuation (keep CJK/letters/digits)
+    txt = re.sub(r"[\"'`“”‘’＂「」『』【】()\[\]{}<>,.!?;:/\\|@#$%^&*+=~–—-]+", " ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
+def _strip_parenthetical(s: str) -> str:
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]|<[^>]*>|「[^」]*」|【[^】]*】", " ", str(s or ""))
+    # Also strip truncated trailing tags like `Remember Me (From The Series "...` or `attack ON titan <Vocal: MIKA KOB...`
+    t = re.sub(r"[\(\[<「【].*$", " ", t)
+    return _norm_match_text(t)
+
+
+def _match_tokens(s: str) -> set[str]:
+    stop = {"the", "a", "an", "of", "in", "to", "for", "and", "from", "ost", "version", "ver", "edit",
+            "full", "length", "tv", "size", "theme", "song", "audio", "official", "video", "lyric",
+            "original", "soundtrack", "series", "music", "feat", "ft"}
+    toks = [w for w in _norm_match_text(s).split() if len(w) >= 2 and w not in stop]
+    return set(toks)
+
+
+def find_latest_tracklist_file() -> str:
+    """Return the most recent Copyright Test Tracklist file (`.json` or `- Tracklist.txt`), or ``''``."""
+    db = load_db()
+    last_v = str(db.get("last_video") or "")
+    if last_v:
+        stem = os.path.splitext(last_v)[0]
+        for cand in (stem + " - Tracklist.json", stem + " - Tracklist.txt"):
+            if os.path.isfile(cand):
+                return cand
+    base_dir = os.path.join(os.path.expanduser("~"), "Documents", "mcsm-copyright-tests")
+    if os.path.isdir(base_dir):
+        cands: list[tuple[float, str]] = []
+        for root, _dirs, files in os.walk(base_dir):
+            for fn in files:
+                low = fn.lower()
+                if low.endswith(" - tracklist.json") or low.endswith(" - tracklist.txt") or low == "all_batches_tracklist.txt":
+                    fp = os.path.join(root, fn)
+                    try:
+                        cands.append((os.path.getmtime(fp), fp))
+                    except OSError:
+                        pass
+        if cands:
+            cands.sort(key=lambda x: x[0], reverse=True)
+            return cands[0][1]
+    return ""
+
+
+def parse_tracklist_file(path: str, *, music_index: dict | None = None) -> list[dict]:
+    """Load entries from a MCSM ``- Tracklist.json`` or ``- Tracklist.txt`` file and resolve local paths."""
+    from . import music_match as mm
+
+    if not path or not os.path.isfile(path):
+        return []
+
+    # Prefer companion .json manifest when available (has exact file paths!)
+    json_path = path if path.lower().endswith(".json") else (os.path.splitext(path)[0] + ".json")
+    entries: list[dict] = []
+    if os.path.isfile(json_path):
+        try:
+            with open(json_path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            raw = doc.get("entries") if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
+            for i, e in enumerate(raw or [], 1):
+                if not isinstance(e, dict):
+                    continue
+                entries.append({
+                    "index": int(e.get("index") or i),
+                    "path": str(e.get("path") or ""),
+                    "title": str(e.get("title") or "").strip(),
+                    "folder": str(e.get("folder") or "").strip(),
+                    "start_sec": float(e.get("start_sec") or 0.0),
+                    "end_sec": float(e.get("end_sec") or 0.0),
+                })
+        except (OSError, ValueError):
+            entries = []
+
+    if not entries:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError:
+            return []
+        ts_head_re = re.compile(r"^\s*(\d+:\d{2}(?::\d{2})?)\s+(.+?)\s*$")
+        ts_tail_re = re.compile(r"\s+\[(\d+:\d{2}(?::\d{2})?)[–—-](\d+:\d{2}(?::\d{2})?)\]\s*$")
+        for line in lines:
+            m = ts_head_re.match(line)
+            if not m:
+                continue
+            start_s = parse_yt_timestamp(m.group(1))
+            if start_s is None:
+                continue
+            rest = m.group(2).strip()
+            end_s = start_s + 60.0
+            mt = ts_tail_re.search(rest)
+            if mt:
+                s2 = parse_yt_timestamp(mt.group(1))
+                e2 = parse_yt_timestamp(mt.group(2))
+                if s2 is not None:
+                    start_s = s2
+                if e2 is not None:
+                    end_s = e2
+                rest = rest[: mt.start()].strip()
+            title, folder = rest, ""
+            if rest.endswith(")") and "  (" in rest:
+                t_part, f_part = rest.rsplit("  (", 1)
+                title = t_part.strip()
+                folder = f_part[:-1].strip()
+            entries.append({
+                "index": len(entries) + 1,
+                "path": "",
+                "title": title,
+                "folder": folder,
+                "start_sec": start_s,
+                "end_sec": end_s,
+            })
+
+    # Resolve any missing paths against music_index + current queue
+    need_resolve = any(not (e.get("path") and os.path.isfile(e["path"])) for e in entries)
+    if need_resolve:
+        idx = music_index if music_index is not None else mm.load_index()
+        by_tf: dict[tuple[str, str], str] = {}
+        by_t: dict[str, str] = {}
+        by_norm: dict[str, str] = {}
+        cand_paths: list[str] = []
+        for tr in (idx.get("tracks") or {}).values():
+            p = str(tr.get("path") or "")
+            if p:
+                cand_paths.append(p)
+        for p in get_queue():
+            cand_paths.append(p)
+        for p in cand_paths:
+            ct = clean_song_title(p).lower()
+            fld = os.path.basename(os.path.dirname(p)).lower()
+            by_tf.setdefault((ct, fld), p)
+            by_t.setdefault(ct, p)
+            nt = _norm_match_text(ct)
+            if nt:
+                by_norm.setdefault(nt, p)
+        for e in entries:
+            if e.get("path") and os.path.isfile(e["path"]):
+                continue
+            ct = e["title"].lower()
+            fld = e["folder"].lower()
+            found = by_tf.get((ct, fld)) or by_t.get(ct) or by_norm.get(_norm_match_text(ct)) or ""
+            if found:
+                e["path"] = found
+
+    use_h = any(e["end_sec"] >= 3600 for e in entries)
+    for e in entries:
+        e["start_label"] = format_yt_timestamp(e["start_sec"], use_hours=use_h)
+        e["end_label"] = format_yt_timestamp(e["end_sec"], use_hours=use_h)
+    return entries
+
+
+def classify_yt_impact(impact_text: str) -> str:
+    """Map YouTube Studio claim impact text to ``blocked``, ``region_blocked``, or ``claimed``."""
+    low = str(impact_text or "").lower()
+    if any(k in low for k in ("globally", "all territories", "worldwide", "cannot be seen", "blocked everywhere")):
+        return STATUS_BLOCKED
+    if any(k in low for k in ("some territories", "certain territories", "some countries", "partially blocked")):
+        return STATUS_REGION_BLOCKED
+    return STATUS_CLAIMED
+
+
+def parse_youtube_claims_input(raw_text: str) -> list[dict]:
+    """Parse either MCSM Extractor JSON OR raw Ctrl+A/Ctrl+C text from YouTube Studio Claim overview/details."""
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return []
+
+    # 1. Try JSON format (from YOUTUBE_STUDIO_EXTRACTOR_JS)
+    m_wrap = re.search(r"MCSM_CLAIMS_JSON_START\s*(\{.*?\}|\[.*?\])\s*MCSM_CLAIMS_JSON_END", txt, re.S)
+    json_blob = m_wrap.group(1) if m_wrap else (txt if txt.startswith(("{", "[")) else "")
+    if json_blob:
+        try:
+            data = json.loads(json_blob)
+            raw_list = data.get("claims") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            out: list[dict] = []
+            for item in raw_list or []:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                artist = str(item.get("artist") or "").strip()
+                impact = str(item.get("impact") or "").strip()
+                ts_raw = str(item.get("timestamp") or "").strip()
+                terr = str(item.get("territories") or "").strip()
+                st = str(item.get("status") or "").strip()
+                if st not in (STATUS_CLAIMED, STATUS_REGION_BLOCKED, STATUS_BLOCKED):
+                    st = classify_yt_impact(impact)
+                s_sec, e_sec = None, None
+                m_ts = re.search(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[–—-]\s*(\d{1,2}:\d{2}(?::\d{2})?)", ts_raw)
+                if m_ts:
+                    s_sec = parse_yt_timestamp(m_ts.group(1))
+                    e_sec = parse_yt_timestamp(m_ts.group(2))
+                elif ts_raw:
+                    s_sec = parse_yt_timestamp(ts_raw)
+                    e_sec = s_sec
+                if title or s_sec is not None:
+                    out.append({
+                        "title": title,
+                        "artist": artist,
+                        "impact": impact,
+                        "status": st,
+                        "start_sec": s_sec,
+                        "end_sec": e_sec,
+                        "timestamp": ts_raw,
+                        "territories": terr,
+                    })
+            if out:
+                return out
+        except ValueError:
+            pass
+
+    # 2. Try single Claim Details paste ("Claim: BRAVE NEW WORLD" + "Found in\n2:02:32 – 2:03:31")
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    if any(ln.lower().startswith("claim:") for ln in lines[:5]) and any("found in" in ln.lower() for ln in lines[:20]):
+        title = ""
+        for ln in lines[:5]:
+            if ln.lower().startswith("claim:"):
+                title = ln.split(":", 1)[1].strip()
+                break
+        s_sec, e_sec, ts_raw = None, None, ""
+        for i, ln in enumerate(lines):
+            if ln.lower() == "found in" and i + 1 < len(lines):
+                ts_raw = lines[i + 1]
+                m_ts = re.search(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[–—-]\s*(\d{1,2}:\d{2}(?::\d{2})?)", ts_raw)
+                if m_ts:
+                    s_sec = parse_yt_timestamp(m_ts.group(1))
+                    e_sec = parse_yt_timestamp(m_ts.group(2))
+                break
+        full_low = txt.lower()
+        terr = ""
+        for i, ln in enumerate(lines):
+            if "blocking the video in these territories" in ln.lower() and i + 1 < len(lines):
+                terr = lines[i + 1]
+                break
+        if title or s_sec is not None:
+            return [{
+                "title": title,
+                "artist": "",
+                "impact": "Blocked in all territories" if "all territories" in full_low else (
+                    "Blocked in some territories" if "some territories" in full_low else "No impact on your video."
+                ),
+                "status": classify_yt_impact(txt),
+                "start_sec": s_sec,
+                "end_sec": e_sec,
+                "timestamp": ts_raw,
+                "territories": terr,
+            }]
+
+    # 3. Parse raw Ctrl+A / Ctrl+C text from YouTube Studio's Claim overview table!
+    impact_re = re.compile(
+        r"(no impact on your video|blocking the video in some territories|blocking the video globally|"
+        r"blocked in some territories|blocked in all territories|video cannot be seen|partially blocked|"
+        r"video ineligible|audio muted|monetiz|ad revenue)",
+        re.I,
+    )
+    ignore_lines = {
+        "claim overview", "what happened", "your video", "claim", "type", "view details", "take action",
+        "copyright", "audio", "melody or lyrics", "audiovisual", "visual", "video",
+        "no impact on the channel", "this isn't a copyright strike",
+        "video blocked in some territories", "video blocked in all territories",
+        "this is the result of one or more claims", "copyright-protected content was found on this video",
+        "send feedback", "close",
+    }
+    ts_re = re.compile(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[–—-]\s*(\d{1,2}:\d{2}(?::\d{2})?)")
+
+    claims: list[dict] = []
+    buf: list[str] = []
+    for ln in lines:
+        low = ln.lower()
+        if low.startswith("video:") or low.startswith("copyright test ") or low.startswith("copyright –") or low.startswith("copyright -"):
+            continue
+        if impact_re.search(ln) and not low.startswith("video blocked in") and not low.startswith("no impact on the channel"):
+            # Flush preceding buffer as a claim row
+            clean_buf = [b for b in buf if b.lower() not in ignore_lines and not b.lower().startswith("video:") and not b.lower().startswith("copyright")]
+            if clean_buf:
+                title = clean_buf[0]
+                artist = clean_buf[1] if len(clean_buf) >= 2 and not ts_re.search(clean_buf[1]) else ""
+                s_sec, e_sec, ts_raw = None, None, ""
+                for b in clean_buf:
+                    mt = ts_re.search(b)
+                    if mt:
+                        ts_raw = mt.group(0)
+                        s_sec = parse_yt_timestamp(mt.group(1))
+                        e_sec = parse_yt_timestamp(mt.group(2))
+                        break
+                claims.append({
+                    "title": title,
+                    "artist": artist,
+                    "impact": ln,
+                    "status": classify_yt_impact(ln),
+                    "start_sec": s_sec,
+                    "end_sec": e_sec,
+                    "timestamp": ts_raw,
+                    "territories": "",
+                })
+            buf = []
+            continue
+        if low in ("view details", "take action"):
+            buf = []
+            continue
+        if low not in ignore_lines:
+            buf.append(ln)
+    return claims
+
+
+def _title_match_score(claim_title: str, claim_artist: str, track_title: str, track_path: str = "") -> float:
+    """Return 0.0..1.0 similarity between a YouTube Studio claim and a local track title."""
+    ct_raw = str(claim_title or "").strip().rstrip("….")
+    ca_raw = str(claim_artist or "").strip().rstrip("….")
+    tt_raw = str(track_title or "").strip()
+    if not ct_raw or not tt_raw:
+        return 0.0
+
+    ct = _norm_match_text(ct_raw)
+    ct_base = _strip_parenthetical(ct_raw)
+    tt = _norm_match_text(tt_raw)
+    tt_base = _strip_parenthetical(tt_raw)
+    tp = _norm_match_text(os.path.splitext(os.path.basename(track_path))[0]) if track_path else ""
+
+    if not ct or not tt:
+        return 0.0
+    if ct == tt or (ct_base and ct_base == tt_base):
+        return 1.0
+    # Prefix match for truncated YouTube Studio titles like `Remember Me (From The Series "...`
+    if len(ct) >= 8 and (tt.startswith(ct) or ct.startswith(tt)):
+        return 0.96
+    if len(ct_base) >= 5 and (ct_base in tt or ct_base in tp):
+        return 0.92
+    if len(tt_base) >= 5 and tt_base in ct:
+        return 0.90
+
+    # Token overlap (title + optional artist boost)
+    c_toks = _match_tokens(ct_base or ct)
+    t_toks = _match_tokens(tt + " " + tp)
+    if not c_toks or not t_toks:
+        # CJK / non-space substring fallback (e.g. `孤独`)
+        if len(ct_base or ct) >= 2 and ((ct_base or ct) in tt or (ct_base or ct) in tp):
+            return 0.88
+        return 0.0
+    inter = c_toks & t_toks
+    if not inter:
+        return 0.0
+    cov_c = len(inter) / len(c_toks)
+    cov_t = len(inter) / len(t_toks)
+    score = 0.70 * cov_c + 0.30 * cov_t
+    if ca_raw:
+        a_toks = _match_tokens(ca_raw)
+        if a_toks and (a_toks & _match_tokens(tt + " " + tp + " " + os.path.basename(os.path.dirname(track_path)))):
+            score = min(0.99, score + 0.14)
+    # Require either >=2 shared tokens OR strong single-token coverage on short distinct titles
+    if len(inter) == 1 and len(c_toks) > 1 and cov_c < 0.6:
+        score *= 0.6
+    return round(score, 3)
+
+
+def match_claims_to_tracklist(
+    claims: list[dict],
+    tracklist: list[dict],
+    *,
+    mark_unclaimed_safe: bool = True,
+    only_untested: bool = False,
+    db: dict | None = None,
+) -> dict:
+    """Match parsed YouTube Studio claims against a Copyright Test tracklist and build a preview plan."""
+    cdb = db if db is not None else load_db()
+    rows: list[dict] = []
+    for e in tracklist:
+        p = str(e.get("path") or "")
+        key = p or str(e.get("title") or "")
+        old = get_status(key, cdb)
+        rows.append({
+            "index": int(e.get("index") or (len(rows) + 1)),
+            "start_sec": float(e.get("start_sec") or 0.0),
+            "end_sec": float(e.get("end_sec") or 0.0),
+            "start_label": str(e.get("start_label") or format_yt_timestamp(float(e.get("start_sec") or 0.0))),
+            "title": str(e.get("title") or ""),
+            "folder": str(e.get("folder") or ""),
+            "path": p,
+            "old_status": old["status"],
+            "old_label": old["label"],
+            "new_status": STATUS_SAFE if mark_unclaimed_safe else old["status"],
+            "note": "",
+            "match_source": "Unclaimed in batch" if mark_unclaimed_safe else "No claim",
+            "claim_title": "",
+            "matched_claims": [],
+            "apply": True,
+        })
+
+    unmatched_claims: list[dict] = []
+    for cl in claims:
+        best_row: dict | None = None
+        best_reason = ""
+
+        # 1. Exact timestamp match (bulletproof!)
+        s_sec = cl.get("start_sec")
+        e_sec = cl.get("end_sec")
+        if s_sec is not None:
+            mid = ((float(s_sec) + float(e_sec)) / 2.0) if e_sec is not None else (float(s_sec) + 2.0)
+            for r in rows:
+                if (r["start_sec"] - 2.0) <= mid <= (r["end_sec"] + 2.0):
+                    best_row = r
+                    best_reason = f"Timestamp {cl.get('timestamp') or format_yt_timestamp(float(s_sec))}"
+                    break
+            if best_row is None and rows:
+                # Fallback: closest overlap with [start_sec, end_sec]
+                best_ov = 0.0
+                c_end = float(e_sec) if e_sec is not None else float(s_sec) + 5.0
+                for r in rows:
+                    ov = min(c_end, r["end_sec"]) - max(float(s_sec), r["start_sec"])
+                    if ov > best_ov:
+                        best_ov = ov
+                        best_row = r
+                        best_reason = f"Timestamp {cl.get('timestamp') or format_yt_timestamp(float(s_sec))}"
+
+        # 2. Smart fuzzy title + artist match
+        if best_row is None:
+            best_sc = 0.0
+            for r in rows:
+                sc = _title_match_score(cl.get("title") or "", cl.get("artist") or "", r["title"], r["path"])
+                if sc > best_sc:
+                    best_sc = sc
+                    best_row = r
+            if best_sc >= 0.62 and best_row is not None:
+                best_reason = f"Exact title" if best_sc >= 0.95 else f"Title match ({int(best_sc * 100)}%)"
+            else:
+                best_row = None
+
+        if best_row is None:
+            unmatched_claims.append(cl)
+            continue
+
+        best_row["matched_claims"].append(cl)
+        cl_st = cl.get("status") or STATUS_CLAIMED
+        cur_st = best_row["new_status"] if best_row["claim_title"] else STATUS_UNTESTED
+        if _STATUS_SEVERITY.get(cl_st, 0) >= _STATUS_SEVERITY.get(cur_st, 0):
+            best_row["new_status"] = cl_st
+            terr = str(cl.get("territories") or "").strip()
+            if cl_st == STATUS_REGION_BLOCKED:
+                best_row["note"] = terr or best_row["note"] or "Some territories"
+            elif cl_st == STATUS_CLAIMED and not best_row["note"]:
+                best_row["note"] = str(cl.get("title") or "")[:80]
+            best_row["claim_title"] = str(cl.get("title") or "")
+            best_row["match_source"] = best_reason
+
+    summary = {"safe": 0, "claimed": 0, "region_blocked": 0, "blocked": 0, "skipped": 0,
+               "unmatched": len(unmatched_claims), "missing_path": 0}
+    for r in rows:
+        if not r["path"]:
+            summary["missing_path"] += 1
+        if only_untested and r["old_status"] != STATUS_UNTESTED:
+            r["apply"] = False
+        elif not r["claim_title"] and not mark_unclaimed_safe:
+            r["apply"] = False
+        if r["apply"] and r["new_status"] in summary:
+            summary[r["new_status"]] += 1
+        else:
+            summary["skipped"] += 1
+
+    return {"rows": rows, "unmatched_claims": unmatched_claims, "summary": summary}
+
+
+def apply_imported_verdicts(rows: list[dict]) -> dict:
+    """Persist all selected verdict rows in one atomic write to ``music_copyright.json``."""
+    db = load_db()
+    statuses = db.setdefault("statuses", {})
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    counts = {"applied": 0, "safe": 0, "claimed": 0, "region_blocked": 0, "blocked": 0, "skipped": 0}
+    for r in rows:
+        if not r.get("apply"):
+            counts["skipped"] += 1
+            continue
+        target = str(r.get("path") or r.get("title") or "").strip()
+        st = str(r.get("new_status") or "")
+        if not target or st not in STATUS_LABELS or st == STATUS_UNTESTED:
+            counts["skipped"] += 1
+            continue
+        note = str(r.get("note") or "").strip()[:200]
+        rec = {
+            "status": st,
+            "note": note,
+            "name": os.path.basename(target),
+            "updated": now_iso,
+        }
+        k_full = _norm_key(target)
+        k_base = _base_key(target)
+        if k_full:
+            statuses[k_full] = rec
+        if k_base:
+            statuses[k_base] = rec
+        counts["applied"] += 1
+        if st in counts:
+            counts[st] += 1
+    save_db(db)
+    return counts

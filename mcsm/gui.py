@@ -298,6 +298,12 @@ BUTTON_TIPS = {
     "↩ Undo Last Move": "Revert the most recent in-place Move organization cleanly back to every song's original folder.",
     "📂 Open Organized Folder": "Open the organized music folder in Windows Explorer.",
     "⏹ Cancel": "Immediately cancel the currently running process (stops ffmpeg, yt-dlp, scans, and batch jobs right away and cleans up temporary files).",
+    "📥 Import YT Claims…": "Automatically import YouTube Studio's Claim overview results (either plain Ctrl+A/Ctrl+C text or exact 1-click Console Extractor JSON) to mark Safe, Claimed (OK), Region-Blocked, and Blocked for an entire batch in 1 click!",
+    "Browse Tracklist…": "Pick a companion Copyright Test '- Tracklist.txt' or '- Tracklist.json' file from disk.",
+    "📋 Copy Studio Script": "Copy the 1-click YouTube Studio Extractor script to your clipboard — paste it in YouTube Studio's browser console (F12 -> Console) on Claim overview to auto-grab exact timestamps and blocked countries for every claim!",
+    "📋 Paste & Preview": "Paste YouTube Studio claims from your clipboard and immediately match them against your batch tracklist.",
+    "🔍 Parse & Preview": "Parse the pasted YouTube Studio text or JSON and preview every matched verdict before saving.",
+    "✅ Apply All Verdicts": "Save every checked verdict in the preview table to MCSM's copyright database in 1 click.",
 }
 
 _DARK_ACTIVE = False
@@ -5070,6 +5076,13 @@ class App(ttk.Frame):
         foot.grid(row=3, column=0, sticky="ew")
         ttk.Button(foot, text="Copy Tracklist", command=lambda: _copy_tl()).pack(side="left", padx=(0, 5))
         ttk.Button(foot, text="Open YouTube Studio", command=lambda: webbrowser.open(cpy.YOUTUBE_UPLOAD_URL)).pack(side="left", padx=(0, 5))
+        ttk.Button(
+            foot, text="📥 Import YT Claims…",
+            command=lambda: self._open_import_claims_dialog(
+                parent=win,
+                on_applied=lambda _cnt: (_refresh_all(), on_status_change() if on_status_change else None),
+            ),
+        ).pack(side="left", padx=(0, 5))
         ttk.Button(foot, text="Open Web Tool", command=lambda: webbrowser.open(cpy.WEB_TOOL_URL)).pack(side="left", padx=(0, 10))
         status_var = tk.StringVar(value="")
         ttk.Label(foot, textvariable=status_var, foreground=pal.get("muted", "#5b687c")).pack(side="left", fill="x", expand=True)
@@ -5937,6 +5950,325 @@ class App(ttk.Frame):
         _refresh_cats()
         _refresh_all()
         add_button_tips(win)
+
+    def _open_import_claims_dialog(self, *, parent=None, on_applied=None) -> None:
+        """Automatically import YouTube Studio Claim overview / Extractor JSON verdicts for an entire batch."""
+        from . import copyright_test as cpy, music_match as mm
+
+        par = parent or self.root
+        iwin = tk.Toplevel(par)
+        iwin.title("Import YouTube Studio Claims — Auto-Mark Entire Batch")
+        iwin.geometry("1100x740")
+        iwin.minsize(920, 620)
+        iwin.transient(par)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        iwin.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(iwin, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=1)
+
+        # ── Step 1: Companion Tracklist picker ──
+        s1 = ttk.LabelFrame(outer, text="1. Copyright Test Tracklist (auto-loads your latest test video)", padding=8)
+        s1.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        s1.columnconfigure(1, weight=1)
+
+        tl_path_var = tk.StringVar(value=cpy.find_latest_tracklist_file())
+        tl_info_var = tk.StringVar(value="")
+        ttk.Label(s1, text="Tracklist file:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ttk.Entry(s1, textvariable=tl_path_var).grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+        state: dict = {"index": mm.load_index(), "tracklist": [], "rows": [], "unmatched": []}
+
+        def _load_tl() -> None:
+            p = tl_path_var.get().strip()
+            tl = cpy.parse_tracklist_file(p, music_index=state["index"]) if p else []
+            state["tracklist"] = tl
+            resolved = sum(1 for e in tl if e.get("path"))
+            if tl:
+                tl_info_var.set(f"Loaded {len(tl)} songs from tracklist ({resolved}/{len(tl)} matched to local files).")
+            elif p:
+                tl_info_var.set("No tracklist entries found in that file — pick a MCSM '- Tracklist.txt' or '- Tracklist.json'.")
+            else:
+                tl_info_var.set("No tracklist found yet — click 'Browse Tracklist…' to pick one.")
+
+        def _browse_tl() -> None:
+            init_d = os.path.join(_documents_dir(), "mcsm-copyright-tests")
+            if not os.path.isdir(init_d):
+                init_d = _documents_dir()
+            fp = filedialog.askopenfilename(
+                parent=iwin,
+                title="Select Copyright Test Tracklist",
+                initialdir=init_d,
+                filetypes=[("Tracklist files", "*.json;*.txt"), ("All files", "*.*")],
+            )
+            if fp:
+                tl_path_var.set(fp)
+                _load_tl()
+                if raw_txt.get("1.0", "end").strip():
+                    _parse_preview()
+
+        ttk.Button(s1, text="Browse Tracklist…", command=_browse_tl).grid(row=0, column=2)
+        ttk.Label(s1, textvariable=tl_info_var, foreground=pal.get("muted", "#5b687c")).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0)
+        )
+
+        # ── Step 2: Paste YouTube Studio output (Fast Ctrl+A/Ctrl+C OR Exact Studio Extractor Script) ──
+        s2 = ttk.LabelFrame(
+            outer,
+            text="2. Paste YouTube Studio Claim Overview (Fast: Ctrl+A -> Ctrl+C on Claim overview  |  Exact + Countries: Copy Studio Script -> F12 Console -> Enter)",
+            padding=8,
+        )
+        s2.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        s2.columnconfigure(0, weight=1)
+
+        s2_bar = ttk.Frame(s2)
+        s2_bar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+
+        mark_safe_var = tk.BooleanVar(value=True)
+        only_untested_var = tk.BooleanVar(value=False)
+
+        def _copy_studio_script() -> None:
+            iwin.clipboard_clear()
+            iwin.clipboard_append(cpy.YOUTUBE_STUDIO_EXTRACTOR_JS)
+            sum_var.set(
+                "Copied Studio Extractor Script! In YouTube Studio -> Claim overview, press F12 -> Console, "
+                "paste & press Enter (type 'allow pasting' first if Chrome asks). When it says DONE, click '📋 Paste & Preview'!"
+            )
+
+        def _paste_and_preview() -> None:
+            try:
+                clip = iwin.clipboard_get()
+            except Exception:
+                clip = ""
+            if not clip.strip():
+                messagebox.showinfo(APP_NAME, "Your clipboard is empty. Copy YouTube Studio's Claim overview (or run the Studio Script) first.", parent=iwin)
+                return
+            raw_txt.delete("1.0", "end")
+            raw_txt.insert("1.0", clip)
+            _parse_preview()
+
+        ttk.Button(s2_bar, text="📋 Copy Studio Script", command=_copy_studio_script).pack(side="left", padx=(0, 5))
+        ttk.Button(s2_bar, text="📋 Paste & Preview", command=_paste_and_preview).pack(side="left", padx=(0, 5))
+        ttk.Button(s2_bar, text="🔍 Parse & Preview", command=lambda: _parse_preview()).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(s2_bar, text="Mark remaining unclaimed songs as ✅ Safe", variable=mark_safe_var, command=lambda: _parse_preview() if state["rows"] else None).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(s2_bar, text="Only update Untested songs", variable=only_untested_var, command=lambda: _parse_preview() if state["rows"] else None).pack(side="left")
+
+        raw_txt = tk.Text(
+            s2, height=6, wrap="word", font=("Consolas", 9),
+            bg=pal.get("field", "#ffffff"), fg=pal.get("fg", "#1f2328"),
+            insertbackground=pal.get("fg", "#1f2328"),
+        )
+        raw_txt.grid(row=1, column=0, sticky="ew")
+
+        # ── Step 3: Match Preview Table ──
+        s3 = ttk.LabelFrame(
+            outer,
+            text="3. Preview Matched Verdicts (Double-click row to toggle Apply · Right-click row to override verdict)",
+            padding=6,
+        )
+        s3.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        s3.columnconfigure(0, weight=1)
+        s3.rowconfigure(0, weight=1)
+
+        ptree = ttk.Treeview(
+            s3,
+            columns=("apply", "num", "ts", "local", "claim", "old", "new", "note", "how"),
+            show="headings",
+            selectmode="extended",
+        )
+        for cid, hd, w, anc, st in (
+            ("apply", "Apply", 46, "center", False),
+            ("num", "#", 34, "center", False),
+            ("ts", "Time", 66, "center", False),
+            ("local", "Local Song", 240, "w", True),
+            ("claim", "Matched YouTube Claim", 180, "w", True),
+            ("old", "Old Verdict", 95, "center", False),
+            ("new", "New Verdict", 125, "center", False),
+            ("note", "Note / Countries", 125, "w", False),
+            ("how", "Match Method", 120, "w", False),
+        ):
+            ptree.heading(cid, text=hd)
+            ptree.column(cid, width=w, anchor=anc, stretch=st)
+        ptree.grid(row=0, column=0, sticky="nsew")
+        psb = ttk.Scrollbar(s3, orient="vertical", command=ptree.yview)
+        psb.grid(row=0, column=1, sticky="ns")
+        ptree.configure(yscrollcommand=psb.set)
+
+        if _DARK_ACTIVE:
+            ptree.tag_configure("st_blocked", foreground="#f87171")
+            ptree.tag_configure("st_region_blocked", foreground="#fb923c")
+            ptree.tag_configure("st_claimed", foreground="#facc15")
+            ptree.tag_configure("st_safe", foreground="#4ade80")
+            ptree.tag_configure("st_skip", foreground="#64748b")
+        else:
+            ptree.tag_configure("st_blocked", foreground="#b91c1c")
+            ptree.tag_configure("st_region_blocked", foreground="#c2410c")
+            ptree.tag_configure("st_claimed", foreground="#92400e")
+            ptree.tag_configure("st_safe", foreground="#15803d")
+            ptree.tag_configure("st_skip", foreground="#6b7280")
+
+        unmatched_var = tk.StringVar(value="")
+        ttk.Label(s3, textvariable=unmatched_var, foreground=pal.get("accent", "#b45309")).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+
+        # ── Footer ──
+        ifoot = ttk.Frame(outer)
+        ifoot.grid(row=3, column=0, sticky="ew")
+        sum_var = tk.StringVar(value="Paste YouTube Studio claims above (or click '📋 Copy Studio Script') then click '🔍 Parse & Preview'.")
+        ttk.Label(ifoot, textvariable=sum_var, font=("Segoe UI", 9, "bold")).pack(side="left", fill="x", expand=True, padx=(0, 8))
+        apply_btn = ttk.Button(ifoot, text="✅ Apply All Verdicts", state="disabled", command=lambda: _apply_all())
+        apply_btn.pack(side="right", padx=(6, 0))
+        ttk.Button(ifoot, text="Close", command=iwin.destroy).pack(side="right")
+
+        def _render_preview_tree() -> None:
+            ptree.delete(*ptree.get_children())
+            counts = {"safe": 0, "claimed": 0, "region_blocked": 0, "blocked": 0, "skipped": 0}
+            for i, r in enumerate(state["rows"]):
+                st = r.get("new_status") or ""
+                lbl = cpy.STATUS_LABELS.get(st, "Untested")
+                if st == cpy.STATUS_REGION_BLOCKED and r.get("note"):
+                    lbl = f"🌍 Blocked: {r['note'][:18]}"
+                tag = f"st_{st}" if (r.get("apply") and st) else "st_skip"
+                ptree.insert(
+                    "", "end", iid=str(i), tags=(tag,),
+                    values=(
+                        "☑" if r.get("apply") else "☐",
+                        r["index"],
+                        r["start_label"],
+                        r["title"],
+                        r.get("claim_title") or "—",
+                        r.get("old_label") or "Untested",
+                        lbl,
+                        r.get("note") or "",
+                        r.get("match_source") or "",
+                    ),
+                )
+                if r.get("apply") and st in counts:
+                    counts[st] += 1
+                else:
+                    counts["skipped"] += 1
+            total_apply = counts["safe"] + counts["claimed"] + counts["region_blocked"] + counts["blocked"]
+            sum_var.set(
+                f"Ready to apply {total_apply}:  "
+                f"{counts['safe']} ✅ Safe  ·  {counts['claimed']} ⚠ Claimed (OK)  ·  "
+                f"{counts['region_blocked']} 🌍 Region-Blocked  ·  {counts['blocked']} 🚫 Blocked"
+                + (f"  ({counts['skipped']} skipped)" if counts["skipped"] else "")
+            )
+            apply_btn.configure(state="normal" if total_apply > 0 else "disabled")
+            unm = state.get("unmatched") or []
+            if unm:
+                preview_u = ", ".join(f"{c.get('title') or '?'} [{cpy.STATUS_LABELS.get(c.get('status') or '', '')}]" for c in unm[:5])
+                more = f" (+{len(unm) - 5} more)" if len(unm) > 5 else ""
+                unmatched_var.set(
+                    f"⚠ {len(unm)} claim(s) didn't match by title alone (use '📋 Copy Studio Script' for 100% timestamp matching): {preview_u}{more}"
+                )
+            else:
+                unmatched_var.set("")
+
+        def _parse_preview() -> None:
+            if not state["tracklist"]:
+                _load_tl()
+            if not state["tracklist"]:
+                messagebox.showinfo(APP_NAME, "Load a Copyright Test Tracklist first (Step 1).", parent=iwin)
+                return
+            raw = raw_txt.get("1.0", "end").strip()
+            claims = cpy.parse_youtube_claims_input(raw) if raw else []
+            if not raw and not messagebox.askyesno(
+                APP_NAME,
+                "No claims pasted — did YouTube Studio show 'No issues found' for this entire video?\n\n"
+                "Click Yes to preview marking all songs in this tracklist as ✅ Safe.",
+                parent=iwin,
+            ):
+                return
+            res = cpy.match_claims_to_tracklist(
+                claims,
+                state["tracklist"],
+                mark_unclaimed_safe=bool(mark_safe_var.get()),
+                only_untested=bool(only_untested_var.get()),
+            )
+            state["rows"] = res["rows"]
+            state["unmatched"] = res["unmatched_claims"]
+            _render_preview_tree()
+
+        def _toggle_row(_ev=None) -> None:
+            for iid in ptree.selection():
+                idx = int(iid)
+                if 0 <= idx < len(state["rows"]):
+                    state["rows"][idx]["apply"] = not state["rows"][idx]["apply"]
+            _render_preview_tree()
+
+        def _override_sel(new_st: str, skip: bool = False) -> None:
+            sel = ptree.selection()
+            if not sel:
+                return
+            note_val = None
+            if new_st == cpy.STATUS_REGION_BLOCKED and not skip:
+                note_val = simpledialog.askstring(
+                    APP_NAME, "Blocked countries / territories (e.g. Japan, Russia):",
+                    initialvalue=state["rows"][int(sel[0])].get("note") or "",
+                    parent=iwin,
+                )
+                if note_val is None:
+                    return
+            for iid in sel:
+                idx = int(iid)
+                if 0 <= idx < len(state["rows"]):
+                    if skip:
+                        state["rows"][idx]["apply"] = False
+                    else:
+                        state["rows"][idx]["apply"] = True
+                        state["rows"][idx]["new_status"] = new_st
+                        if note_val is not None:
+                            state["rows"][idx]["note"] = note_val.strip()
+                        state["rows"][idx]["match_source"] = "Manual override"
+            _render_preview_tree()
+
+        def _show_pmenu(ev) -> None:
+            iid = ptree.identify_row(ev.y)
+            if iid and iid not in ptree.selection():
+                ptree.selection_set(iid)
+            if not ptree.selection():
+                return
+            m = tk.Menu(iwin, tearoff=0)
+            m.add_command(label="✅ Set Safe", command=lambda: _override_sel(cpy.STATUS_SAFE))
+            m.add_command(label="⚠ Set Claimed (OK)", command=lambda: _override_sel(cpy.STATUS_CLAIMED))
+            m.add_command(label="🌍 Set Region-Blocked…", command=lambda: _override_sel(cpy.STATUS_REGION_BLOCKED))
+            m.add_command(label="🚫 Set Blocked", command=lambda: _override_sel(cpy.STATUS_BLOCKED))
+            m.add_separator()
+            m.add_command(label="☐ Skip / Don't Change", command=lambda: _override_sel("", skip=True))
+            try:
+                m.tk_popup(ev.x_root, ev.y_root)
+            finally:
+                m.grab_release()
+
+        def _apply_all() -> None:
+            if not state["rows"]:
+                return
+            cnt = cpy.apply_imported_verdicts(state["rows"])
+            if on_applied:
+                try:
+                    on_applied(cnt)
+                except Exception:
+                    pass
+            messagebox.showinfo(
+                APP_NAME,
+                f"Saved {cnt['applied']} song verdict(s)!\n\n"
+                f"• ✅ Safe: {cnt['safe']}\n"
+                f"• ⚠ Claimed (OK): {cnt['claimed']}\n"
+                f"• 🌍 Region-Blocked: {cnt['region_blocked']}\n"
+                f"• 🚫 Blocked: {cnt['blocked']}\n"
+                + (f"• Skipped: {cnt['skipped']}\n" if cnt["skipped"] else ""),
+                parent=iwin,
+            )
+            iwin.destroy()
+
+        ptree.bind("<Double-1>", _toggle_row)
+        ptree.bind("<Button-3>", _show_pmenu)
+        _load_tl()
+        add_button_tips(iwin)
 
     def _open_playlist_import_dialog(self, *, parent=None, target_vibe: str = "auto", on_imported=None) -> None:
         """Pull a YouTube Music / YouTube playlist, find which songs are good montage options, and let the user pick & download."""
