@@ -9512,6 +9512,20 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 include_peaceful_outro=True, auto_pick_songs=False, panels=[], moments=[],
             )
             self.assertTrue(any(it["kind"] == mp_mod.KIND_DISCORD and "Day #6000" in it["title"] for it in p_disc["items"]))
+
+            # Real recordings only mode excludes unrecorded moments, Discord placeholders & custom cards
+            p_rec_only = mp_mod.auto_build_plan(
+                name="2026 Real Only", year="2026", world_dir=wdir,
+                include_existing=False, include_moments=True, max_moments=5,
+                include_discord=True, include_peaceful_outro=True, recorded_only=True,
+                auto_pick_songs=False, panels=[],
+                moments=[
+                    {"id": "m_rec", "title": "Recorded Moment", "start": 1779650000000, "end": 1779650030000, "score": 40.0, "recordings": [{"path": "x.zip"}]},
+                    {"id": "m_norec", "title": "Unrecorded Moment", "start": 1779650100000, "end": 1779650130000, "score": 99.0, "recordings": []},
+                ],
+            )
+            self.assertEqual([it["title"] for it in p_rec_only["items"]], ["Recorded Moment"])
+            self.assertTrue(all(it["kind"] not in (mp_mod.KIND_DISCORD, mp_mod.KIND_CUSTOM) for it in p_rec_only["items"]))
         finally:
             if old_dir is None:
                 os.environ.pop("MCSM_MASTER_PLANS_DIR", None)

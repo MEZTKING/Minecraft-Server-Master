@@ -26,6 +26,8 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Master Plan `🎥 Real recordings only` Auto-Build Mode (`mcsm/masterplan.py`, `mcsm/gui.py`)**:
+    - Added `recorded_only: bool = False` to `auto_build_plan` and a **`🎥 Real recordings only`** toggle (enabled by default, with Year defaulting to separate `2025` or `2026`) in `✨ Auto-Build Draft…` so generated montage plans strictly include only real Minecraft recordings (`existing_edit` + recorded `moment`) and exclude unrecorded moments, Discord collages, and custom placeholders.
   - **App-Wide Undo & Redo (`mcsm/gui.py`)**:
     - Added top-bar **`↩ Undo`** and **`↪ Redo`** buttons (next to `🌙 Dark mode` and `Guide & Hotkeys`) plus global **`Ctrl+Z`** (Undo) and **`Ctrl+Y` / `Ctrl+Shift+Z`** (Redo) shortcuts (80-step history, automatically ignored while typing inside text/entry fields so native text undo is preserved).
     - Covers **Master Plan** (every shot edit, bulk move/reorder, Act add/rename/merge/reorder/delete/auto-number, song swaps, lock toggle, plan rename, overwrite auto-build, and restoring deleted plans), **Montage** (clip/song edits, default transition, and restoring deleted projects), **Find Moments** (`Keep`/`Maybe`/`Skip` triage + highlights sync), and **Flashback Studio** (sequence numbers, replay status & notes).

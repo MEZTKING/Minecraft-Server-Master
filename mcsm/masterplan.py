@@ -1185,6 +1185,7 @@ def auto_build_plan(
     max_discord: int = 5,
     world_dir: str = "",
     include_peaceful_outro: bool = True,
+    recorded_only: bool = False,
     auto_pick_songs: bool = True,
     panels: list[dict] | None = None,
     moments: list[dict] | None = None,
@@ -1267,9 +1268,9 @@ def auto_build_plan(
             dstr = _moment_date_str(m)
             if yr and yr.isdigit() and dstr and not dstr.startswith(yr):
                 continue
-            # Prefer moments that actually have recordings
+            # Prefer (or strictly require when recorded_only) moments that actually have real recordings
             has_rec = bool(m.get("recordings") or m.get("replays") or m.get("has_replay") or m.get("replay_count"))
-            if not has_rec and len(moments) > 20:
+            if not has_rec and (recorded_only or len(moments) > 20):
                 continue
             title = str(m.get("title") or "").strip()
             if not title:
@@ -1321,7 +1322,7 @@ def auto_build_plan(
             ))
 
     # 2b. Gather top Discord screenshot/caption highlights on days not already covered
-    if include_discord and world_dir and template != "existing_only" and max_discord > 0:
+    if include_discord and not recorded_only and world_dir and template != "existing_only" and max_discord > 0:
         covered_days = {
             (it.get("date") or "")[:10]
             for it in (existing_items + moment_items)
@@ -1367,15 +1368,16 @@ def auto_build_plan(
             ordered.append(it)
     elif template == "hype_reel":
         # Open with existing sequenced edits, then high-energy moments, then epic climax
-        ordered.append(new_item(
-            title=f"Cold Open — {yr or 'Server'} Highlights Teaser",
-            act="Act I: Hook & Cold Open",
-            kind=KIND_CUSTOM,
-            vibe="hype",
-            duration_sec=12.0,
-            transition="Cut on beat drop",
-            camera_notes="Fast 2-second flash cuts of the biggest moments synced to the intro beat drop.",
-        ))
+        if not recorded_only:
+            ordered.append(new_item(
+                title=f"Cold Open — {yr or 'Server'} Highlights Teaser",
+                act="Act I: Hook & Cold Open",
+                kind=KIND_CUSTOM,
+                vibe="hype",
+                duration_sec=12.0,
+                transition="Cut on beat drop",
+                camera_notes="Fast 2-second flash cuts of the biggest moments synced to the intro beat drop.",
+            ))
         for it in existing_items:
             it["act"] = "Act II: Main Sequence (Your Edits)"
             ordered.append(it)
@@ -1386,15 +1388,16 @@ def auto_build_plan(
             ordered.append(it)
     else:
         # classic_arc: Intro -> Existing Sequenced Block -> Rising/Climax -> Turning Point
-        ordered.append(new_item(
-            title=f"Opening Title Card — {yr or 'Main_world'} Story Begins",
-            act="Act I: Opening & Early Memories",
-            kind=KIND_CUSTOM,
-            vibe="adventure",
-            duration_sec=14.0,
-            transition="Crossfade song",
-            camera_notes="Slow cinematic zoom over spawn/main landmark with 3D world title text.",
-        ))
+        if not recorded_only:
+            ordered.append(new_item(
+                title=f"Opening Title Card — {yr or 'Main_world'} Story Begins",
+                act="Act I: Opening & Early Memories",
+                kind=KIND_CUSTOM,
+                vibe="adventure",
+                duration_sec=14.0,
+                transition="Crossfade song",
+                camera_notes="Slow cinematic zoom over spawn/main landmark with 3D world title text.",
+            ))
         # Split moments by energy/date: early/adventure for Act I, hype/epic/chaotic for Act III, emotional/milestones for Act IV
         early_m = [m for m in moment_items if m["vibe"] in ("adventure", "chill", "tense")]
         peak_m = [m for m in moment_items if m["vibe"] in ("epic", "hype", "chaotic")]
@@ -1423,7 +1426,7 @@ def auto_build_plan(
             ordered.append(it)
 
     # 4. Append Peaceful Outro Showcase (stationary pan of buildings + slow glide + credits)
-    if include_peaceful_outro:
+    if include_peaceful_outro and not recorded_only:
         for preset_id in ("peaceful_pan_base", "aerial_base_glide", "outro_credits"):
             pr = next(p for p in CUSTOM_SHOT_PRESETS if p["id"] == preset_id)
             ordered.append(new_item(

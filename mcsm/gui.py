@@ -11404,7 +11404,7 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         win.title("Auto-Build Master Plan Draft")
         win.transient(self.root)
-        win.geometry("650x475")
+        win.geometry("660x515")
         pal = _DARK if _DARK_ACTIVE else _LIGHT
         win.configure(bg=pal["bg"])
 
@@ -11414,9 +11414,9 @@ class App(ttk.Frame):
 
         ttk.Label(
             frm,
-            text="Automatically combine everything you have made so far + top suggested Moments + a peaceful "
-                 "stationary building-pan Outro + matching non-blocked songs into one thorough, clearly separated draft:",
-            wraplength=610,
+            text="Automatically combine everything you have made so far + top suggested Moments + matching "
+                 "non-blocked songs into one thorough, clearly separated draft (pick 2025 or 2026 to keep years separate):",
+            wraplength=620,
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
 
         cur_yr = (
@@ -11424,7 +11424,7 @@ class App(ttk.Frame):
             if hasattr(self, "mp_year_filter_var") and self.mp_year_filter_var.get().isdigit()
             else (self.vid_year_var.get() if hasattr(self, "vid_year_var") and self.vid_year_var.get() != "All years" else "2025")
         )
-        yr_var = tk.StringVar(value=cur_yr if cur_yr.isdigit() else "All years")
+        yr_var = tk.StringVar(value=cur_yr if cur_yr.isdigit() else "2025")
         tpl_labels = [t["label"] for t in mp_mod.TEMPLATES]
         tpl_ids = [t["id"] for t in mp_mod.TEMPLATES]
         tpl_short = {"classic_arc": "Movie Arc", "chronological": "Chronological", "hype_reel": "Hype Reel", "existing_only": "Existing Edits"}
@@ -11476,28 +11476,46 @@ class App(ttk.Frame):
         if not self.mp_current:
             rb_rep.configure(state="disabled")
 
+        rec_only_var = tk.BooleanVar(value=True)
         inc_existing = tk.BooleanVar(value=True)
         inc_moments = tk.BooleanVar(value=True)
-        inc_discord = tk.BooleanVar(value=True)
-        inc_outro = tk.BooleanVar(value=True)
+        inc_discord = tk.BooleanVar(value=False)
+        inc_outro = tk.BooleanVar(value=False)
         auto_songs = tk.BooleanVar(value=True)
 
-        ttk.Checkbutton(frm, text="Include all my existing Flashback Studio edits (keep my saved Seq # & songs)", variable=inc_existing).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        def _sync_rec_only():
+            ro = bool(rec_only_var.get())
+            if ro:
+                inc_discord.set(False)
+                inc_outro.set(False)
+            cb_disc.configure(state="disabled" if ro else "normal")
+            cb_outro.configure(state="disabled" if ro else "normal")
+
+        ttk.Checkbutton(
+            frm,
+            text="🎥 Real recordings only (exclude unrecorded moments, Discord collages & custom placeholders)",
+            variable=rec_only_var,
+            command=_sync_rec_only,
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        ttk.Checkbutton(frm, text="Include all my existing Flashback Studio edits (keep my saved Seq # & songs)", variable=inc_existing).grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
         mrow = ttk.Frame(frm)
-        mrow.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
+        mrow.grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
         ttk.Checkbutton(mrow, text="Fill acts with top suggested Moments from Find Moments — max:", variable=inc_moments).pack(side="left")
         max_m_var = tk.IntVar(value=10)
         ttk.Spinbox(mrow, from_=2, to=30, width=4, textvariable=max_m_var).pack(side="left", padx=(6, 0))
         d_inc_row = ttk.Frame(frm)
-        d_inc_row.grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
-        ttk.Checkbutton(d_inc_row, text="Include Discord screenshots & highlights (boosts big days + bridges missing footage) — max:", variable=inc_discord).pack(side="left")
+        d_inc_row.grid(row=8, column=0, columnspan=2, sticky="w", pady=2)
+        cb_disc = ttk.Checkbutton(d_inc_row, text="Include Discord screenshots & highlights (bridges missing footage) — max:", variable=inc_discord)
+        cb_disc.pack(side="left")
         max_d_var = tk.IntVar(value=6)
         ttk.Spinbox(d_inc_row, from_=1, to=20, width=4, textvariable=max_d_var).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=8, column=0, columnspan=2, sticky="w", pady=2)
-        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=9, column=0, columnspan=2, sticky="w", pady=2)
+        cb_outro = ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro)
+        cb_outro.grid(row=9, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=10, column=0, columnspan=2, sticky="w", pady=2)
+        _sync_rec_only()
 
         foot = ttk.Frame(frm)
-        foot.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        foot.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
 
         def _build():
@@ -11528,6 +11546,7 @@ class App(ttk.Frame):
                 max_discord=int(max_d_var.get() or 6),
                 world_dir=wdir,
                 include_peaceful_outro=bool(inc_outro.get()),
+                recorded_only=bool(rec_only_var.get()),
                 auto_pick_songs=bool(auto_songs.get()),
                 panels=self.fb_panel_rows if self.fb_panel_rows else None,
                 moments=moms,
