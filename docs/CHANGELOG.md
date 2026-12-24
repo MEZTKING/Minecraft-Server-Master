@@ -26,6 +26,9 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Bulk Shot Moving & Full Act / Chapter Manager in Master Plan (`mcsm/masterplan.py`, `mcsm/gui.py`)**:
+    - **Bulk Multi-Select Shot Controls**: select multiple shots (`Ctrl`/`Shift`-click) and press **`▲`**, **`▼`**, **`Set #`**, **`📁 Move to Act…`**, **`Toggle Done`**, or **`Remove Shot`** to move, re-chapter, mark, or remove the entire block together while keeping all of them selected! (Clicking an Act header + `▲`/`▼` also moves the whole Act.)
+    - **Dedicated `📂 Manage Acts…` Dialog (`add_act`, `delete_act`, `merge_acts`, `autonumber_acts`)**: create brand-new empty Acts (`+ Add Act…` — immediately shown as a header banner in the table), rename, reorder entire Acts up/down, merge two Acts (`🔀 Merge Into…`), pick an Act's song (`🎵 Set Act Song…`), auto-number Roman prefixes (`↕ Auto-Number Acts` → `Act I:`, `Act II:`, …), or safely delete Acts (choosing whether to keep & reassign shots or remove them).
   - **Custom User-Picked Song Drops & Built-In Music Cutting / Transition Guide (`mcsm/music_match.py`, `mcsm/gui.py`, `mcsm-link 0.8.19`)**:
     - **Pick Your Own Beat Drop Everywhere (`custom_drops` in `%APPDATA%\mcsm\music_prefs.json`)**:
       - **Desktop `Suggest Music…`**: click **`⚡ Pick Drop…`** to open a seekable full-track scrubber (`⏮ -5s`, `▶ Play`/`⏸ Pause`, `+5s ⏭`, `⚡ Preview Drop`, **`⚡ Set Drop = Here`**, manual `mm:ss` input, `Reset Auto Drop`) — custom drops display with `★` and automatically drive `Align song drop to scene climax`.

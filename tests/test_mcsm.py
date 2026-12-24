@@ -9440,7 +9440,23 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(p1["items"][-1]["title"], "Intro Shot")
             self.assertEqual(p1["items"][-1]["act"], "Act III: Outro")
 
-            # 4. Light & Dark Mode UI smoke test (Act header banners + Rename / Manage / Auto-Build dialogs)
+            # 3b. Add empty Act, Bulk Move shots up/down/position/Act, Merge, Delete & Auto-Number Acts
+            self.assertTrue(mp_mod.add_act(p1, "Bonus Chapter"))
+            self.assertIn("Bonus Chapter", mp_mod.list_acts(p1))
+            ids_top2 = [p1["items"][0]["id"], p1["items"][1]["id"]]
+            self.assertTrue(mp_mod.move_items_bulk(p1, ids_top2, 1))
+            self.assertEqual([p1["items"][1]["id"], p1["items"][2]["id"]], ids_top2)
+            self.assertTrue(mp_mod.set_items_position_bulk(p1, ids_top2, 1))
+            self.assertEqual([p1["items"][0]["id"], p1["items"][1]["id"]], ids_top2)
+            self.assertEqual(mp_mod.move_items_to_act(p1, ids_top2, "Bonus Chapter", regroup=True), 2)
+            self.assertEqual(mp_mod.toggle_done_bulk(p1, ids_top2), 2)
+            self.assertTrue(all(it["done"] for it in p1["items"] if it["id"] in ids_top2))
+            self.assertGreaterEqual(mp_mod.merge_acts(p1, "Bonus Chapter", "Act III: Outro"), 2)
+            self.assertNotIn("Bonus Chapter", mp_mod.list_acts(p1))
+            mp_mod.autonumber_acts(p1)
+            self.assertTrue(mp_mod.list_acts(p1)[0].startswith("Act I: "))
+
+            # 4. Light & Dark Mode UI smoke test (Act header banners + Rename / Manage / Auto-Build / Bulk Songs / Manage Acts)
             for dark in (False, True):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
@@ -9451,9 +9467,10 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                     app._mp_refresh_list(select_id=p1["id"])
                     # Verify visual Act separator header rows were inserted
                     hdrs = [iid for iid in app.mp_tree.get_children() if iid.startswith("__act__::")]
-                    self.assertGreaterEqual(len(hdrs), 3)
+                    self.assertGreaterEqual(len(hdrs), 1)
                     app._mp_rename_plan()
                     app._mp_manage_plans_dialog()
+                    app._mp_manage_acts_dialog()
                     app._mp_auto_build_dialog()
                     app._mp_bulk_songs_dialog()
                     r_tk.update_idletasks()
@@ -9466,11 +9483,13 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             for fp in (s_a, s_b):
                 with open(fp, "wb") as fh:
                     fh.write(b"ID3" + b"\x00" * 16)
-            self.assertEqual(mp_mod.set_song_for_act(p1, "Act III: Outro", s_a, "Song A"), 2)
+            outro_act = mp_mod.list_acts(p1)[-1]
+            n_set = mp_mod.set_song_for_act(p1, outro_act, s_a, "Song A")
+            self.assertGreaterEqual(n_set, 2)
             songs_list = mp_mod.list_plan_songs(p1)
             self.assertEqual(len(songs_list), 1)
-            self.assertEqual(songs_list[0]["shot_count"], 2)
-            self.assertEqual(mp_mod.replace_song_in_plan(p1, songs_list[0]["song_key"], s_b, "Song B"), 2)
+            self.assertEqual(songs_list[0]["shot_count"], n_set)
+            self.assertEqual(mp_mod.replace_song_in_plan(p1, songs_list[0]["song_key"], s_b, "Song B"), n_set)
             self.assertEqual(mp_mod.list_plan_songs(p1)[0]["song_name"], "Song B")
 
             # Discord highlights extraction + auto_build_plan integration

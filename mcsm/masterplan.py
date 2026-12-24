@@ -228,6 +228,19 @@ def _normalize_plan(doc: dict) -> dict:
     raw_grp = str(doc.get("group") or "").strip()
     if not raw_grp:
         raw_grp = "Active / Main" if bool(doc.get("locked", False)) else "Draft"
+    items = [new_item(**it) for it in (doc.get("items") or []) if isinstance(it, dict)]
+    raw_acts: list[str] = []
+    seen_a: set[str] = set()
+    for a in (doc.get("acts") or []):
+        s = str(a or "").strip()
+        if s and s not in seen_a:
+            seen_a.add(s)
+            raw_acts.append(s)
+    for it in items:
+        s = (it.get("act") or "").strip()
+        if s and s not in seen_a:
+            seen_a.add(s)
+            raw_acts.append(s)
     return {
         "version": VERSION,
         "id": _slug(doc.get("id") or doc.get("name") or "master-plan"),
@@ -238,7 +251,8 @@ def _normalize_plan(doc: dict) -> dict:
         "template": str(doc.get("template") or "classic_arc").strip(),
         "notes": str(doc.get("notes") or "").strip(),
         "updated_at": str(doc.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
-        "items": [new_item(**it) for it in (doc.get("items") or []) if isinstance(it, dict)],
+        "acts": raw_acts,
+        "items": items,
     }
 
 
@@ -360,19 +374,47 @@ def delete_plan(plan_id: str) -> bool:
 
 
 def list_acts(plan: dict) -> list[str]:
-    """Return distinct Act / Chapter names in order of first appearance."""
+    """Return distinct Act / Chapter names in order (including user-created empty Acts)."""
     seen: set[str] = set()
     acts: list[str] = []
+    # Preserve shot order first, then any empty declared acts at their saved position
+    shot_acts: list[str] = []
     for it in plan.get("items") or []:
         a = (it.get("act") or "").strip() or "Unassigned"
         if a not in seen:
             seen.add(a)
-            acts.append(a)
-    return acts
+            shot_acts.append(a)
+    declared = [str(a or "").strip() for a in (plan.get("acts") or []) if str(a or "").strip()]
+    if not declared:
+        return shot_acts
+    # Merge: keep declared order for empty acts while respecting current shot_acts order
+    out = list(shot_acts)
+    for pos, a in enumerate(declared):
+        if a not in seen:
+            seen.add(a)
+            out.insert(min(pos, len(out)), a)
+    return out
+
+
+def add_act(plan: dict, act_name: str, *, position: int | None = None) -> bool:
+    """Create a brand-new (initially empty) Act / Chapter in *plan* so you can move or add shots into it."""
+    nm = (act_name or "").strip()
+    if not nm:
+        return False
+    cur = list_acts(plan)
+    if nm in cur:
+        return False
+    if position is None or position < 0 or position >= len(cur):
+        cur.append(nm)
+    else:
+        cur.insert(int(position), nm)
+    plan["acts"] = cur
+    save_plan(plan)
+    return True
 
 
 def rename_act(plan: dict, old_act: str, new_act: str) -> int:
-    """Rename every shot belonging to *old_act* to *new_act* and save the plan."""
+    """Rename every shot (and declared entry) belonging to *old_act* to *new_act* and save the plan."""
     old_k = (old_act or "").strip()
     new_k = (new_act or "").strip()
     if not old_k or not new_k or old_k == new_k:
@@ -382,16 +424,100 @@ def rename_act(plan: dict, old_act: str, new_act: str) -> int:
         if (it.get("act") or "").strip() == old_k:
             it["act"] = new_k
             changed += 1
+    acts = list_acts(plan)
+    had_declared = old_k in (plan.get("acts") or [])
+    new_acts: list[str] = []
+    for a in (plan.get("acts") or acts):
+        v = new_k if a == old_k else a
+        if v and v not in new_acts:
+            new_acts.append(v)
+    if new_k not in new_acts:
+        new_acts.append(new_k)
+    plan["acts"] = new_acts
+    if changed or had_declared:
+        save_plan(plan)
+    return changed
+
+
+def delete_act(plan: dict, act_name: str, *, move_shots_to: str | None = None, remove_shots: bool = False) -> dict:
+    """Delete an Act — either reassigning its shots to *move_shots_to* (safe), removing them, or deleting if empty."""
+    tgt = (act_name or "").strip()
+    if not tgt:
+        return {"removed_shots": 0, "moved_shots": 0, "deleted": False}
+    moved = 0
+    removed = 0
+    if move_shots_to and move_shots_to.strip() and move_shots_to.strip() != tgt:
+        dest = move_shots_to.strip()
+        for it in plan.get("items") or []:
+            if (it.get("act") or "").strip() == tgt:
+                it["act"] = dest
+                moved += 1
+        acts = [a for a in list_acts(plan) if a != tgt]
+        if dest not in acts:
+            acts.append(dest)
+        plan["acts"] = acts
+    elif remove_shots:
+        before = len(plan.get("items") or [])
+        plan["items"] = [it for it in (plan.get("items") or []) if (it.get("act") or "").strip() != tgt]
+        removed = before - len(plan["items"])
+        plan["acts"] = [a for a in (plan.get("acts") or []) if a != tgt]
+    else:
+        # Only remove if empty
+        if any((it.get("act") or "").strip() == tgt for it in (plan.get("items") or [])):
+            return {"removed_shots": 0, "moved_shots": 0, "deleted": False}
+        plan["acts"] = [a for a in (plan.get("acts") or []) if a != tgt]
+    save_plan(plan)
+    return {"removed_shots": removed, "moved_shots": moved, "deleted": True}
+
+
+def merge_acts(plan: dict, source_act: str, target_act: str) -> int:
+    """Merge all shots from *source_act* into *target_act* and remove *source_act*."""
+    res = delete_act(plan, source_act, move_shots_to=target_act)
+    return int(res.get("moved_shots") or 0)
+
+
+def _roman(n: int) -> str:
+    vals = [(10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+    out = ""
+    rem = max(1, int(n))
+    for v, sym in vals:
+        while rem >= v:
+            out += sym
+            rem -= v
+    return out
+
+
+def autonumber_acts(plan: dict) -> int:
+    """Re-number all Act prefixes cleanly as ``Act I: …``, ``Act II: …``, ``Act III: …`` in current order."""
+    acts = list_acts(plan)
+    if not acts:
+        return 0
+    mapping: dict[str, str] = {}
+    new_acts: list[str] = []
+    changed = 0
+    for idx_i, a in enumerate(acts, 1):
+        clean_tail = re.sub(r"^\s*Act\s+[IVXLC0-9]+[A-Z]?\s*[:—–-]\s*", "", a, flags=re.I).strip() or a
+        renamed = f"Act {_roman(idx_i)}: {clean_tail}"
+        mapping[a] = renamed
+        new_acts.append(renamed)
+        if renamed != a:
+            changed += 1
+    for it in plan.get("items") or []:
+        cur = (it.get("act") or "").strip()
+        if cur in mapping:
+            it["act"] = mapping[cur]
+    plan["acts"] = new_acts
     if changed:
         save_plan(plan)
     return changed
 
 
 def move_act_block(plan: dict, act_name: str, delta: int) -> bool:
-    """Move a contiguous Act/Chapter block up (``delta < 0``) or down (``delta > 0``) among Acts."""
-    items = list(plan.get("items") or [])
-    if not items or not delta:
+    """Move a contiguous Act/Chapter block (or empty declared Act) up (``delta < 0``) or down (``delta > 0``)."""
+    tgt = (act_name or "").strip()
+    if not tgt or not delta:
         return False
+    items = list(plan.get("items") or [])
     blocks: list[tuple[str, list[dict]]] = []
     for it in items:
         a = (it.get("act") or "").strip()
@@ -399,7 +525,13 @@ def move_act_block(plan: dict, act_name: str, delta: int) -> bool:
             blocks[-1][1].append(it)
         else:
             blocks.append((a, [it]))
-    target_idx = next((i for i, (a, _b) in enumerate(blocks) if a == (act_name or "").strip()), -1)
+    # Include empty declared acts so they can also be moved up/down!
+    present = {a for a, _b in blocks}
+    for pos, a in enumerate(plan.get("acts") or []):
+        if a and a not in present:
+            blocks.insert(min(pos, len(blocks)), (a, []))
+            present.add(a)
+    target_idx = next((i for i, (a, _b) in enumerate(blocks) if a == tgt), -1)
     if target_idx < 0:
         return False
     new_idx = max(0, min(len(blocks) - 1, target_idx + (-1 if delta < 0 else 1)))
@@ -408,6 +540,8 @@ def move_act_block(plan: dict, act_name: str, delta: int) -> bool:
     blk = blocks.pop(target_idx)
     blocks.insert(new_idx, blk)
     plan["items"] = [it for _a, grp in blocks for it in grp]
+    seen_o: set[str] = set()
+    plan["acts"] = [a for a, _g in blocks if a and not (a in seen_o or seen_o.add(a))]
     save_plan(plan)
     return True
 
@@ -429,33 +563,118 @@ def split_act_at(plan: dict, item_id: str, new_act: str) -> int:
         items[i]["act"] = new_k
         changed += 1
     if changed:
+        plan["acts"] = list_acts(plan)
         save_plan(plan)
     return changed
 
 
-def move_item_to_act(plan: dict, item_id: str, target_act: str, *, regroup: bool = True) -> bool:
-    """Reassign *item_id* to *target_act*, optionally placing it at the end of that Act block."""
-    tgt = (target_act or "").strip()
-    if not tgt:
-        return False
+def move_items_bulk(plan: dict, item_ids: list[str], delta: int) -> bool:
+    """Move all selected *item_ids* up (``delta < 0``) or down (``delta > 0``) by 1 slot together."""
+    want = set(item_ids or [])
     items = plan.get("items") or []
-    idx = next((i for i, it in enumerate(items) if it.get("id") == item_id), -1)
-    if idx < 0:
+    if not want or not items or not delta:
         return False
-    item = items[idx]
-    item["act"] = tgt
+    moved = False
+    if delta < 0:
+        for i in range(1, len(items)):
+            if items[i].get("id") in want and items[i - 1].get("id") not in want:
+                items[i - 1], items[i] = items[i], items[i - 1]
+                moved = True
+    else:
+        for i in range(len(items) - 2, -1, -1):
+            if items[i].get("id") in want and items[i + 1].get("id") not in want:
+                items[i], items[i + 1] = items[i + 1], items[i]
+                moved = True
+    if moved:
+        save_plan(plan)
+    return moved
+
+
+def set_items_position_bulk(plan: dict, item_ids: list[str], new_pos_1based: int) -> bool:
+    """Jump all selected *item_ids* together as a block starting at 1-based position *new_pos_1based*."""
+    want = set(item_ids or [])
+    items = plan.get("items") or []
+    if not want or not items:
+        return False
+    picked = [it for it in items if it.get("id") in want]
+    if not picked:
+        return False
+    rest = [it for it in items if it.get("id") not in want]
+    ins_at = max(0, min(len(rest), int(new_pos_1based) - 1))
+    plan["items"] = rest[:ins_at] + picked + rest[ins_at:]
+    save_plan(plan)
+    return True
+
+
+def move_items_to_act(plan: dict, item_ids: list[str], target_act: str, *, regroup: bool = True) -> int:
+    """Reassign all *item_ids* to *target_act*, optionally grouping them together at the end of that Act."""
+    tgt = (target_act or "").strip()
+    want = set(item_ids or [])
+    items = plan.get("items") or []
+    if not tgt or not want or not items:
+        return 0
+    picked = [it for it in items if it.get("id") in want]
+    if not picked:
+        return 0
+    for it in picked:
+        it["act"] = tgt
     if regroup:
-        items.pop(idx)
+        rest = [it for it in items if it.get("id") not in want]
         last_in_tgt = -1
-        for i, it in enumerate(items):
+        for i, it in enumerate(rest):
             if (it.get("act") or "").strip() == tgt:
                 last_in_tgt = i
         if last_in_tgt >= 0:
-            items.insert(last_in_tgt + 1, item)
+            plan["items"] = rest[: last_in_tgt + 1] + picked + rest[last_in_tgt + 1 :]
         else:
-            items.insert(min(idx, len(items)), item)
+            # Place where the declared Act sits if it's an empty declared Act, else keep original top slot
+            acts_ord = list_acts(plan)
+            if tgt in acts_ord:
+                tgt_pos = acts_ord.index(tgt)
+                # Find first item belonging to an Act after tgt_pos
+                after_acts = set(acts_ord[tgt_pos + 1 :])
+                ins_at = next((i for i, it in enumerate(rest) if (it.get("act") or "").strip() in after_acts), len(rest))
+            else:
+                first_orig = next((i for i, it in enumerate(items) if it.get("id") in want), len(rest))
+                ins_at = min(first_orig, len(rest))
+            plan["items"] = rest[:ins_at] + picked + rest[ins_at:]
+    acts = list(plan.get("acts") or [])
+    if tgt not in acts:
+        acts.append(tgt)
+    plan["acts"] = acts
     save_plan(plan)
-    return True
+    return len(picked)
+
+
+def move_item_to_act(plan: dict, item_id: str, target_act: str, *, regroup: bool = True) -> bool:
+    """Reassign *item_id* to *target_act*, optionally placing it at the end of that Act block."""
+    return move_items_to_act(plan, [item_id], target_act, regroup=regroup) > 0
+
+
+def toggle_done_bulk(plan: dict, item_ids: list[str]) -> int:
+    """Toggle Done across all *item_ids* (if any is undone, mark all Done; else unmark all)."""
+    want = set(item_ids or [])
+    picked = [it for it in (plan.get("items") or []) if it.get("id") in want]
+    if not picked:
+        return 0
+    new_val = not all(bool(it.get("done")) for it in picked)
+    for it in picked:
+        it["done"] = new_val
+    save_plan(plan)
+    return len(picked)
+
+
+def remove_items_bulk(plan: dict, item_ids: list[str]) -> int:
+    """Remove all *item_ids* from *plan* in one save."""
+    want = set(item_ids or [])
+    before = len(plan.get("items") or [])
+    if not want or not before:
+        return 0
+    plan["items"] = [it for it in plan["items"] if it.get("id") not in want]
+    removed = before - len(plan["items"])
+    if removed:
+        save_plan(plan)
+    return removed
 
 
 def list_plan_songs(plan: dict, *, timeline: dict | None = None) -> list[dict]:

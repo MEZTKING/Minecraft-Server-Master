@@ -248,6 +248,13 @@ BUTTON_TIPS = {
     "✏ Rename / Info…": "Rename the active Master Plan, change its Year (2025/2026) or Draft Group (Active / Main, Draft, Idea, Final, Archived), and edit plan notes.",
     "🗂 Manage Plans…": "Open the Master Plan & Draft Organizer to view all saved drafts grouped by Year & Group, rename, duplicate, switch groups, or delete multiple old drafts cleanly.",
     "✏ Rename Act…": "Rename the selected Act / Chapter across every shot in that section (or double-click any Act header row).",
+    "📂 Manage Acts…": "Open the Act & Chapter Manager to add new Acts, rename, reorder, merge, set an Act's song, auto-number (Act I, II, III…), or safely delete Acts!",
+    "📁 Move to Act…": "Move all selected shot(s) (Ctrl/Shift-click) cleanly into any existing Act or a brand-new Act in 1 click!",
+    "+ Add Act…": "Create a brand-new Act / Chapter in this Master Plan so you can move or add shots into it.",
+    "🔀 Merge Into…": "Merge all shots from the selected Act into another Act without losing any shots.",
+    "🎵 Set Act Song…": "Pick or suggest a song for every shot in the selected Act.",
+    "🗑 Delete Act…": "Delete the selected Act (lets you reassign its shots to another Act so nothing is lost, or remove its shots).",
+    "↕ Auto-Number Acts": "Cleanly re-number all Act prefixes (Act I:, Act II:, Act III:…) in their current order.",
     "Open Selected": "Load the selected Master Plan draft in the main Master Plan editor.",
     "Delete Selected": "Delete the selected Master Plan draft file(s) from disk (never touches your replays, videos, or songs).",
     "Save Changes": "Save the updated Master Plan name, year, draft group, and notes.",
@@ -9960,14 +9967,15 @@ class App(ttk.Frame):
         ttk.Button(act, text="▲", width=3, command=lambda: self._mp_move_shot(-1)).pack(side="left", padx=(0, 2))
         ttk.Button(act, text="▼", width=3, command=lambda: self._mp_move_shot(1)).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="Set #", command=self._mp_set_position).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="📁 Move to Act…", command=self._mp_move_shot_to_act).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="Toggle Done", command=self._mp_toggle_done).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left", padx=(0, 6))
         ttk.Label(act, text="Act:").pack(side="left", padx=(0, 3))
         self.mp_act_filter_var = tk.StringVar(value="All acts")
-        self.mp_act_filter_cb = ttk.Combobox(act, textvariable=self.mp_act_filter_var, state="readonly", width=20, values=["All acts"])
+        self.mp_act_filter_cb = ttk.Combobox(act, textvariable=self.mp_act_filter_var, state="readonly", width=18, values=["All acts"])
         self.mp_act_filter_cb.pack(side="left", padx=(0, 3))
         self.mp_act_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._mp_render())
-        ttk.Button(act, text="✏ Rename Act…", command=self._mp_rename_act_dialog).pack(side="left")
+        ttk.Button(act, text="📂 Manage Acts…", command=self._mp_manage_acts_dialog).pack(side="left")
 
         # Row 3: Fixed Master Sequence table (multi-select enabled for bulk music/act changes!)
         twrap = ttk.Frame(f)
@@ -10138,7 +10146,7 @@ class App(ttk.Frame):
         act_filter = self.mp_act_filter_var.get() if hasattr(self, "mp_act_filter_var") else "All acts"
 
         tree = self.mp_tree
-        keep = tree.selection()[0] if tree.selection() else None
+        keep_sel = list(tree.selection())
         tree.delete(*tree.get_children())
         tree.tag_configure("warn", foreground="#f59e0b" if _DARK_ACTIVE else "#9a6700")
         tree.tag_configure("blocked", foreground="#f85149" if _DARK_ACTIVE else "#b91c1c")
@@ -10151,7 +10159,7 @@ class App(ttk.Frame):
             font=("Segoe UI", 9, "bold"),
         )
 
-        # Group contiguous rows by Act so every Act gets a crisp visual separator banner row!
+        # Group contiguous rows by Act (+ include any empty user-added Acts so they appear immediately!)
         blocks: list[tuple[str, list[dict]]] = []
         for r in tl["rows"]:
             act_name = (r["item"].get("act") or "").strip() or "Unassigned"
@@ -10161,17 +10169,24 @@ class App(ttk.Frame):
                 blocks[-1][1].append(r)
             else:
                 blocks.append((act_name, [r]))
+        present_acts = {a for a, _br in blocks}
+        for pos, a in enumerate(acts_list):
+            if a in present_acts:
+                continue
+            if act_filter != "All acts" and a != act_filter:
+                continue
+            blocks.insert(min(pos, len(blocks)), (a, []))
+            present_acts.add(a)
 
         for b_idx, (act_name, b_rows) in enumerate(blocks):
             b_dur = sum(float(x.get("effective_dur") or 0.0) for x in b_rows)
-            b_start = b_rows[0]["movie_start_sec"]
-            b_end = b_rows[-1]["movie_end_sec"]
+            b_range = f"{mp_mod._fmt_mmss(b_rows[0]['movie_start_sec'])}–{mp_mod._fmt_mmss(b_rows[-1]['movie_end_sec'])}" if b_rows else "—"
             b_songs = []
             for x in b_rows:
                 sn = x.get("song_name") or ""
                 if sn and sn not in b_songs:
                     b_songs.append(sn)
-            song_sum = (", ".join(b_songs[:2]) + (f" (+{len(b_songs) - 2})" if len(b_songs) > 2 else "")) if b_songs else "No song yet"
+            song_sum = (", ".join(b_songs[:2]) + (f" (+{len(b_songs) - 2})" if len(b_songs) > 2 else "")) if b_songs else ("Empty Act — move shots here!" if not b_rows else "No song yet")
             hdr_iid = f"__act__::{b_idx}::{act_name}"
             tree.insert("", "end", iid=hdr_iid, values=(
                 "━━",
@@ -10179,9 +10194,9 @@ class App(ttk.Frame):
                 f"📂 {len(b_rows)} shot{'s' if len(b_rows) != 1 else ''}",
                 f"━━  {act_name}  ━━",
                 "",
-                mp_mod._fmt_mmss(b_dur),
-                f"{mp_mod._fmt_mmss(b_start)}–{mp_mod._fmt_mmss(b_end)}",
-                f"♪ {song_sum}",
+                mp_mod._fmt_mmss(b_dur) if b_rows else "0:00",
+                b_range,
+                f"♪ {song_sum}" if b_rows else song_sum,
                 "",
                 "",
                 "Double-click to rename Act · Right-click for Act tools",
@@ -10215,9 +10230,10 @@ class App(ttk.Frame):
                     cam_disp,
                 ), tags=tags)
 
-        if keep and tree.exists(keep):
-            tree.selection_set(keep)
-            tree.see(keep)
+        valid_keep = [k for k in keep_sel if tree.exists(k)]
+        if valid_keep:
+            tree.selection_set(valid_keep)
+            tree.see(valid_keep[0])
         lock_s = "🔒 LOCKED" if plan.get("locked") else (plan.get("group") or "Draft")
         warn_s = f" · ⚠ {tl['warnings_count']} check(s)" if tl["warnings_count"] else " · ✓ Clean"
         self.mp_summary_var.set(
@@ -10681,45 +10697,278 @@ class App(ttk.Frame):
 
     def _mp_move_shot_to_act(self) -> None:
         from . import masterplan as mp_mod
-        if not self.mp_current or not self._mp_check_unlocked("move shot to another Act"):
+        if not self.mp_current or not self._mp_check_unlocked("move shots to another Act"):
             return
-        idx, r = self._mp_selected_row()
-        if r is None:
+        shot_ids = [iid for iid in self.mp_tree.selection() if not iid.startswith("__act__::")]
+        if not shot_ids:
+            messagebox.showinfo(APP_NAME, "Select one or more shots (Ctrl/Shift-click) first.")
             return
+        rows_by_id = {r["item"]["id"]: r for r in ((self.mp_timeline or {}).get("rows") or [])}
+        first_r = rows_by_id.get(shot_ids[0])
         acts = mp_mod.list_acts(self.mp_current)
         win = tk.Toplevel(self.root)
-        win.title("Move Shot to Act / Chapter")
+        win.title(f"Move {len(shot_ids)} Shot(s) to Act / Chapter")
         win.transient(self.root)
         pal = _DARK if _DARK_ACTIVE else _LIGHT
         win.configure(bg=pal["bg"])
         frm = ttk.Frame(win, padding=12)
         frm.pack(fill="both", expand=True)
         frm.columnconfigure(1, weight=1)
-        ttk.Label(frm, text=f"Shot: #{r['order']:02d} {r['item']['title'][:52]}", font=("", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        ttk.Label(frm, text="Target Act (pick or type new):").grid(row=1, column=0, sticky="w", pady=4)
-        avar = tk.StringVar(value=r["item"].get("act") or (acts[0] if acts else "Act I: Opening"))
-        acb = ttk.Combobox(frm, textvariable=avar, width=36, values=acts)
+        head_lbl = (
+            f"Moving {len(shot_ids)} selected shots together"
+            if len(shot_ids) > 1 else
+            f"Shot: #{first_r['order']:02d} {first_r['item']['title'][:52]}" if first_r else "Selected shot"
+        )
+        ttk.Label(frm, text=head_lbl, font=("", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(frm, text="Target Act (pick or type a new Act name):").grid(row=1, column=0, sticky="w", pady=4)
+        cur_a = (first_r["item"].get("act") if first_r else "") or (acts[0] if acts else "Act I: Opening")
+        avar = tk.StringVar(value=cur_a)
+        acb = ttk.Combobox(frm, textvariable=avar, width=38, values=acts)
         acb.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
         regroup_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frm, text="Also move shot cleanly into that Act's group", variable=regroup_var).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 10))
+        ttk.Checkbutton(frm, text="Also move shot(s) cleanly into that Act's group", variable=regroup_var).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 10))
 
         def _go():
             tgt = avar.get().strip()
             if not tgt:
                 return
-            mp_mod.move_item_to_act(self.mp_current, r["item"]["id"], tgt, regroup=bool(regroup_var.get()))
+            n = mp_mod.move_items_to_act(self.mp_current, shot_ids, tgt, regroup=bool(regroup_var.get()))
             win.destroy()
             self._mp_render()
-            if self.mp_tree.exists(r["item"]["id"]):
-                self.mp_tree.selection_set(r["item"]["id"])
-                self.mp_tree.see(r["item"]["id"])
-            self.mp_status_var.set(f"Moved shot to '{tgt}'.")
+            valid = [sid for sid in shot_ids if self.mp_tree.exists(sid)]
+            if valid:
+                self.mp_tree.selection_set(valid)
+                self.mp_tree.see(valid[0])
+            self.mp_status_var.set(f"Moved {n} shot(s) to '{tgt}'.")
 
         foot = ttk.Frame(frm)
         foot.grid(row=3, column=0, columnspan=2, sticky="ew")
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
         ttk.Button(foot, text="Save Changes", command=_go).pack(side="right", padx=(0, 6))
         add_button_tips(win)
+
+    def _mp_add_act_dialog(self, *, on_added=None) -> None:
+        from tkinter import simpledialog
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("add an Act"):
+            return
+        acts = mp_mod.list_acts(self.mp_current)
+        suggested = f"Act {mp_mod._roman(len(acts) + 1)}: New Chapter"
+        nm = simpledialog.askstring(
+            APP_NAME,
+            "New Act / Chapter name (e.g. 'Act II: Mid-Year Chaos' or 'Bonus: Bloopers'):",
+            initialvalue=suggested,
+            parent=self.root,
+        )
+        if not nm or not nm.strip():
+            return
+        if not mp_mod.add_act(self.mp_current, nm.strip()):
+            messagebox.showinfo(APP_NAME, f"An Act named '{nm.strip()}' already exists in this plan.")
+            return
+        self._mp_render()
+        self.mp_status_var.set(f"Added new Act '{nm.strip()}' — select any shots and click '📁 Move to Act…' to populate it!")
+        if on_added:
+            on_added()
+
+    def _mp_merge_act_dialog(self, src_act: str | None = None, *, on_merged=None) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("merge Acts"):
+            return
+        acts = mp_mod.list_acts(self.mp_current)
+        src = (src_act or self._mp_selected_act() or "").strip()
+        others = [a for a in acts if a != src]
+        if not src or not others:
+            messagebox.showinfo(APP_NAME, "Need at least 2 Acts to merge one into another.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Merge Act Into Another Act")
+        win.transient(self.root)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+        ttk.Label(frm, text=f"Merge all shots from '{src}' into:", font=("", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        tvar = tk.StringVar(value=others[0])
+        ttk.Combobox(frm, textvariable=tvar, state="readonly", width=40, values=others).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+
+        def _ok():
+            tgt = tvar.get().strip()
+            if not tgt:
+                return
+            n = mp_mod.merge_acts(self.mp_current, src, tgt)
+            win.destroy()
+            if hasattr(self, "mp_act_filter_var") and self.mp_act_filter_var.get() == src:
+                self.mp_act_filter_var.set("All acts")
+            self._mp_render()
+            self.mp_status_var.set(f"Merged '{src}' ({n} shot(s)) into '{tgt}'.")
+            if on_merged:
+                on_merged()
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=2, column=0, columnspan=2, sticky="ew")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        ttk.Button(foot, text="Save Changes", command=_ok).pack(side="right", padx=(0, 6))
+        add_button_tips(win)
+
+    def _mp_manage_acts_dialog(self) -> None:
+        """Full Act & Chapter Manager: Add, Rename, Reorder, Merge, Set Song, Auto-Number, or Delete Acts."""
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Load or create a Master Plan first.")
+            return
+
+        awin = tk.Toplevel(self.root)
+        awin.title(f"Manage Acts & Chapters — {self.mp_current['name']}")
+        awin.transient(self.root)
+        awin.geometry("860x460")
+        awin.minsize(720, 360)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        awin.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(awin, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Add new Acts, rename, reorder entire Acts up/down, merge two Acts, pick an Act's song, auto-number "
+                 "(Act I, II, III…), or safely delete Acts (reassigning or removing shots).",
+            wraplength=820,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        tw = ttk.Frame(outer)
+        tw.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        tw.columnconfigure(0, weight=1)
+        tw.rowconfigure(0, weight=1)
+
+        atree = ttk.Treeview(tw, columns=("num", "act", "shots", "len", "songs"), show="headings", selectmode="browse")
+        for cid, hd, w, anc, st in (
+            ("num", "#", 36, "center", False),
+            ("act", "Act / Chapter Name", 300, "w", True),
+            ("shots", "Shots", 56, "center", False),
+            ("len", "Length", 68, "center", False),
+            ("songs", "Assigned Song(s)", 260, "w", True),
+        ):
+            atree.heading(cid, text=hd)
+            atree.column(cid, width=w, anchor=anc, stretch=st)
+        atree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(tw, orient="vertical", command=atree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        atree.configure(yscrollcommand=sb.set)
+
+        astate: dict = {"acts": []}
+
+        def _reload(select_act: str | None = None):
+            atree.delete(*atree.get_children())
+            tl = mp_mod.compute_timeline(self.mp_current, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+            acts = mp_mod.list_acts(self.mp_current)
+            astate["acts"] = acts
+            for idx_i, act_nm in enumerate(acts, 1):
+                rows_in = [r for r in tl["rows"] if (r["item"].get("act") or "").strip() == act_nm]
+                tot_s = sum(float(r.get("effective_dur") or 0.0) for r in rows_in)
+                s_names = []
+                for r in rows_in:
+                    sn = r.get("song_name") or ""
+                    if sn and sn not in s_names:
+                        s_names.append(sn)
+                atree.insert("", "end", iid=act_nm, values=(
+                    idx_i,
+                    act_nm,
+                    len(rows_in),
+                    mp_mod._fmt_mmss(tot_s) if rows_in else "0:00",
+                    ", ".join(s_names) if s_names else ("(empty Act)" if not rows_in else "—"),
+                ))
+            if select_act and atree.exists(select_act):
+                atree.selection_set(select_act)
+                atree.see(select_act)
+
+        def _sel_act() -> str:
+            sel = atree.selection()
+            return sel[0] if sel else ""
+
+        def _move(delta: int):
+            a = _sel_act()
+            if not a or not self._mp_check_unlocked("reorder Acts"):
+                return
+            if mp_mod.move_act_block(self.mp_current, a, delta):
+                self._mp_render()
+                _reload(select_act=a)
+
+        def _rename(_e=None):
+            a = _sel_act()
+            if not a:
+                return
+            self._mp_rename_act_dialog(act_name=a)
+            _reload()
+
+        def _delete():
+            a = _sel_act()
+            if not a or not self._mp_check_unlocked("delete an Act"):
+                return
+            cnt = sum(1 for it in (self.mp_current.get("items") or []) if (it.get("act") or "").strip() == a)
+            if cnt == 0:
+                mp_mod.delete_act(self.mp_current, a)
+                self._mp_render()
+                _reload()
+                return
+            others = [x for x in astate["acts"] if x != a]
+            if others:
+                ans = messagebox.askyesnocancel(
+                    APP_NAME,
+                    f"Act '{a}' has {cnt} shot(s).\n\n"
+                    f"• YES = Keep all {cnt} shots (move them into '{others[0]}') and delete this Act\n"
+                    f"• NO  = Delete this Act AND remove its {cnt} shot(s) from the plan\n"
+                    f"• CANCEL = Do nothing",
+                    parent=awin,
+                )
+                if ans is None:
+                    return
+                if ans:
+                    mp_mod.delete_act(self.mp_current, a, move_shots_to=others[0])
+                else:
+                    mp_mod.delete_act(self.mp_current, a, remove_shots=True)
+            else:
+                if not messagebox.askyesno(APP_NAME, f"Remove all {cnt} shot(s) in '{a}'?", parent=awin):
+                    return
+                mp_mod.delete_act(self.mp_current, a, remove_shots=True)
+            if hasattr(self, "mp_act_filter_var") and self.mp_act_filter_var.get() == a:
+                self.mp_act_filter_var.set("All acts")
+            self._mp_render()
+            _reload()
+
+        def _set_song():
+            a = _sel_act()
+            if not a:
+                return
+            self._mp_pick_song(target_act=a)
+            awin.after(400, lambda: _reload(select_act=a) if awin.winfo_exists() else None)
+
+        def _autonum():
+            if not self._mp_check_unlocked("auto-number Acts"):
+                return
+            n = mp_mod.autonumber_acts(self.mp_current)
+            self._mp_render()
+            _reload()
+            self.mp_status_var.set(f"Auto-numbered {n} Act(s) cleanly in order (Act I, II, III…).")
+
+        atree.bind("<Double-1>", _rename)
+
+        foot = ttk.Frame(outer)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="+ Add Act…", command=lambda: self._mp_add_act_dialog(on_added=_reload)).pack(side="left", padx=(0, 4))
+        ttk.Button(foot, text="✏ Rename Act…", command=_rename).pack(side="left", padx=(0, 4))
+        ttk.Button(foot, text="▲", width=3, command=lambda: _move(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(foot, text="▼", width=3, command=lambda: _move(1)).pack(side="left", padx=(0, 4))
+        ttk.Button(foot, text="🔀 Merge Into…", command=lambda: self._mp_merge_act_dialog(src_act=_sel_act(), on_merged=_reload)).pack(side="left", padx=(0, 4))
+        ttk.Button(foot, text="🎵 Set Act Song…", command=_set_song).pack(side="left", padx=(0, 4))
+        ttk.Button(foot, text="🗑 Delete Act…", command=_delete).pack(side="left", padx=(0, 6))
+        ttk.Button(foot, text="↕ Auto-Number Acts", command=_autonum).pack(side="left")
+        ttk.Button(foot, text="Close", command=awin.destroy).pack(side="right")
+
+        _reload()
+        add_button_tips(awin)
 
     def _mp_remove_act(self) -> None:
         from . import masterplan as mp_mod
@@ -10729,15 +10978,17 @@ class App(ttk.Frame):
         if not act_nm:
             return
         cnt = sum(1 for it in (self.mp_current.get("items") or []) if (it.get("act") or "").strip() == act_nm)
-        if not cnt:
+        if cnt == 0:
+            mp_mod.delete_act(self.mp_current, act_nm)
+            self._mp_render()
+            self.mp_status_var.set(f"Deleted empty Act '{act_nm}'.")
             return
         if not messagebox.askyesno(
             APP_NAME,
-            f"Remove all {cnt} shot(s) in '{act_nm}' from this Master Plan?\n\n(Your Flashback edits & recordings are untouched.)",
+            f"Remove all {cnt} shot(s) in '{act_nm}' from this Master Plan?\n\n(Your Flashback edits & recordings are untouched; use '📂 Manage Acts…' if you want to merge/reassign shots instead.)",
         ):
             return
-        self.mp_current["items"] = [it for it in self.mp_current["items"] if (it.get("act") or "").strip() != act_nm]
-        mp_mod.save_plan(self.mp_current)
+        mp_mod.delete_act(self.mp_current, act_nm, remove_shots=True)
         if hasattr(self, "mp_act_filter_var") and self.mp_act_filter_var.get() == act_nm:
             self.mp_act_filter_var.set("All acts")
         self._mp_render()
@@ -11610,65 +11861,79 @@ class App(ttk.Frame):
         from . import masterplan as mp_mod
         if not self.mp_current or not self._mp_check_unlocked("reorder shots"):
             return
-        idx, r = self._mp_selected_row()
-        if idx < 0:
+        sel = list(self.mp_tree.selection())
+        shot_ids = [iid for iid in sel if not iid.startswith("__act__::")]
+        if not shot_ids and any(iid.startswith("__act__::") for iid in sel):
+            self._mp_move_act(delta)
             return
-        items = self.mp_current["items"]
-        new_idx = max(0, min(len(items) - 1, idx + delta))
-        if new_idx == idx:
+        if not shot_ids:
             return
-        item = items.pop(idx)
-        items.insert(new_idx, item)
-        mp_mod.save_plan(self.mp_current)
-        self._mp_render()
-        self.mp_tree.selection_set(item["id"])
-        self.mp_tree.see(item["id"])
+        if mp_mod.move_items_bulk(self.mp_current, shot_ids, delta):
+            self._mp_render()
+            valid = [sid for sid in shot_ids if self.mp_tree.exists(sid)]
+            if valid:
+                self.mp_tree.selection_set(valid)
+                self.mp_tree.see(valid[0])
+            if len(valid) > 1:
+                self.mp_status_var.set(f"Moved {len(valid)} selected shots {'up' if delta < 0 else 'down'} together.")
 
     def _mp_set_position(self) -> None:
         from tkinter import simpledialog
         from . import masterplan as mp_mod
         if not self.mp_current or not self._mp_check_unlocked("move shots"):
             return
-        idx, r = self._mp_selected_row()
-        if idx < 0 or r is None:
-            messagebox.showinfo(APP_NAME, "Select a shot first.")
+        shot_ids = [iid for iid in self.mp_tree.selection() if not iid.startswith("__act__::")]
+        if not shot_ids:
+            messagebox.showinfo(APP_NAME, "Select one or more shots (Ctrl/Shift-click) first.")
             return
         items = self.mp_current["items"]
-        new_pos = simpledialog.askinteger(
-            APP_NAME,
-            f"Move '{r['item']['title'][:48]}' to which position (1–{len(items)})?",
-            initialvalue=idx + 1, minvalue=1, maxvalue=len(items), parent=self.root,
+        first_idx = next((i for i, it in enumerate(items) if it.get("id") == shot_ids[0]), 0)
+        label = (
+            f"Move {len(shot_ids)} selected shots together starting at which position (1–{len(items)})?"
+            if len(shot_ids) > 1 else
+            f"Move '{items[first_idx].get('title', '')[:48]}' to which position (1–{len(items)})?"
         )
-        if not new_pos or new_pos - 1 == idx:
+        new_pos = simpledialog.askinteger(
+            APP_NAME, label,
+            initialvalue=first_idx + 1, minvalue=1, maxvalue=len(items), parent=self.root,
+        )
+        if not new_pos:
             return
-        item = items.pop(idx)
-        items.insert(new_pos - 1, item)
-        mp_mod.save_plan(self.mp_current)
-        self._mp_render()
-        self.mp_tree.selection_set(item["id"])
-        self.mp_tree.see(item["id"])
+        if mp_mod.set_items_position_bulk(self.mp_current, shot_ids, new_pos):
+            self._mp_render()
+            valid = [sid for sid in shot_ids if self.mp_tree.exists(sid)]
+            if valid:
+                self.mp_tree.selection_set(valid)
+                self.mp_tree.see(valid[0])
+            self.mp_status_var.set(f"Moved {len(valid)} shot(s) to position #{new_pos}.")
 
     def _mp_toggle_done(self) -> None:
         from . import masterplan as mp_mod
-        idx, r = self._mp_selected_row()
-        if r is None or not self.mp_current:
+        if not self.mp_current:
             return
-        r["item"]["done"] = not bool(r["item"].get("done"))
-        mp_mod.save_plan(self.mp_current)
+        shot_ids = [iid for iid in self.mp_tree.selection() if not iid.startswith("__act__::")]
+        if not shot_ids:
+            return
+        n = mp_mod.toggle_done_bulk(self.mp_current, shot_ids)
         self._mp_render()
+        if n > 1:
+            self.mp_status_var.set(f"Toggled Done on {n} selected shots.")
 
     def _mp_remove_shot(self) -> None:
         from . import masterplan as mp_mod
         if not self.mp_current or not self._mp_check_unlocked("remove shots"):
             return
-        idx, r = self._mp_selected_row()
-        if idx < 0:
+        shot_ids = [iid for iid in self.mp_tree.selection() if not iid.startswith("__act__::")]
+        if not shot_ids:
             return
-        title = self.mp_current["items"][idx].get("title") or "shot"
-        self.mp_current["items"].pop(idx)
-        mp_mod.save_plan(self.mp_current)
+        if len(shot_ids) > 1 and not messagebox.askyesno(
+            APP_NAME,
+            f"Remove {len(shot_ids)} selected shots from this Master Plan?\n\n(Your recordings & Flashback edits stay untouched.)",
+        ):
+            return
+        n = mp_mod.remove_items_bulk(self.mp_current, shot_ids)
         self._mp_render()
-        self.mp_status_var.set(f"Removed '{title}' from plan.")
+        self.mp_status_var.set(f"Removed {n} shot(s) from plan.")
 
     def _mp_context_menu(self, ev) -> None:
         iid = self.mp_tree.identify_row(ev.y)
@@ -11678,24 +11943,25 @@ class App(ttk.Frame):
         menu = tk.Menu(self.root, tearoff=0)
         if iid and iid.startswith("__act__::"):
             act_nm = self._mp_selected_act()
-            menu.add_command(label=f"🎵 Pick / Suggest Song for Entire Act…", command=lambda: self._mp_pick_song(target_act=act_nm))
+            menu.add_command(label="🎵 Pick / Suggest Song for Entire Act…", command=lambda: self._mp_pick_song(target_act=act_nm))
             menu.add_command(label="🗑 Clear Song from Entire Act", command=lambda: self._mp_clear_song(target_act=act_nm))
             menu.add_separator()
             menu.add_command(label=f"✏ Rename Act '{act_nm[:28]}'…", command=self._mp_rename_act_dialog)
             menu.add_command(label="▲ Move Entire Act Up", command=lambda: self._mp_move_act(-1))
             menu.add_command(label="▼ Move Entire Act Down", command=lambda: self._mp_move_act(1))
+            menu.add_command(label="🔀 Merge Act Into Another Act…", command=lambda: self._mp_merge_act_dialog(src_act=act_nm))
             menu.add_separator()
+            menu.add_command(label="+ Add New Empty Act…", command=self._mp_add_act_dialog)
+            menu.add_command(label="📂 Manage All Acts…", command=self._mp_manage_acts_dialog)
             menu.add_command(label="+ Custom Shot / Pan in This Act…", command=self._mp_add_custom_shot)
-            menu.add_command(label="🗑 Remove All Shots in This Act…", command=self._mp_remove_act)
+            menu.add_command(label="🗑 Remove / Delete This Act…", command=self._mp_remove_act)
         else:
             shot_ids = [x for x in self.mp_tree.selection() if not x.startswith("__act__::")]
             _idx, r = self._mp_selected_row()
             n_sel = len(shot_ids)
+            pl = f" ({n_sel} Selected)" if n_sel > 1 else ""
             menu.add_command(label="Edit Shot…", command=self._mp_edit_shot)
-            menu.add_command(
-                label=f"🎵 Pick / Suggest Song ({n_sel} Selected)…" if n_sel > 1 else "🎵 Pick / Suggest Song…",
-                command=self._mp_pick_song,
-            )
+            menu.add_command(label=f"🎵 Pick / Suggest Song{pl}…", command=self._mp_pick_song)
             menu.add_command(label="Apply Song to Whole Act", command=self._mp_apply_song_to_act)
             if r is not None and r.get("song_key"):
                 sn_short = (r.get("song_name") or "song")[:26]
@@ -11703,19 +11969,20 @@ class App(ttk.Frame):
                     label=f"🔄 Replace '{sn_short}' Everywhere in Plan…",
                     command=lambda sk=r["song_key"], sn=r.get("song_name") or "": self._mp_pick_song(replace_song_key=sk, replace_song_name=sn),
                 )
-            menu.add_command(label="🗑 Clear Song from Selected Shot(s)", command=self._mp_clear_song)
+            menu.add_command(label=f"🗑 Clear Song{pl}", command=self._mp_clear_song)
             menu.add_separator()
-            menu.add_command(label="📁 Move Shot to Act…", command=self._mp_move_shot_to_act)
+            menu.add_command(label=f"📁 Move Shot(s) to Act{pl}…", command=self._mp_move_shot_to_act)
             menu.add_command(label="✂ Split New Act Here…", command=self._mp_split_act_here)
             menu.add_command(label="✏ Rename This Act…", command=self._mp_rename_act_dialog)
+            menu.add_command(label="📂 Manage All Acts…", command=self._mp_manage_acts_dialog)
             menu.add_separator()
             menu.add_command(label="▶ Open in Flashback", command=self._mp_open_in_flashback)
-            menu.add_command(label="Toggle Done", command=self._mp_toggle_done)
+            menu.add_command(label=f"Toggle Done{pl}", command=self._mp_toggle_done)
             menu.add_separator()
-            menu.add_command(label="Move Up (▲)", command=lambda: self._mp_move_shot(-1))
-            menu.add_command(label="Move Down (▼)", command=lambda: self._mp_move_shot(1))
-            menu.add_command(label="Set Order #…", command=self._mp_set_position)
-            menu.add_command(label="Remove Shot", command=self._mp_remove_shot)
+            menu.add_command(label=f"Move Up{pl} (▲)", command=lambda: self._mp_move_shot(-1))
+            menu.add_command(label=f"Move Down{pl} (▼)", command=lambda: self._mp_move_shot(1))
+            menu.add_command(label=f"Set Order #{pl}…", command=self._mp_set_position)
+            menu.add_command(label=f"Remove Shot(s){pl}", command=self._mp_remove_shot)
         menu.tk_popup(ev.x_root, ev.y_root)
 
     def _mp_apply_to_flashback(self) -> None:
