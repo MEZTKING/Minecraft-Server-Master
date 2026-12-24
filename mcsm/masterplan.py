@@ -67,6 +67,22 @@ TRANSITION_OPTIONS: tuple[str, ...] = (
     "Hard cut",
 )
 
+PLAN_GROUPS: tuple[str, ...] = (
+    "Active / Main",
+    "Draft",
+    "Idea",
+    "Final",
+    "Archived",
+)
+
+_GROUP_RANK: dict[str, int] = {
+    "active / main": 0,
+    "final": 1,
+    "draft": 2,
+    "idea": 3,
+    "archived": 4,
+}
+
 TEMPLATES: tuple[dict, ...] = (
     {
         "id": "classic_arc",
@@ -209,11 +225,15 @@ def new_item(title: str = "New Shot", **extra) -> dict:
 
 
 def _normalize_plan(doc: dict) -> dict:
+    raw_grp = str(doc.get("group") or "").strip()
+    if not raw_grp:
+        raw_grp = "Active / Main" if bool(doc.get("locked", False)) else "Draft"
     return {
         "version": VERSION,
         "id": _slug(doc.get("id") or doc.get("name") or "master-plan"),
         "name": str(doc.get("name") or doc.get("id") or "Untitled Master Plan").strip(),
         "year": str(doc.get("year") or "").strip(),
+        "group": raw_grp,
         "locked": bool(doc.get("locked", False)),
         "template": str(doc.get("template") or "classic_arc").strip(),
         "notes": str(doc.get("notes") or "").strip(),
@@ -222,22 +242,51 @@ def _normalize_plan(doc: dict) -> dict:
     }
 
 
-def list_plans() -> list[dict]:
+def list_plans(*, year: str = "", group: str = "") -> list[dict]:
     d = plans_dir()
     if not os.path.isdir(d):
         return []
     out: list[dict] = []
+    yr_f = (year or "").strip()
+    grp_f = (group or "").strip().lower()
     for name in sorted(os.listdir(d)):
         if not name.lower().endswith(".json"):
             continue
         p = os.path.join(d, name)
         try:
             with open(p, encoding="utf-8") as fh:
-                out.append(_normalize_plan(json.load(fh)))
+                doc = _normalize_plan(json.load(fh))
         except (OSError, ValueError):
             continue
-    out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        if yr_f and yr_f.lower() != "all years":
+            if yr_f.lower() == "unassigned":
+                if doc.get("year"):
+                    continue
+            elif (doc.get("year") or "") != yr_f:
+                continue
+        if grp_f and grp_f != "all groups" and (doc.get("group") or "").lower() != grp_f:
+            continue
+        out.append(doc)
+    out.sort(key=lambda x: (
+        -(int(x["year"]) if (x.get("year") or "").isdigit() else 0),
+        _GROUP_RANK.get((x.get("group") or "draft").lower(), 2),
+        (x.get("name") or "").lower(),
+    ))
     return out
+
+
+def suggest_unique_name(base_name: str, *, plans: list[dict] | None = None) -> str:
+    """Return a clean unique display name (e.g. ``'2025 Master Plan — Draft 2'`` if taken)."""
+    clean = (base_name or "Master Plan").strip()
+    existing = plans if plans is not None else list_plans()
+    taken = {(p.get("name") or "").strip().lower() for p in existing}
+    if clean.lower() not in taken:
+        return clean
+    stem = re.sub(r"\s*[—–-]\s*Draft\s+\d+\s*$", "", clean, flags=re.I).strip() or clean
+    n = 2
+    while f"{stem} — Draft {n}".lower() in taken:
+        n += 1
+    return f"{stem} — Draft {n}"
 
 
 def load_plan(plan_id: str) -> dict:
@@ -260,14 +309,44 @@ def save_plan(plan: dict) -> str:
     return p
 
 
-def create_plan(name: str, year: str = "", template: str = "classic_arc") -> dict:
-    base_id = _slug(name)
+def create_plan(name: str, year: str = "", template: str = "classic_arc", group: str = "Draft", notes: str = "") -> dict:
+    unique_name = suggest_unique_name(name)
+    base_id = _slug(unique_name)
     pid = base_id
     n = 2
     while os.path.exists(plan_path(pid)):
         pid = f"{base_id}-{n}"
         n += 1
-    doc = _normalize_plan({"id": pid, "name": name.strip() or pid, "year": year.strip(), "template": template})
+    doc = _normalize_plan({
+        "id": pid,
+        "name": unique_name,
+        "year": year.strip(),
+        "group": (group or "Draft").strip() or "Draft",
+        "template": template,
+        "notes": notes.strip(),
+    })
+    save_plan(doc)
+    return doc
+
+
+def rename_plan(
+    plan_id: str,
+    *,
+    name: str | None = None,
+    year: str | None = None,
+    group: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    """Update a Master Plan's name, year, draft group, and/or notes in place."""
+    doc = load_plan(plan_id)
+    if name is not None and name.strip():
+        doc["name"] = name.strip()
+    if year is not None:
+        doc["year"] = year.strip()
+    if group is not None and group.strip():
+        doc["group"] = group.strip()
+    if notes is not None:
+        doc["notes"] = notes.strip()
     save_plan(doc)
     return doc
 
@@ -278,6 +357,105 @@ def delete_plan(plan_id: str) -> bool:
         os.remove(p)
         return True
     return False
+
+
+def list_acts(plan: dict) -> list[str]:
+    """Return distinct Act / Chapter names in order of first appearance."""
+    seen: set[str] = set()
+    acts: list[str] = []
+    for it in plan.get("items") or []:
+        a = (it.get("act") or "").strip() or "Unassigned"
+        if a not in seen:
+            seen.add(a)
+            acts.append(a)
+    return acts
+
+
+def rename_act(plan: dict, old_act: str, new_act: str) -> int:
+    """Rename every shot belonging to *old_act* to *new_act* and save the plan."""
+    old_k = (old_act or "").strip()
+    new_k = (new_act or "").strip()
+    if not old_k or not new_k or old_k == new_k:
+        return 0
+    changed = 0
+    for it in plan.get("items") or []:
+        if (it.get("act") or "").strip() == old_k:
+            it["act"] = new_k
+            changed += 1
+    if changed:
+        save_plan(plan)
+    return changed
+
+
+def move_act_block(plan: dict, act_name: str, delta: int) -> bool:
+    """Move a contiguous Act/Chapter block up (``delta < 0``) or down (``delta > 0``) among Acts."""
+    items = list(plan.get("items") or [])
+    if not items or not delta:
+        return False
+    blocks: list[tuple[str, list[dict]]] = []
+    for it in items:
+        a = (it.get("act") or "").strip()
+        if blocks and blocks[-1][0] == a:
+            blocks[-1][1].append(it)
+        else:
+            blocks.append((a, [it]))
+    target_idx = next((i for i, (a, _b) in enumerate(blocks) if a == (act_name or "").strip()), -1)
+    if target_idx < 0:
+        return False
+    new_idx = max(0, min(len(blocks) - 1, target_idx + (-1 if delta < 0 else 1)))
+    if new_idx == target_idx:
+        return False
+    blk = blocks.pop(target_idx)
+    blocks.insert(new_idx, blk)
+    plan["items"] = [it for _a, grp in blocks for it in grp]
+    save_plan(plan)
+    return True
+
+
+def split_act_at(plan: dict, item_id: str, new_act: str) -> int:
+    """Start a brand-new Act/Chapter at *item_id* through the end of its current Act block."""
+    new_k = (new_act or "").strip()
+    if not new_k:
+        return 0
+    items = plan.get("items") or []
+    start = next((i for i, it in enumerate(items) if it.get("id") == item_id), -1)
+    if start < 0:
+        return 0
+    orig_act = (items[start].get("act") or "").strip()
+    changed = 0
+    for i in range(start, len(items)):
+        if (items[i].get("act") or "").strip() != orig_act:
+            break
+        items[i]["act"] = new_k
+        changed += 1
+    if changed:
+        save_plan(plan)
+    return changed
+
+
+def move_item_to_act(plan: dict, item_id: str, target_act: str, *, regroup: bool = True) -> bool:
+    """Reassign *item_id* to *target_act*, optionally placing it at the end of that Act block."""
+    tgt = (target_act or "").strip()
+    if not tgt:
+        return False
+    items = plan.get("items") or []
+    idx = next((i for i, it in enumerate(items) if it.get("id") == item_id), -1)
+    if idx < 0:
+        return False
+    item = items[idx]
+    item["act"] = tgt
+    if regroup:
+        items.pop(idx)
+        last_in_tgt = -1
+        for i, it in enumerate(items):
+            if (it.get("act") or "").strip() == tgt:
+                last_in_tgt = i
+        if last_in_tgt >= 0:
+            items.insert(last_in_tgt + 1, item)
+        else:
+            items.insert(min(idx, len(items)), item)
+    save_plan(plan)
+    return True
 
 
 def _fmt_mmss(sec: float) -> str:
@@ -581,7 +759,9 @@ def auto_build_plan(
     *,
     name: str,
     year: str = "",
+    group: str = "Draft",
     template: str = "classic_arc",
+    replace_plan_id: str | None = None,
     include_existing: bool = True,
     include_moments: bool = True,
     max_moments: int = 8,
@@ -881,7 +1061,18 @@ def auto_build_plan(
                     it["transition"] = "Crossfade song"
             prev_sk = sk
 
-    plan = create_plan(name=name, year=yr, template=template)
+    if replace_plan_id:
+        try:
+            plan = load_plan(replace_plan_id)
+            plan["name"] = (name or plan["name"]).strip()
+            plan["year"] = yr
+            plan["group"] = (group or plan.get("group") or "Draft").strip()
+            plan["template"] = template
+            plan["locked"] = False
+        except FileNotFoundError:
+            plan = create_plan(name=name, year=yr, template=template, group=group)
+    else:
+        plan = create_plan(name=name, year=yr, template=template, group=group)
     plan["items"] = ordered
     save_plan(plan)
     return plan

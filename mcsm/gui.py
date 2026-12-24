@@ -243,8 +243,14 @@ BUTTON_TIPS = {
     "+ From Master Plan": "Load all unique songs from your active Master Plan into the Copyright Test queue.",
     "Clear Verdict": "Reset the YouTube copyright verdict of the selected song(s) back to Untested.",
     "Assign to Master Plan": "Assign the selected song to the chosen shot (or whole Act) in your Master Plan.",
-    "+ New Plan…": "Create a new empty Master Plan for a year or special video.",
-    "✨ Auto-Build Draft…": "Generate a thorough Master Plan draft combining your existing Flashback edits, top suggested Moments, a peaceful building-pan outro, and matching non-blocked songs.",
+    "+ New Plan…": "Create a new empty Master Plan for a year, draft group, or special video.",
+    "✨ Auto-Build Draft…": "Generate a thorough Master Plan draft combining your existing Flashback edits, top suggested Moments, a peaceful building-pan outro, and matching non-blocked songs (with unique draft naming & group choice).",
+    "✏ Rename / Info…": "Rename the active Master Plan, change its Year (2025/2026) or Draft Group (Active / Main, Draft, Idea, Final, Archived), and edit plan notes.",
+    "🗂 Manage Plans…": "Open the Master Plan & Draft Organizer to view all saved drafts grouped by Year & Group, rename, duplicate, switch groups, or delete multiple old drafts cleanly.",
+    "✏ Rename Act…": "Rename the selected Act / Chapter across every shot in that section (or double-click any Act header row).",
+    "Open Selected": "Load the selected Master Plan draft in the main Master Plan editor.",
+    "Delete Selected": "Delete the selected Master Plan draft file(s) from disk (never touches your replays, videos, or songs).",
+    "Save Changes": "Save the updated Master Plan name, year, draft group, and notes.",
     "Duplicate Plan": "Save a copy of this Master Plan so you can experiment with an alternate order safely.",
     "Delete Plan": "Delete the active Master Plan file (never touches your replays, videos, or songs).",
     "+ From Flashback…": "Pick one or more existing Flashback Studio replays / Safe Copies to add into your Master Plan.",
@@ -9625,18 +9631,27 @@ class App(ttk.Frame):
         f.columnconfigure(0, weight=1)
         f.rowconfigure(3, weight=1, minsize=220)
 
-        # Row 0: Master Plan selector, Auto-Build Draft, Lock Order
+        # Row 0: Year filter, Master Plan selector, Auto-Build Draft, Rename/Organize, Lock Order
         top = ttk.Frame(f)
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(top, text="Master Plan:", font=("", 9, "bold")).pack(side="left", padx=(0, 6))
+        ttk.Label(top, text="Year:").pack(side="left", padx=(0, 3))
+        self.mp_year_filter_var = tk.StringVar(value="All years")
+        self.mp_year_filter_cb = ttk.Combobox(
+            top, textvariable=self.mp_year_filter_var, state="readonly", width=10,
+            values=["All years", "2025", "2026"],
+        )
+        self.mp_year_filter_cb.pack(side="left", padx=(0, 8))
+        self.mp_year_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._mp_refresh_list())
+
+        ttk.Label(top, text="Master Plan:", font=("", 9, "bold")).pack(side="left", padx=(0, 5))
         self.mp_plan_var = tk.StringVar()
-        self.mp_plan_combo = ttk.Combobox(top, textvariable=self.mp_plan_var, state="readonly", width=28)
+        self.mp_plan_combo = ttk.Combobox(top, textvariable=self.mp_plan_var, state="readonly", width=36)
         self.mp_plan_combo.pack(side="left", padx=(0, 6))
         self.mp_plan_combo.bind("<<ComboboxSelected>>", lambda _e: self._mp_load_selected())
         ttk.Button(top, text="✨ Auto-Build Draft…", command=self._mp_auto_build_dialog).pack(side="left", padx=(0, 4))
-        ttk.Button(top, text="+ New Plan…", command=self._mp_new_plan).pack(side="left", padx=(0, 4))
-        ttk.Button(top, text="Duplicate Plan", command=self._mp_duplicate_plan).pack(side="left", padx=(0, 4))
-        ttk.Button(top, text="Delete Plan", command=self._mp_delete_plan).pack(side="left", padx=(0, 10))
+        ttk.Button(top, text="✏ Rename / Info…", command=self._mp_rename_plan).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="🗂 Manage Plans…", command=self._mp_manage_plans_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="+ New Plan…", command=self._mp_new_plan).pack(side="left", padx=(0, 8))
         self.mp_lock_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             top, text="🔒 Lock Order", variable=self.mp_lock_var, command=self._mp_toggle_lock,
@@ -9644,28 +9659,34 @@ class App(ttk.Frame):
         self.mp_summary_var = tk.StringVar(value="Build or load a Master Plan to lock in your sequence.")
         ttk.Label(top, textvariable=self.mp_summary_var, foreground="gray").pack(side="right")
 
-        # Row 1: Story Arc & Continuous Music Strip (visual energy curve + song blocks)
+        # Row 1: Story Arc & Continuous Music Strip (visual energy curve + song blocks + Act dividers)
         self.mp_arc_canvas = tk.Canvas(
-            f, height=64, bg="#141923", highlightthickness=1, highlightbackground="#30363d", cursor="hand2",
+            f, height=70, bg="#141923", highlightthickness=1, highlightbackground="#30363d", cursor="hand2",
         )
         self.mp_arc_canvas.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self.mp_arc_canvas.bind("<Configure>", lambda _e: self._mp_draw_arc())
         self.mp_arc_canvas.bind("<Button-1>", self._mp_arc_click)
 
-        # Row 2: Ideation & Reordering toolbar
+        # Row 2: Ideation, Act Organization & Reordering toolbar
         act = ttk.Frame(f)
         act.grid(row=2, column=0, sticky="ew", pady=(0, 5))
-        ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 8))
-        ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="Apply Song to Act", command=self._mp_apply_song_to_act).pack(side="left", padx=(0, 8))
+        ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 6))
+        ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="Apply Song to Act", command=self._mp_apply_song_to_act).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="▲", width=3, command=lambda: self._mp_move_shot(-1)).pack(side="left", padx=(0, 2))
-        ttk.Button(act, text="▼", width=3, command=lambda: self._mp_move_shot(1)).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="Set #", command=self._mp_set_position).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="Toggle Done", command=self._mp_toggle_done).pack(side="left", padx=(0, 4))
-        ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left")
+        ttk.Button(act, text="▼", width=3, command=lambda: self._mp_move_shot(1)).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="Set #", command=self._mp_set_position).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="Toggle Done", command=self._mp_toggle_done).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left", padx=(0, 8))
+        ttk.Label(act, text="Act:").pack(side="left", padx=(0, 3))
+        self.mp_act_filter_var = tk.StringVar(value="All acts")
+        self.mp_act_filter_cb = ttk.Combobox(act, textvariable=self.mp_act_filter_var, state="readonly", width=22, values=["All acts"])
+        self.mp_act_filter_cb.pack(side="left", padx=(0, 4))
+        self.mp_act_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._mp_render())
+        ttk.Button(act, text="✏ Rename Act…", command=self._mp_rename_act_dialog).pack(side="left")
 
         # Row 3: Fixed Master Sequence table
         twrap = ttk.Frame(f)
@@ -9695,7 +9716,7 @@ class App(ttk.Frame):
         hsb = ttk.Scrollbar(twrap, orient="horizontal", command=tree.xview)
         hsb.grid(row=1, column=0, sticky="ew")
         tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
-        tree.bind("<Double-1>", lambda _e: self._mp_edit_shot())
+        tree.bind("<Double-1>", self._mp_on_double_click)
         tree.bind("<<TreeviewSelect>>", lambda _e: self._mp_on_select())
         tree.bind("<Button-3>", self._mp_context_menu)
         self.mp_tree = tree
@@ -9728,13 +9749,14 @@ class App(ttk.Frame):
 
     def _mp_refresh_list(self, select_id: str | None = None) -> None:
         from . import masterplan as mp_mod
-        self.mp_plans = mp_mod.list_plans()
-        if not self.mp_plans:
+        all_plans = mp_mod.list_plans()
+        if not all_plans:
             # First-time bootstrap: build a smart starter 2025 Master Plan from existing Flashback edits + Peaceful Outro!
             try:
                 starter = mp_mod.auto_build_plan(
                     name="2025 Master Plan",
                     year="2025",
+                    group="Active / Main",
                     template="classic_arc",
                     include_existing=True,
                     include_moments=bool(getattr(self, "fm_all_moments", None)),
@@ -9744,19 +9766,67 @@ class App(ttk.Frame):
                     panels=self.fb_panel_rows or None,
                     moments=getattr(self, "fm_all_moments", None) or None,
                 )
-                self.mp_plans = [starter]
+                all_plans = [starter]
             except Exception:
-                self.mp_plans = [mp_mod.create_plan("2025 Master Plan", year="2025")]
-        labels = [
-            f"{'🔒 ' if p.get('locked') else ''}{p['name']}" + (f" ({p['year']})" if p.get("year") else "")
-            for p in self.mp_plans
-        ]
+                all_plans = [mp_mod.create_plan("2025 Master Plan", year="2025", group="Active / Main")]
+
+        # Refresh Year filter choices dynamically from saved plans
+        yrs = sorted({str(p.get("year") or "").strip() for p in all_plans if (p.get("year") or "").strip()})
+        for base_y in ("2025", "2026"):
+            if base_y not in yrs:
+                yrs.append(base_y)
+        yrs.sort()
+        yr_vals = ["All years", *yrs]
+        if any(not (p.get("year") or "").strip() for p in all_plans):
+            yr_vals.append("Unassigned")
+        if hasattr(self, "mp_year_filter_cb"):
+            self.mp_year_filter_cb.configure(values=yr_vals)
+            if self.mp_year_filter_var.get() not in yr_vals:
+                self.mp_year_filter_var.set("All years")
+
+        yr_filter = self.mp_year_filter_var.get() if hasattr(self, "mp_year_filter_var") else "All years"
+        filtered = mp_mod.list_plans(year=yr_filter) if yr_filter != "All years" else all_plans
+        if select_id and not any(p["id"] == select_id for p in filtered):
+            # If user just created/loaded a plan in a different year, switch filter cleanly so it's visible!
+            if hasattr(self, "mp_year_filter_var"):
+                self.mp_year_filter_var.set("All years")
+            filtered = all_plans
+        self.mp_plans = filtered
+
+        if not self.mp_plans:
+            self.mp_plan_combo.configure(values=["(No plans in this year)"])
+            self.mp_plan_combo.current(0)
+            self.mp_current = None
+            self.mp_tree.delete(*self.mp_tree.get_children())
+            self.mp_summary_var.set(f"No Master Plans for {yr_filter} yet — click '✨ Auto-Build Draft…' or '+ New Plan…'.")
+            self._mp_draw_arc()
+            return
+
+        # Disambiguate any legacy duplicate display names automatically with their file ID
+        name_counts: dict[str, int] = {}
+        for p in self.mp_plans:
+            k = (p.get("name") or "").strip().lower()
+            name_counts[k] = name_counts.get(k, 0) + 1
+
+        labels = []
+        for p in self.mp_plans:
+            yr_tag = p.get("year") or "All"
+            grp_tag = p.get("group") or "Draft"
+            lock_ic = "🔒 " if p.get("locked") else ""
+            nm = p["name"]
+            if name_counts.get(nm.strip().lower(), 0) > 1:
+                nm = f"{nm} [{p['id']}]"
+            cnt = len(p.get("items") or [])
+            labels.append(f"[{yr_tag} · {grp_tag}] {lock_ic}{nm} ({cnt})")
+
         self.mp_plan_combo.configure(values=labels)
         want = select_id or (self.mp_current["id"] if self.mp_current else self.mp_plans[0]["id"])
         idx = next((i for i, p in enumerate(self.mp_plans) if p["id"] == want), 0)
         self.mp_plan_combo.current(idx)
         self.mp_current = self.mp_plans[idx]
         self.mp_lock_var.set(bool(self.mp_current.get("locked")))
+        if hasattr(self, "mp_act_filter_var"):
+            self.mp_act_filter_var.set("All acts")
         self._mp_render()
 
     def _mp_load_selected(self) -> None:
@@ -9765,6 +9835,8 @@ class App(ttk.Frame):
         if 0 <= idx < len(self.mp_plans):
             self.mp_current = mp_mod.load_plan(self.mp_plans[idx]["id"])
             self.mp_lock_var.set(bool(self.mp_current.get("locked")))
+            if hasattr(self, "mp_act_filter_var"):
+                self.mp_act_filter_var.set("All acts")
             self._mp_render()
 
     def _mp_render(self) -> None:
@@ -9774,51 +9846,102 @@ class App(ttk.Frame):
             return
         tl = mp_mod.compute_timeline(plan, panels=self.fb_panel_rows if self.fb_panel_rows else None)
         self.mp_timeline = tl
+
+        # Update Act filter combobox
+        acts_list = mp_mod.list_acts(plan)
+        if hasattr(self, "mp_act_filter_cb"):
+            act_vals = ["All acts", *acts_list]
+            self.mp_act_filter_cb.configure(values=act_vals)
+            if self.mp_act_filter_var.get() not in act_vals:
+                self.mp_act_filter_var.set("All acts")
+        act_filter = self.mp_act_filter_var.get() if hasattr(self, "mp_act_filter_var") else "All acts"
+
         tree = self.mp_tree
         keep = tree.selection()[0] if tree.selection() else None
         tree.delete(*tree.get_children())
-        pal = _DARK if _DARK_ACTIVE else _LIGHT
         tree.tag_configure("warn", foreground="#f59e0b" if _DARK_ACTIVE else "#9a6700")
         tree.tag_configure("blocked", foreground="#f85149" if _DARK_ACTIVE else "#b91c1c")
         tree.tag_configure("done", foreground="#3fb950" if _DARK_ACTIVE else "#1b6b3a")
         tree.tag_configure("outro", foreground="#38bdf8" if _DARK_ACTIVE else "#0369a1")
+        tree.tag_configure(
+            "act_hdr",
+            background="#1e293b" if _DARK_ACTIVE else "#e6eef8",
+            foreground="#7cc4fa" if _DARK_ACTIVE else "#1e3a5f",
+            font=("Segoe UI", 9, "bold"),
+        )
 
+        # Group contiguous rows by Act so every Act gets a crisp visual separator banner row!
+        blocks: list[tuple[str, list[dict]]] = []
         for r in tl["rows"]:
-            it = r["item"]
-            song_disp = f"{r['song_name']}  [{r['song_part_label']}]" if r["song_name"] else "— (pick song)"
-            cam_disp = it.get("camera_notes") or it.get("notes") or "—"
-            tags: tuple[str, ...] = ()
-            if r["copyright_status"] == "blocked":
-                tags = ("blocked",)
-            elif r["warnings"]:
-                tags = ("warn",)
-            elif r["live_status"].startswith("✅"):
-                tags = ("done",)
-            elif it.get("vibe") == "chill" or "outro" in (it.get("act") or "").lower():
-                tags = ("outro",)
+            act_name = (r["item"].get("act") or "").strip() or "Unassigned"
+            if act_filter != "All acts" and act_name != act_filter:
+                continue
+            if blocks and blocks[-1][0] == act_name:
+                blocks[-1][1].append(r)
+            else:
+                blocks.append((act_name, [r]))
 
-            tree.insert("", "end", iid=it["id"], values=(
-                f"#{r['order']:02d}",
-                it.get("act") or "",
-                r["kind_label"],
-                it.get("title") or "",
-                r["vibe_badge"],
-                mp_mod._fmt_mmss(r["effective_dur"]),
-                r["movie_range_label"],
-                song_disp,
-                r["copyright_label"],
-                r["live_status"],
-                cam_disp,
-            ), tags=tags)
+        for b_idx, (act_name, b_rows) in enumerate(blocks):
+            b_dur = sum(float(x.get("effective_dur") or 0.0) for x in b_rows)
+            b_start = b_rows[0]["movie_start_sec"]
+            b_end = b_rows[-1]["movie_end_sec"]
+            b_songs = []
+            for x in b_rows:
+                sn = x.get("song_name") or ""
+                if sn and sn not in b_songs:
+                    b_songs.append(sn)
+            song_sum = (", ".join(b_songs[:2]) + (f" (+{len(b_songs) - 2})" if len(b_songs) > 2 else "")) if b_songs else "No song yet"
+            hdr_iid = f"__act__::{b_idx}::{act_name}"
+            tree.insert("", "end", iid=hdr_iid, values=(
+                "━━",
+                act_name,
+                f"📂 {len(b_rows)} shot{'s' if len(b_rows) != 1 else ''}",
+                f"━━  {act_name}  ━━",
+                "",
+                mp_mod._fmt_mmss(b_dur),
+                f"{mp_mod._fmt_mmss(b_start)}–{mp_mod._fmt_mmss(b_end)}",
+                f"♪ {song_sum}",
+                "",
+                "",
+                "Double-click to rename Act · Right-click for Act tools",
+            ), tags=("act_hdr",))
+
+            for r in b_rows:
+                it = r["item"]
+                song_disp = f"{r['song_name']}  [{r['song_part_label']}]" if r["song_name"] else "— (pick song)"
+                cam_disp = it.get("camera_notes") or it.get("notes") or "—"
+                tags: tuple[str, ...] = ()
+                if r["copyright_status"] == "blocked":
+                    tags = ("blocked",)
+                elif r["warnings"]:
+                    tags = ("warn",)
+                elif r["live_status"].startswith("✅"):
+                    tags = ("done",)
+                elif it.get("vibe") == "chill" or "outro" in act_name.lower():
+                    tags = ("outro",)
+
+                tree.insert("", "end", iid=it["id"], values=(
+                    f"#{r['order']:02d}",
+                    "  ↳ " + act_name,
+                    r["kind_label"],
+                    it.get("title") or "",
+                    r["vibe_badge"],
+                    mp_mod._fmt_mmss(r["effective_dur"]),
+                    r["movie_range_label"],
+                    song_disp,
+                    r["copyright_label"],
+                    r["live_status"],
+                    cam_disp,
+                ), tags=tags)
 
         if keep and tree.exists(keep):
             tree.selection_set(keep)
             tree.see(keep)
-        lock_s = "🔒 LOCKED" if plan.get("locked") else "Unlocked"
+        lock_s = "🔒 LOCKED" if plan.get("locked") else (plan.get("group") or "Draft")
         warn_s = f" · ⚠ {tl['warnings_count']} check(s)" if tl["warnings_count"] else " · ✓ Clean"
         self.mp_summary_var.set(
-            f"{lock_s} · {tl['total_shots']} shots ({tl['exported_count']} done) · {tl['total_label']} · "
-            f"{len(tl['unique_songs'])} song(s){warn_s}"
+            f"{lock_s} · {len(acts_list)} act(s) · {tl['total_shots']} shots ({tl['exported_count']} done) · "
+            f"{tl['total_label']} · {len(tl['unique_songs'])} song(s){warn_s}"
         )
         self._mp_draw_arc()
         self._mp_on_select()
@@ -9847,18 +9970,26 @@ class App(ttk.Frame):
         bar_bottom = h - 18
         max_bar_h = max(16, bar_bottom - 10)
 
-        # Draw subtle baseline & label
+        # Draw subtle baseline & Act divider lines along the top
         cv.create_line(pad_x, bar_bottom, w - pad_x, bar_bottom, fill="#2d3748")
         song_palette = ("#2563eb", "#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2", "#4f46e5")
         song_color_map: dict[str, str] = {}
+        prev_act_label = None
 
         for r in rows:
             x0 = pad_x + (r["movie_start_sec"] / total_sec) * usable_w
             x1 = pad_x + (r["movie_end_sec"] / total_sec) * usable_w
             if x1 - x0 < 5:
                 x1 = x0 + 5
+            cur_act_lbl = (r["item"].get("act") or "").strip()
+            if cur_act_lbl != prev_act_label:
+                if prev_act_label is not None:
+                    cv.create_line(x0, 2, x0, bar_bottom, fill="#64748b", dash=(2, 2))
+                short_act = cur_act_lbl.split(":", 1)[0][:18]
+                cv.create_text(x0 + 3, 7, anchor="w", text=short_act, fill="#94a3b8", font=("Segoe UI", 7, "bold"))
+                prev_act_label = cur_act_lbl
             energy = float(r.get("vibe_energy") or 0.5)
-            bh = max(8, int(energy * max_bar_h))
+            bh = max(8, int(energy * max(14, max_bar_h - 10)))
             y0 = bar_bottom - bh
             is_sel = (r["item"]["id"] == sel_id)
             outline = "#ffffff" if is_sel else "#0d1117"
@@ -9898,15 +10029,48 @@ class App(ttk.Frame):
         if not sel or not self.mp_current:
             return -1, None
         iid = sel[0]
+        if iid.startswith("__act__::"):
+            return -1, None
         for idx, r in enumerate((self.mp_timeline or {}).get("rows") or []):
             if r["item"]["id"] == iid:
                 return idx, r
         return -1, None
 
+    def _mp_selected_act(self) -> str:
+        sel = self.mp_tree.selection()
+        if sel:
+            iid = sel[0]
+            if iid.startswith("__act__::"):
+                parts = iid.split("::", 2)
+                return parts[2] if len(parts) >= 3 else ""
+            _idx, r = self._mp_selected_row()
+            if r is not None:
+                return (r["item"].get("act") or "").strip()
+        af = self.mp_act_filter_var.get() if hasattr(self, "mp_act_filter_var") else "All acts"
+        return "" if af == "All acts" else af
+
+    def _mp_on_double_click(self, _ev=None) -> None:
+        sel = self.mp_tree.selection()
+        if sel and sel[0].startswith("__act__::"):
+            self._mp_rename_act_dialog()
+        else:
+            self._mp_edit_shot()
+
     def _mp_on_select(self) -> None:
+        sel = self.mp_tree.selection()
+        if sel and sel[0].startswith("__act__::"):
+            act_nm = self._mp_selected_act()
+            rows_in = [r for r in ((self.mp_timeline or {}).get("rows") or []) if (r["item"].get("act") or "").strip() == act_nm]
+            tot_s = sum(float(r.get("effective_dur") or 0.0) for r in rows_in)
+            from . import masterplan as mp_mod
+            self.mp_detail_var.set(
+                f"Act / Chapter: {act_nm}  —  {len(rows_in)} shot(s), {mp_mod._fmt_mmss(tot_s)} total.\n"
+                "Tip: Double-click this Act header (or click '✏ Rename Act…') to rename it, or right-click to move the whole Act up/down or pick a song for it."
+            )
+            return
         idx, r = self._mp_selected_row()
         if r is None:
-            self.mp_detail_var.set("Select any shot above to inspect exact movie timestamps, song split continuity, camera notes, and warnings.")
+            self.mp_detail_var.set("Select any shot or Act header above to inspect movie timestamps, song split continuity, camera notes, and warnings.")
             return
         it = r["item"]
         parts = [
@@ -9952,29 +10116,358 @@ class App(ttk.Frame):
         win.configure(bg=pal["bg"])
         frm = ttk.Frame(win, padding=12)
         frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text="Plan name (e.g. 2025 Master Plan, 2026 Finale):").grid(row=0, column=0, sticky="w", pady=(0, 6))
-        nvar = tk.StringVar(value="2026 Master Plan")
-        ttk.Entry(frm, textvariable=nvar, width=32).grid(row=0, column=1, padx=(8, 0), pady=(0, 6))
-        ttk.Label(frm, text="Year scope (blank = All):").grid(row=1, column=0, sticky="w", pady=(0, 8))
+        frm.columnconfigure(1, weight=1)
+        ttk.Label(frm, text="Plan name:").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        nvar = tk.StringVar(value=mp_mod.suggest_unique_name("2026 Master Plan"))
+        ttk.Entry(frm, textvariable=nvar, width=34).grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=(0, 6))
+        ttk.Label(frm, text="Year scope (blank = All):").grid(row=1, column=0, sticky="w", pady=(0, 6))
         yvar = tk.StringVar(value="2026")
-        ttk.Entry(frm, textvariable=yvar, width=12).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(0, 8))
+        ttk.Combobox(frm, textvariable=yvar, width=14, values=["2025", "2026", ""]).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(0, 6))
+        ttk.Label(frm, text="Draft group / folder:").grid(row=2, column=0, sticky="w", pady=(0, 6))
+        gvar = tk.StringVar(value="Draft")
+        ttk.Combobox(frm, textvariable=gvar, width=18, values=list(mp_mod.PLAN_GROUPS)).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(0, 6))
+        ttk.Label(frm, text="Notes (optional):").grid(row=3, column=0, sticky="w", pady=(0, 8))
+        note_var = tk.StringVar(value="")
+        ttk.Entry(frm, textvariable=note_var, width=34).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(0, 8))
 
         def _ok():
             nm = nvar.get().strip()
             if not nm:
                 return
-            p = mp_mod.create_plan(nm, year=yvar.get().strip())
+            p = mp_mod.create_plan(nm, year=yvar.get().strip(), group=gvar.get().strip() or "Draft", notes=note_var.get().strip())
             win.destroy()
             self._mp_refresh_list(select_id=p["id"])
 
-        ttk.Button(frm, text="Create", command=_ok).grid(row=2, column=1, sticky="e")
+        ttk.Button(frm, text="Create", command=_ok).grid(row=4, column=1, sticky="e")
+        add_button_tips(win)
+
+    def _mp_rename_plan(self, plan_id: str | None = None, *, on_saved=None) -> None:
+        from . import masterplan as mp_mod
+        target = mp_mod.load_plan(plan_id) if plan_id else self.mp_current
+        if not target:
+            messagebox.showinfo(APP_NAME, "No Master Plan selected yet.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"Rename & Organize Plan — {target['name']}")
+        win.transient(self.root)
+        win.geometry("480x235")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+
+        ttk.Label(frm, text="Plan / Draft name:").grid(row=0, column=0, sticky="w", pady=4)
+        nvar = tk.StringVar(value=target.get("name") or "")
+        nent = ttk.Entry(frm, textvariable=nvar)
+        nent.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Year (2025 / 2026 / blank):").grid(row=1, column=0, sticky="w", pady=4)
+        yvar = tk.StringVar(value=target.get("year") or "")
+        ttk.Combobox(frm, textvariable=yvar, width=16, values=["2025", "2026", ""]).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Draft group / category:").grid(row=2, column=0, sticky="w", pady=4)
+        gvar = tk.StringVar(value=target.get("group") or "Draft")
+        ttk.Combobox(frm, textvariable=gvar, width=22, values=list(mp_mod.PLAN_GROUPS)).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        ttk.Label(frm, text="Notes:").grid(row=3, column=0, sticky="w", pady=4)
+        note_var = tk.StringVar(value=target.get("notes") or "")
+        ttk.Entry(frm, textvariable=note_var).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+
+        def _save(_e=None):
+            nm = nvar.get().strip()
+            if not nm:
+                messagebox.showinfo(APP_NAME, "Enter a plan name.", parent=win)
+                return
+            updated = mp_mod.rename_plan(
+                target["id"],
+                name=nm,
+                year=yvar.get().strip(),
+                group=gvar.get().strip() or "Draft",
+                notes=note_var.get().strip(),
+            )
+            win.destroy()
+            self._mp_refresh_list(select_id=updated["id"])
+            self.mp_status_var.set(f"Updated plan '{updated['name']}' [{updated.get('year') or 'All'} · {updated.get('group')}].")
+            if on_saved:
+                on_saved()
+
+        ttk.Button(foot, text="Save Changes", command=_save).pack(side="right", padx=(0, 6))
+        nent.bind("<Return>", _save)
+        nent.focus_set()
+        nent.selection_range(0, "end")
+        add_button_tips(win)
+
+    def _mp_manage_plans_dialog(self) -> None:
+        """Dedicated Master Plan & Draft Organizer: view, rename, group, duplicate, or clean up drafts."""
+        from . import masterplan as mp_mod
+
+        mwin = tk.Toplevel(self.root)
+        mwin.title("Manage & Organize Master Plans / Drafts")
+        mwin.transient(self.root)
+        mwin.geometry("860x480")
+        mwin.minsize(720, 380)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        mwin.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(mwin, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Organize all your Master Plan drafts cleanly by Year and Group (Active / Main, Draft, Idea, Final, Archived). "
+                 "Double-click any plan to open it, or multi-select old drafts to delete them in one click.",
+            wraplength=820,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        tw = ttk.Frame(outer)
+        tw.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        tw.columnconfigure(0, weight=1)
+        tw.rowconfigure(0, weight=1)
+
+        mtree = ttk.Treeview(
+            tw,
+            columns=("year", "group", "name", "shots", "acts", "lock", "updated", "notes"),
+            show="headings",
+            selectmode="extended",
+        )
+        for cid, hd, w, anc, st in (
+            ("year", "Year", 64, "center", False),
+            ("group", "Group", 104, "center", False),
+            ("name", "Plan / Draft Name", 230, "w", True),
+            ("shots", "Shots", 56, "center", False),
+            ("acts", "Acts", 50, "center", False),
+            ("lock", "Order", 68, "center", False),
+            ("updated", "Updated", 125, "center", False),
+            ("notes", "Notes", 140, "w", True),
+        ):
+            mtree.heading(cid, text=hd)
+            mtree.column(cid, width=w, anchor=anc, stretch=st)
+        mtree.grid(row=0, column=0, sticky="nsew")
+        msb = ttk.Scrollbar(tw, orient="vertical", command=mtree.yview)
+        msb.grid(row=0, column=1, sticky="ns")
+        mtree.configure(yscrollcommand=msb.set)
+
+        m_state: dict = {"plans": []}
+
+        def _reload():
+            mtree.delete(*mtree.get_children())
+            plans = mp_mod.list_plans()
+            m_state["plans"] = plans
+            for p in plans:
+                upd = (p.get("updated_at") or "").replace("T", " ")[:16]
+                mtree.insert("", "end", iid=p["id"], values=(
+                    p.get("year") or "All",
+                    p.get("group") or "Draft",
+                    p["name"],
+                    len(p.get("items") or []),
+                    len(mp_mod.list_acts(p)),
+                    "🔒 Locked" if p.get("locked") else "Unlocked",
+                    upd,
+                    p.get("notes") or "",
+                ))
+            if self.mp_current and mtree.exists(self.mp_current["id"]):
+                mtree.selection_set(self.mp_current["id"])
+
+        def _open_sel(_e=None):
+            sel = mtree.selection()
+            if not sel:
+                return
+            self._mp_refresh_list(select_id=sel[0])
+            mwin.destroy()
+
+        def _rename_sel():
+            sel = mtree.selection()
+            if not sel:
+                return
+            self._mp_rename_plan(plan_id=sel[0], on_saved=_reload)
+
+        def _dup_sel():
+            sel = mtree.selection()
+            if not sel:
+                return
+            src = mp_mod.load_plan(sel[0])
+            p = mp_mod.create_plan(
+                f"{src['name']} (Copy)",
+                year=src.get("year") or "",
+                template=src.get("template") or "classic_arc",
+                group="Draft",
+                notes=src.get("notes") or "",
+            )
+            p["items"] = [mp_mod.new_item(**{k: v for k, v in it.items() if k != "id"}) for it in (src.get("items") or [])]
+            p["locked"] = False
+            mp_mod.save_plan(p)
+            self._mp_refresh_list(select_id=p["id"])
+            _reload()
+
+        def _del_sel():
+            sel = list(mtree.selection())
+            if not sel:
+                return
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"Delete {len(sel)} selected Master Plan draft(s)?\n\n"
+                "(Only removes the plan checklist JSON — your Flashback edits, replays, videos & songs are untouched.)",
+                parent=mwin,
+            ):
+                return
+            cur_id = self.mp_current["id"] if self.mp_current else ""
+            for pid in sel:
+                mp_mod.delete_plan(pid)
+            if cur_id in sel:
+                self.mp_current = None
+            self._mp_refresh_list()
+            _reload()
+
+        mtree.bind("<Double-1>", _open_sel)
+
+        foot = ttk.Frame(outer)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="Open Selected", command=_open_sel).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="✏ Rename / Info…", command=_rename_sel).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="Duplicate Plan", command=_dup_sel).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="Delete Selected", command=_del_sel).pack(side="left", padx=(0, 8))
+        ttk.Button(foot, text="Close", command=mwin.destroy).pack(side="right")
+
+        _reload()
+        add_button_tips(mwin)
+
+    def _mp_rename_act_dialog(self, act_name: str | None = None) -> None:
+        from tkinter import simpledialog
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        cur_act = (act_name or self._mp_selected_act() or "").strip()
+        if not cur_act:
+            acts = mp_mod.list_acts(self.mp_current)
+            if not acts:
+                messagebox.showinfo(APP_NAME, "This Master Plan has no Acts yet.")
+                return
+            cur_act = acts[0]
+        new_act = simpledialog.askstring(
+            APP_NAME,
+            f"Rename Act / Chapter across every shot in this section:\n\nCurrent: {cur_act}",
+            initialvalue=cur_act,
+            parent=self.root,
+        )
+        if not new_act or not new_act.strip() or new_act.strip() == cur_act:
+            return
+        n = mp_mod.rename_act(self.mp_current, cur_act, new_act.strip())
+        if hasattr(self, "mp_act_filter_var") and self.mp_act_filter_var.get() == cur_act:
+            self.mp_act_filter_var.set(new_act.strip())
+        self._mp_render()
+        self.mp_status_var.set(f"Renamed Act '{cur_act}' → '{new_act.strip()}' ({n} shot(s)).")
+
+    def _mp_move_act(self, delta: int) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("reorder Acts"):
+            return
+        act_nm = self._mp_selected_act()
+        if not act_nm:
+            return
+        if mp_mod.move_act_block(self.mp_current, act_nm, delta):
+            self._mp_render()
+            self.mp_status_var.set(f"Moved entire Act '{act_nm}' {'up' if delta < 0 else 'down'}.")
+
+    def _mp_split_act_here(self) -> None:
+        from tkinter import simpledialog
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("split into a new Act"):
+            return
+        idx, r = self._mp_selected_row()
+        if r is None:
+            return
+        acts = mp_mod.list_acts(self.mp_current)
+        suggested = f"Act {len(acts) + 1}: New Chapter"
+        new_act = simpledialog.askstring(
+            APP_NAME,
+            f"Start a new separate Act / Chapter from '#{r['order']:02d} {r['item']['title'][:44]}' onward:",
+            initialvalue=suggested,
+            parent=self.root,
+        )
+        if not new_act or not new_act.strip():
+            return
+        n = mp_mod.split_act_at(self.mp_current, r["item"]["id"], new_act.strip())
+        self._mp_render()
+        self.mp_status_var.set(f"Separated {n} shot(s) into new Act '{new_act.strip()}'.")
+
+    def _mp_move_shot_to_act(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("move shot to another Act"):
+            return
+        idx, r = self._mp_selected_row()
+        if r is None:
+            return
+        acts = mp_mod.list_acts(self.mp_current)
+        win = tk.Toplevel(self.root)
+        win.title("Move Shot to Act / Chapter")
+        win.transient(self.root)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+        ttk.Label(frm, text=f"Shot: #{r['order']:02d} {r['item']['title'][:52]}", font=("", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(frm, text="Target Act (pick or type new):").grid(row=1, column=0, sticky="w", pady=4)
+        avar = tk.StringVar(value=r["item"].get("act") or (acts[0] if acts else "Act I: Opening"))
+        acb = ttk.Combobox(frm, textvariable=avar, width=36, values=acts)
+        acb.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+        regroup_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frm, text="Also move shot cleanly into that Act's group", variable=regroup_var).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 10))
+
+        def _go():
+            tgt = avar.get().strip()
+            if not tgt:
+                return
+            mp_mod.move_item_to_act(self.mp_current, r["item"]["id"], tgt, regroup=bool(regroup_var.get()))
+            win.destroy()
+            self._mp_render()
+            if self.mp_tree.exists(r["item"]["id"]):
+                self.mp_tree.selection_set(r["item"]["id"])
+                self.mp_tree.see(r["item"]["id"])
+            self.mp_status_var.set(f"Moved shot to '{tgt}'.")
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=3, column=0, columnspan=2, sticky="ew")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        ttk.Button(foot, text="Save Changes", command=_go).pack(side="right", padx=(0, 6))
+        add_button_tips(win)
+
+    def _mp_remove_act(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("remove an Act"):
+            return
+        act_nm = self._mp_selected_act()
+        if not act_nm:
+            return
+        cnt = sum(1 for it in (self.mp_current.get("items") or []) if (it.get("act") or "").strip() == act_nm)
+        if not cnt:
+            return
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"Remove all {cnt} shot(s) in '{act_nm}' from this Master Plan?\n\n(Your Flashback edits & recordings are untouched.)",
+        ):
+            return
+        self.mp_current["items"] = [it for it in self.mp_current["items"] if (it.get("act") or "").strip() != act_nm]
+        mp_mod.save_plan(self.mp_current)
+        if hasattr(self, "mp_act_filter_var") and self.mp_act_filter_var.get() == act_nm:
+            self.mp_act_filter_var.set("All acts")
+        self._mp_render()
+        self.mp_status_var.set(f"Removed Act '{act_nm}' ({cnt} shot(s)).")
 
     def _mp_duplicate_plan(self) -> None:
         from . import masterplan as mp_mod
         if not self.mp_current:
             return
         copy_name = f"{self.mp_current['name']} (Copy)"
-        p = mp_mod.create_plan(copy_name, year=self.mp_current.get("year") or "", template=self.mp_current.get("template") or "classic_arc")
+        p = mp_mod.create_plan(copy_name, year=self.mp_current.get("year") or "", template=self.mp_current.get("template") or "classic_arc", group="Draft")
         p["items"] = [mp_mod.new_item(**{k: v for k, v in it.items() if k != "id"}) for it in (self.mp_current.get("items") or [])]
         p["locked"] = False
         mp_mod.save_plan(p)
@@ -10002,7 +10495,7 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         win.title("Auto-Build Master Plan Draft")
         win.transient(self.root)
-        win.geometry("620x400")
+        win.geometry("650x475")
         pal = _DARK if _DARK_ACTIVE else _LIGHT
         win.configure(bg=pal["bg"])
 
@@ -10013,45 +10506,83 @@ class App(ttk.Frame):
         ttk.Label(
             frm,
             text="Automatically combine everything you have made so far + top suggested Moments + a peaceful "
-                 "stationary building-pan Outro + matching non-blocked songs into one thorough, editable order:",
-            wraplength=580,
+                 "stationary building-pan Outro + matching non-blocked songs into one thorough, clearly separated draft:",
+            wraplength=610,
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
 
-        cur_yr = (self.vid_year_var.get() if hasattr(self, "vid_year_var") and self.vid_year_var.get() != "All years" else "2025")
-        ttk.Label(frm, text="Plan name:").grid(row=1, column=0, sticky="w", pady=4)
-        name_var = tk.StringVar(value=f"{cur_yr} Master Plan" if cur_yr.isdigit() else "Full 2025–2026 Master Plan")
-        ttk.Entry(frm, textvariable=name_var).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
-
-        ttk.Label(frm, text="Year scope:").grid(row=2, column=0, sticky="w", pady=4)
+        cur_yr = (
+            self.mp_year_filter_var.get()
+            if hasattr(self, "mp_year_filter_var") and self.mp_year_filter_var.get().isdigit()
+            else (self.vid_year_var.get() if hasattr(self, "vid_year_var") and self.vid_year_var.get() != "All years" else "2025")
+        )
         yr_var = tk.StringVar(value=cur_yr if cur_yr.isdigit() else "All years")
-        ttk.Combobox(
-            frm, textvariable=yr_var, state="readonly", width=16,
-            values=["2025", "2026", "All years"],
-        ).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
-
-        ttk.Label(frm, text="Story arc template:").grid(row=3, column=0, sticky="w", pady=4)
         tpl_labels = [t["label"] for t in mp_mod.TEMPLATES]
         tpl_ids = [t["id"] for t in mp_mod.TEMPLATES]
+        tpl_short = {"classic_arc": "Movie Arc", "chronological": "Chronological", "hype_reel": "Hype Reel", "existing_only": "Existing Edits"}
         tpl_var = tk.StringVar(value=tpl_labels[0])
+
+        def _default_name() -> str:
+            yv = yr_var.get()
+            ti = tpl_labels.index(tpl_var.get()) if tpl_var.get() in tpl_labels else 0
+            tid = tpl_ids[ti]
+            base = f"{yv} Master Plan" if yv.isdigit() else "Full 2025–2026 Master Plan"
+            if tid != "classic_arc":
+                base = f"{base} ({tpl_short.get(tid, tid)})"
+            return mp_mod.suggest_unique_name(base)
+
+        ttk.Label(frm, text="Draft / Plan name:").grid(row=1, column=0, sticky="w", pady=4)
+        name_var = tk.StringVar(value=_default_name())
+        name_touched = {"v": False}
+        name_ent = ttk.Entry(frm, textvariable=name_var)
+        name_ent.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+        name_ent.bind("<Key>", lambda _e: name_touched.__setitem__("v", True))
+
+        row_yg = ttk.Frame(frm)
+        row_yg.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
+        ttk.Label(frm, text="Year & Draft group:").grid(row=2, column=0, sticky="w", pady=4)
+        yr_cb = ttk.Combobox(row_yg, textvariable=yr_var, state="readonly", width=13, values=["2025", "2026", "All years"])
+        yr_cb.pack(side="left", padx=(0, 8))
+        grp_var = tk.StringVar(value="Draft")
+        ttk.Label(row_yg, text="Group:").pack(side="left", padx=(0, 4))
+        ttk.Combobox(row_yg, textvariable=grp_var, width=16, values=list(mp_mod.PLAN_GROUPS)).pack(side="left")
+
+        ttk.Label(frm, text="Story arc template:").grid(row=3, column=0, sticky="w", pady=4)
         tpl_cb = ttk.Combobox(frm, textvariable=tpl_var, state="readonly", values=tpl_labels)
         tpl_cb.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        def _sync_suggested_name(_e=None):
+            if not name_touched["v"]:
+                name_var.set(_default_name())
+
+        yr_cb.bind("<<ComboboxSelected>>", _sync_suggested_name)
+        tpl_cb.bind("<<ComboboxSelected>>", _sync_suggested_name)
+
+        dest_var = tk.StringVar(value="new")
+        drow = ttk.Frame(frm)
+        drow.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        ttk.Radiobutton(drow, text="Save as a new separate draft", variable=dest_var, value="new").pack(side="left", padx=(0, 14))
+        cur_nm = self.mp_current["name"][:30] if self.mp_current else "none"
+        rb_rep = ttk.Radiobutton(drow, text=f"Overwrite current plan ({cur_nm})", variable=dest_var, value="replace")
+        rb_rep.pack(side="left")
+        if not self.mp_current:
+            rb_rep.configure(state="disabled")
 
         inc_existing = tk.BooleanVar(value=True)
         inc_moments = tk.BooleanVar(value=True)
         inc_outro = tk.BooleanVar(value=True)
         auto_songs = tk.BooleanVar(value=True)
 
-        ttk.Checkbutton(frm, text="Include all my existing Flashback Studio edits (keep my saved Seq # & songs)", variable=inc_existing).grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ttk.Checkbutton(frm, text="Include all my existing Flashback Studio edits (keep my saved Seq # & songs)", variable=inc_existing).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 2))
         mrow = ttk.Frame(frm)
-        mrow.grid(row=5, column=0, columnspan=2, sticky="w", pady=2)
+        mrow.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
         ttk.Checkbutton(mrow, text="Fill acts with top suggested Moments from Find Moments — max:", variable=inc_moments).pack(side="left")
         max_m_var = tk.IntVar(value=8)
         ttk.Spinbox(mrow, from_=2, to=25, width=4, textvariable=max_m_var).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
-        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=8, column=0, columnspan=2, sticky="w", pady=2)
 
         foot = ttk.Frame(frm)
-        foot.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        foot.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
 
         def _build():
@@ -10059,6 +10590,7 @@ class App(ttk.Frame):
             yr_val = "" if yr_var.get() == "All years" else yr_var.get().strip()
             ti = tpl_cb.current()
             tid = tpl_ids[ti] if 0 <= ti < len(tpl_ids) else "classic_arc"
+            rep_id = (self.mp_current["id"] if (dest_var.get() == "replace" and self.mp_current) else None)
             moms = list(getattr(self, "fm_all_moments", None) or [])
             if inc_moments.get() and not moms and self.data is not None:
                 try:
@@ -10070,7 +10602,9 @@ class App(ttk.Frame):
             plan = mp_mod.auto_build_plan(
                 name=nm,
                 year=yr_val,
+                group=grp_var.get().strip() or "Draft",
                 template=tid,
+                replace_plan_id=rep_id,
                 include_existing=bool(inc_existing.get()),
                 include_moments=bool(inc_moments.get()),
                 max_moments=int(max_m_var.get() or 8),
@@ -10550,17 +11084,31 @@ class App(ttk.Frame):
             self.mp_tree.selection_set(iid)
             self._mp_on_select()
         menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(label="Edit Shot…", command=self._mp_edit_shot)
-        menu.add_command(label="🎵 Pick / Suggest Song…", command=self._mp_pick_song)
-        menu.add_command(label="Apply Song to Whole Act", command=self._mp_apply_song_to_act)
-        menu.add_separator()
-        menu.add_command(label="▶ Open in Flashback", command=self._mp_open_in_flashback)
-        menu.add_command(label="Toggle Done", command=self._mp_toggle_done)
-        menu.add_separator()
-        menu.add_command(label="Move Up (▲)", command=lambda: self._mp_move_shot(-1))
-        menu.add_command(label="Move Down (▼)", command=lambda: self._mp_move_shot(1))
-        menu.add_command(label="Set Order #…", command=self._mp_set_position)
-        menu.add_command(label="Remove Shot", command=self._mp_remove_shot)
+        if iid and iid.startswith("__act__::"):
+            act_nm = self._mp_selected_act()
+            menu.add_command(label=f"✏ Rename Act '{act_nm[:28]}'…", command=self._mp_rename_act_dialog)
+            menu.add_separator()
+            menu.add_command(label="▲ Move Entire Act Up", command=lambda: self._mp_move_act(-1))
+            menu.add_command(label="▼ Move Entire Act Down", command=lambda: self._mp_move_act(1))
+            menu.add_separator()
+            menu.add_command(label="+ Custom Shot / Pan in This Act…", command=self._mp_add_custom_shot)
+            menu.add_command(label="🗑 Remove All Shots in This Act…", command=self._mp_remove_act)
+        else:
+            menu.add_command(label="Edit Shot…", command=self._mp_edit_shot)
+            menu.add_command(label="🎵 Pick / Suggest Song…", command=self._mp_pick_song)
+            menu.add_command(label="Apply Song to Whole Act", command=self._mp_apply_song_to_act)
+            menu.add_separator()
+            menu.add_command(label="📁 Move Shot to Act…", command=self._mp_move_shot_to_act)
+            menu.add_command(label="✂ Split New Act Here…", command=self._mp_split_act_here)
+            menu.add_command(label="✏ Rename This Act…", command=self._mp_rename_act_dialog)
+            menu.add_separator()
+            menu.add_command(label="▶ Open in Flashback", command=self._mp_open_in_flashback)
+            menu.add_command(label="Toggle Done", command=self._mp_toggle_done)
+            menu.add_separator()
+            menu.add_command(label="Move Up (▲)", command=lambda: self._mp_move_shot(-1))
+            menu.add_command(label="Move Down (▼)", command=lambda: self._mp_move_shot(1))
+            menu.add_command(label="Set Order #…", command=self._mp_set_position)
+            menu.add_command(label="Remove Shot", command=self._mp_remove_shot)
         menu.tk_popup(ev.x_root, ev.y_root)
 
     def _mp_apply_to_flashback(self) -> None:

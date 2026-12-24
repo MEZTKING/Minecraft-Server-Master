@@ -9386,3 +9386,81 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_app
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_master_plan_draft_rename_organize_and_acts(self):
+        import tkinter as tk
+        from mcsm import gui, masterplan as mp_mod
+
+        tmp = tempfile.mkdtemp()
+        old_dir = os.environ.get("MCSM_MASTER_PLANS_DIR")
+        os.environ["MCSM_MASTER_PLANS_DIR"] = tmp
+        try:
+            # 1. Unique draft naming prevents duplicate dropdown labels
+            p1 = mp_mod.create_plan("2025 Master Plan", year="2025", group="Active / Main")
+            p2 = mp_mod.create_plan("2025 Master Plan", year="2025", group="Draft")
+            self.assertEqual(p1["name"], "2025 Master Plan")
+            self.assertEqual(p2["name"], "2025 Master Plan — Draft 2")
+
+            # 2. Rename & reorganize plan metadata (name, year, group, notes) + year/group filtering
+            p2 = mp_mod.rename_plan(p2["id"], name="2025 Alternate Hype Cut", year="2025", group="Idea", notes="Testing faster intro")
+            self.assertEqual(p2["name"], "2025 Alternate Hype Cut")
+            self.assertEqual(p2["group"], "Idea")
+            self.assertEqual(p2["notes"], "Testing faster intro")
+
+            p3 = mp_mod.create_plan("2026 Finale", year="2026", group="Draft")
+            self.assertEqual(len(mp_mod.list_plans(year="2025")), 2)
+            self.assertEqual(len(mp_mod.list_plans(year="2026")), 1)
+            self.assertEqual(len(mp_mod.list_plans(group="Idea")), 1)
+            self.assertEqual(mp_mod.list_plans()[0]["year"], "2026")  # sorted newest year first
+
+            # 3. Act separation, renaming, splitting, moving shots & moving entire Act blocks
+            p1["items"] = [
+                mp_mod.new_item("Intro Shot", act="Act I: Opening"),
+                mp_mod.new_item("Early Grind", act="Act I: Opening"),
+                mp_mod.new_item("Boss Fight", act="Act II: Climax"),
+                mp_mod.new_item("Sunset Pan", act="Act III: Outro"),
+            ]
+            mp_mod.save_plan(p1)
+            self.assertEqual(mp_mod.list_acts(p1), ["Act I: Opening", "Act II: Climax", "Act III: Outro"])
+
+            # Rename Act
+            self.assertEqual(mp_mod.rename_act(p1, "Act I: Opening", "Act I: Cold Open"), 2)
+            self.assertEqual(mp_mod.list_acts(p1)[0], "Act I: Cold Open")
+
+            # Split Act at shot #2
+            self.assertEqual(mp_mod.split_act_at(p1, p1["items"][1]["id"], "Act IB: Early Days"), 1)
+            self.assertEqual(mp_mod.list_acts(p1), ["Act I: Cold Open", "Act IB: Early Days", "Act II: Climax", "Act III: Outro"])
+
+            # Move entire Act block up
+            self.assertTrue(mp_mod.move_act_block(p1, "Act II: Climax", -1))
+            self.assertEqual(mp_mod.list_acts(p1), ["Act I: Cold Open", "Act II: Climax", "Act IB: Early Days", "Act III: Outro"])
+
+            # Move single shot into another Act with regrouping
+            self.assertTrue(mp_mod.move_item_to_act(p1, p1["items"][0]["id"], "Act III: Outro", regroup=True))
+            self.assertEqual(p1["items"][-1]["title"], "Intro Shot")
+            self.assertEqual(p1["items"][-1]["act"], "Act III: Outro")
+
+            # 4. Light & Dark Mode UI smoke test (Act header banners + Rename / Manage / Auto-Build dialogs)
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._mp_refresh_list(select_id=p1["id"])
+                    # Verify visual Act separator header rows were inserted
+                    hdrs = [iid for iid in app.mp_tree.get_children() if iid.startswith("__act__::")]
+                    self.assertGreaterEqual(len(hdrs), 3)
+                    app._mp_rename_plan()
+                    app._mp_manage_plans_dialog()
+                    app._mp_auto_build_dialog()
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_dir is None:
+                os.environ.pop("MCSM_MASTER_PLANS_DIR", None)
+            else:
+                os.environ["MCSM_MASTER_PLANS_DIR"] = old_dir
+            shutil.rmtree(tmp, ignore_errors=True)
