@@ -36,6 +36,20 @@ public final class McsmPanel {
 
     private static boolean showBeatsOptional = false;
     private static boolean showLyricsOptional = false;
+    private static boolean showMusicLibrary = false;
+    private static Object libSearchImStr = null;
+    private static String libVibeMode = "auto";          // "auto", "all", or epic/hype/emotional/adventure/tense/chill/chaotic
+    private static String libCategory = "All";
+    private static String libYtFilter = "hide_blocked";  // "hide_blocked", "safe_only", "safe_claimed", "all"
+    private static boolean libFavOnly = false;
+    private static boolean libInstOnly = false;
+    private static boolean libUnusedOnly = false;
+    private static String libSortMode = "match";         // "match", "title", "vibe", "youtube", "bpm", "length", "category"
+    private static boolean libSortAsc = false;
+    private static int libPage = 0;
+    private static final int LIB_PAGE_SIZE = 80;
+    private static String libCacheKey = "";
+    private static List<MusicLibrary.Track> libFiltered = java.util.Collections.emptyList();
     private static boolean reattachSameTrack = true;
     private static boolean showNowPlayingOpts = false;
     private static boolean showNowPlayingAdvanced = false;
@@ -1202,6 +1216,16 @@ public final class McsmPanel {
         if (ImGuiBridge.button(audioRendering ? "Loading song..." : "+ Add song...")) {
             if (!audioRendering) chooseSongInApp(doc, null);
         }
+        MusicLibrary.ensureLoadedAsync();
+        ImGuiBridge.sameLine();
+        int libTot = MusicLibrary.getTotalCount();
+        String libBtnLbl = showMusicLibrary
+                ? "Hide Library"
+                : (libTot > 0 ? ("Music Library (" + libTot + ")") : "Music Library");
+        if (ImGuiBridge.button(libBtnLbl)) {
+            showMusicLibrary = !showMusicLibrary;
+            if (!showMusicLibrary) MusicLibrary.stopPreview();
+        }
         MusicHandoff.Payload handoff = MusicHandoff.loadCached();
         if (handoff != null) {
             ImGuiBridge.sameLine();
@@ -1236,12 +1260,15 @@ public final class McsmPanel {
             }
         }
 
+        // Show full Music Library & Suggest browser whenever toggled open OR when no song is attached yet!
+        if (showMusicLibrary || songs.isEmpty()) {
+            drawMusicLibrarySection(doc, m, songs.isEmpty());
+        }
+
         if (songs.isEmpty()) {
             if (!timelineAudioMsg.isEmpty()) {
                 ImGuiBridge.textColored(0.55f, 0.90f, 0.65f, 1.0f, timelineAudioMsg);
             }
-            ImGuiBridge.separator();
-            ImGuiBridge.textWrapped("Click '+ Add song...' above to pick any MP3, WAV, OGG, FLAC or M4A right inside Flashback. You can add multiple songs — each one gets its own independent Flashback timeline track so you can overlap & crossfade them freely.");
             return;
         }
 
@@ -2294,6 +2321,251 @@ public final class McsmPanel {
         return songs.get(0);
     }
 
+    /** Full Pick & Suggest Music Library browser directly inside Flashback's floating MCSM window. */
+    private static void drawMusicLibrarySection(SidecarData.PanelDoc doc, SidecarData.MusicConfig selectedSong, boolean expandedHeight) {
+        ImGuiBridge.separator();
+        if (libSearchImStr == null) libSearchImStr = ImGuiBridge.newImString(128, "");
+
+        String autoVibe = MusicLibrary.detectSceneVibe(doc);
+        String effVibe = "auto".equals(libVibeMode) ? autoVibe : libVibeMode;
+        String qText = ImGuiBridge.getImString(libSearchImStr).trim();
+
+        // Row 1: Search + Clear + Refresh + Status
+        ImGuiBridge.text("Search:");
+        ImGuiBridge.sameLine();
+        ImGuiBridge.setNextItemWidth(185f);
+        ImGuiBridge.inputText("##mcsm_lib_search", libSearchImStr);
+        if (!qText.isEmpty()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Clr")) {
+                ImGuiBridge.setImString(libSearchImStr, "");
+                qText = "";
+                libPage = 0;
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(MusicLibrary.isLoading() ? "Loading..." : "Refresh Lib")) {
+            MusicLibrary.reloadAsync();
+        }
+        if (MusicLibrary.isPreviewPlaying()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Stop Prev")) MusicLibrary.stopPreview();
+        }
+        ImGuiBridge.sameLine();
+        float[] pvol = {MusicLibrary.getPreviewVolumePct()};
+        ImGuiBridge.setNextItemWidth(76f);
+        if (ImGuiBridge.sliderFloat("Prev Vol##lib_pvol", pvol, 0.0f, 100.0f)) {
+            MusicLibrary.setPreviewVolumePct(pvol[0]);
+        }
+
+        // Row 2: Scene Vibe pills (Auto-detected + All + 7 cinematic vibes — matches Desktop Pick / Suggest!)
+        ImGuiBridge.text("Vibe:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Auto (" + MusicLibrary.vibeDisplayName(autoVibe) + ")", "auto".equals(libVibeMode))) {
+            libVibeMode = "auto"; libPage = 0;
+        }
+        ImGuiBridge.sameLine();
+        if (modeBtn("All", "all".equals(libVibeMode))) { libVibeMode = "all"; libPage = 0; }
+        for (int i = 0; i < MusicLibrary.VIBE_IDS.length; i++) {
+            ImGuiBridge.sameLine();
+            String vid = MusicLibrary.VIBE_IDS[i];
+            if (modeBtn(MusicLibrary.VIBE_LABELS[i], vid.equals(libVibeMode))) {
+                libVibeMode = vid; libPage = 0;
+            }
+        }
+
+        // Row 3: Category pills (dynamic from indexed folders) + YouTube Safety filter
+        List<String> cats = MusicLibrary.getCategories();
+        ImGuiBridge.text("Cat:");
+        for (int i = 0; i < Math.min(cats.size(), 9); i++) {
+            ImGuiBridge.sameLine();
+            String cat = cats.get(i);
+            if (modeBtn(cat, cat.equalsIgnoreCase(libCategory))) {
+                libCategory = cat; libPage = 0;
+            }
+        }
+        ImGuiBridge.text("YouTube:");
+        ImGuiBridge.sameLine();
+        if (modeBtn("Hide Blocked", "hide_blocked".equals(libYtFilter))) { libYtFilter = "hide_blocked"; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Safe Only", "safe_only".equals(libYtFilter))) { libYtFilter = "safe_only"; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (modeBtn("Safe+Claimed", "safe_claimed".equals(libYtFilter))) { libYtFilter = "safe_claimed"; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (modeBtn("All YT", "all".equals(libYtFilter))) { libYtFilter = "all"; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Favs", libFavOnly)) { libFavOnly = !libFavOnly; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Inst", libInstOnly)) { libInstOnly = !libInstOnly; libPage = 0; }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Unused", libUnusedOnly)) { libUnusedOnly = !libUnusedOnly; libPage = 0; }
+
+        // Row 4: Sort pills + Asc/Desc flip
+        ImGuiBridge.text("Sort:");
+        String[][] sorts = {
+                {"match", "Best Match"}, {"title", "Title"}, {"youtube", "YouTube"},
+                {"vibe", "Vibe"}, {"bpm", "BPM"}, {"length", "Len"}, {"category", "Category"}
+        };
+        for (String[] s : sorts) {
+            ImGuiBridge.sameLine();
+            if (modeBtn(s[1], s[0].equals(libSortMode))) {
+                if (s[0].equals(libSortMode)) libSortAsc = !libSortAsc;
+                else {
+                    libSortMode = s[0];
+                    libSortAsc = !("match".equals(s[0]) || "bpm".equals(s[0]) || "length".equals(s[0]));
+                }
+                libPage = 0;
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton(libSortAsc ? "Asc" : "Desc")) {
+            libSortAsc = !libSortAsc;
+            libPage = 0;
+        }
+
+        // Recompute filtered + sorted list only when a filter/sort/index changes (0 per-frame GC!)
+        java.util.Set<String> usedInReplay = new java.util.HashSet<>();
+        for (SidecarData.MusicConfig s : doc.songs) {
+            if (s.file != null && !s.file.isEmpty()) {
+                usedInReplay.add(s.file.replace('/', '\\').toLowerCase(Locale.ROOT));
+                usedInReplay.add(java.nio.file.Path.of(s.file).getFileName().toString().toLowerCase(Locale.ROOT));
+            }
+        }
+        String nextKey = MusicLibrary.getRevision() + "|" + qText + "|" + libVibeMode + "|" + autoVibe + "|"
+                + libCategory + "|" + libYtFilter + "|" + libFavOnly + "|" + libInstOnly + "|" + libUnusedOnly + "|"
+                + usedInReplay.size() + "|" + libSortMode + "|" + libSortAsc;
+        if (!nextKey.equals(libCacheKey)) {
+            libCacheKey = nextKey;
+            libFiltered = MusicLibrary.query(
+                    qText, libVibeMode, autoVibe, libCategory, libYtFilter,
+                    libFavOnly, libInstOnly, libUnusedOnly, usedInReplay, libSortMode, libSortAsc);
+            int maxPage = Math.max(0, (libFiltered.size() - 1) / LIB_PAGE_SIZE);
+            if (libPage > maxPage) libPage = maxPage;
+        }
+
+        // Summary + Pagination row
+        int totalMatch = libFiltered.size();
+        int totalPages = Math.max(1, (totalMatch + LIB_PAGE_SIZE - 1) / LIB_PAGE_SIZE);
+        int startIdx = Math.min(totalMatch, libPage * LIB_PAGE_SIZE);
+        int endIdx = Math.min(totalMatch, startIdx + LIB_PAGE_SIZE);
+        ImGuiBridge.textColored(0.72f, 0.82f, 0.95f, 1.0f,
+                String.format(Locale.ROOT, "Showing %d-%d of %d matching (%d indexed)",
+                        totalMatch == 0 ? 0 : startIdx + 1, endIdx, totalMatch, MusicLibrary.getTotalCount()));
+        if (totalPages > 1) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("< Prev") && libPage > 0) libPage--;
+            ImGuiBridge.sameLine();
+            ImGuiBridge.text(String.format(Locale.ROOT, "%d/%d", libPage + 1, totalPages));
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Next >") && libPage + 1 < totalPages) libPage++;
+        }
+        String pStat = MusicLibrary.getPreviewStatus();
+        if (!pStat.isEmpty()) {
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.62f, 1.0f, "| " + pStat);
+        }
+
+        // Scrollable song list
+        float listH = expandedHeight ? 320f : 230f;
+        ImGuiBridge.beginChild("mcsm_music_library_list", 0f, listH, true);
+        try {
+            if (MusicLibrary.isLoading() && totalMatch == 0) {
+                ImGuiBridge.text("Loading music library from %APPDATA%\\mcsm\\music_index.json...");
+            } else if (MusicLibrary.getTotalCount() == 0) {
+                ImGuiBridge.textWrapped(MusicLibrary.getStatusMsg().isEmpty()
+                        ? "No indexed music found yet. Open MCSM Desktop -> Suggest Music or Copyright Test once to scan your music folder, then click 'Refresh Lib'."
+                        : MusicLibrary.getStatusMsg());
+            } else if (totalMatch == 0) {
+                ImGuiBridge.textWrapped("No songs match these filters. Try clearing Search or switching Vibe / Category / YouTube filter.");
+            } else {
+                String curPrev = MusicLibrary.getPreviewTrackPath();
+                for (int i = startIdx; i < endIdx; i++) {
+                    MusicLibrary.Track tr = libFiltered.get(i);
+                    ImGuiBridge.pushID(70000 + i);
+
+                    if (ImGuiBridge.smallButton("+Add")) {
+                        if (!audioRendering) {
+                            MusicLibrary.stopPreview();
+                            importSongFromPath(doc, java.nio.file.Path.of(tr.path), null, 0.0);
+                        }
+                    }
+                    ImGuiBridge.sameLine();
+                    if (selectedSong != null) {
+                        if (ImGuiBridge.smallButton("Rep")) {
+                            if (!audioRendering) {
+                                MusicLibrary.stopPreview();
+                                importSongFromPath(doc, java.nio.file.Path.of(tr.path), selectedSong, 0.0);
+                            }
+                        }
+                        ImGuiBridge.sameLine();
+                    }
+                    boolean isPrevThis = tr.path.equals(curPrev) && MusicLibrary.isPreviewPlaying();
+                    if (ImGuiBridge.smallButton(isPrevThis ? "Stop" : "Play")) {
+                        if (isPrevThis) MusicLibrary.stopPreview();
+                        else MusicLibrary.previewTrack(tr, false);
+                    }
+                    ImGuiBridge.sameLine();
+                    if (tr.dropSec > 4.0) {
+                        if (ImGuiBridge.smallButton("Drop")) {
+                            MusicLibrary.previewTrack(tr, true);
+                        }
+                        ImGuiBridge.sameLine();
+                    }
+                    if (ImGuiBridge.smallButton(tr.favorite ? "*" : ".")) {
+                        MusicLibrary.toggleFavorite(tr);
+                    }
+                    ImGuiBridge.sameLine();
+
+                    // Colored YouTube Safety tag
+                    float yr = 0.62f, yg = 0.66f, yb = 0.72f;
+                    if ("safe".equals(tr.ytStatus)) { yr = 0.35f; yg = 0.90f; yb = 0.50f; }
+                    else if ("claimed".equals(tr.ytStatus)) { yr = 0.96f; yg = 0.80f; yb = 0.30f; }
+                    else if ("region_blocked".equals(tr.ytStatus)) { yr = 0.98f; yg = 0.58f; yb = 0.24f; }
+                    else if ("blocked".equals(tr.ytStatus)) { yr = 0.96f; yg = 0.34f; yb = 0.34f; }
+                    ImGuiBridge.textColored(yr, yg, yb, 1.0f, tr.ytShortTag());
+                    ImGuiBridge.sameLine();
+
+                    String titleCut = tr.title.length() > 34 ? tr.title.substring(0, 33) + "..." : tr.title;
+                    String matchBit = !"all".equals(effVibe)
+                            ? String.format(Locale.ROOT, "%2.0f%% ", tr.matchScore(effVibe)) : "";
+                    String meta = String.format(Locale.ROOT, "%s%s  [%s | %s | %.0f BPM | %s]",
+                            matchBit,
+                            titleCut,
+                            tr.category,
+                            MusicLibrary.vibeDisplayName(tr.topVibe),
+                            tr.bpm,
+                            fmtSec(tr.durationSec));
+                    if (ImGuiBridge.selectable(meta, isPrevThis)) {
+                        if (isPrevThis) MusicLibrary.stopPreview();
+                        else MusicLibrary.previewTrack(tr, false);
+                    }
+                    // Detailed hover tooltip with artist, folder, drop timestamp & exact region-blocked countries!
+                    String ytFull = switch (tr.ytStatus) {
+                        case "safe" -> "Safe on YouTube";
+                        case "claimed" -> "Claimed (OK to use)" + (tr.ytNote.isEmpty() ? "" : " - " + tr.ytNote);
+                        case "region_blocked" -> "Region-Blocked: " + (tr.ytNote.isEmpty() ? "Some territories" : tr.ytNote);
+                        case "blocked" -> "BLOCKED worldwide on YouTube";
+                        default -> "Untested on YouTube";
+                    };
+                    String tip = tr.title
+                            + (tr.artist.isEmpty() ? "" : ("\nArtist: " + tr.artist))
+                            + "\nCategory: " + tr.category + (tr.folder.isEmpty() ? "" : (" (" + tr.folder + ")"))
+                            + String.format(Locale.ROOT, "\nVibe: %s (%.0f%% match) | %.0f BPM | %s%s",
+                                    MusicLibrary.vibeDisplayName(tr.topVibe), tr.matchScore(effVibe), tr.bpm, fmtSec(tr.durationSec),
+                                    tr.dropSec > 4.0 ? (" | Drop @ " + fmtSec(tr.dropSec)) : "")
+                            + "\nYouTube: " + ytFull
+                            + "\nClick row to preview · Click +Add to attach directly to Flashback timeline";
+                    ImGuiBridge.tooltip(tip);
+
+                    ImGuiBridge.popID();
+                }
+            }
+        } finally {
+            ImGuiBridge.endChild();
+        }
+        ImGuiBridge.separator();
+    }
+
     private static void chooseSongInApp(SidecarData.PanelDoc doc, SidecarData.MusicConfig replaceTarget) {
         timelineAudioMsg = "Choose a song file in the dialog...";
         String initDir = (replaceTarget != null && replaceTarget.file != null && !replaceTarget.file.isEmpty())
@@ -2306,53 +2578,57 @@ public final class McsmPanel {
                 timelineAudioMsg = "";
                 return;
             }
-            audioRendering = true;
-            timelineAudioMsg = "Importing song...";
-            final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
-            AUDIO_WORKER.execute(() -> {
-                try {
-                    SidecarData.MusicConfig cfg = AudioProcessor.importSongFile(java.nio.file.Path.of(picked), audioDir);
-                    net.minecraft.client.Minecraft.getInstance().execute(() -> {
-                        WorldCaptionManager.pushUndo("add_song");
-                        if (replaceTarget != null) {
-                            cfg.id = replaceTarget.id;
-                            cfg.track_name = replaceTarget.track_name;
-                            int idx = doc.songs.indexOf(replaceTarget);
-                            if (idx >= 0) doc.songs.set(idx, cfg);
-                            else doc.songs.add(cfg);
-                        } else {
-                            cfg.id = java.util.UUID.randomUUID().toString().substring(0, 8);
-                            String baseTrack = doc.songs.isEmpty()
-                                    ? "mcsm music"
-                                    : SidecarData.PanelDoc.makeTrackName(cfg.name, cfg.id);
-                            // Ensure unique track name so multiple copies of even the same song get separate tracks
-                            String uniqueTrack = baseTrack;
-                            int n = 2;
-                            while (trackNameInUse(doc.songs, uniqueTrack)) {
-                                uniqueTrack = baseTrack + " #" + (n++);
-                            }
-                            cfg.track_name = uniqueTrack;
-                            doc.songs.add(cfg);
-                        }
-                        doc.music = doc.songs.isEmpty() ? null : doc.songs.get(0);
-                        selectedSongId = cfg.id;
-                        WorldCaptionManager.saveNow();
+            importSongFromPath(doc, java.nio.file.Path.of(picked), replaceTarget, 0.0);
+        });
+    }
 
-                        // Song 1 defaults to export start; extra songs drop right at the current playhead!
-                        // Render through AudioProcessor right away so the comfortable default volume (55%) applies immediately!
-                        int tick = (replaceTarget == null && doc.songs.size() > 1)
-                                ? FlashbackBridge.currentTick()
-                                : FlashbackBridge.tickForVideoSeconds(0.0);
-                        renderAndPlaceOnTimeline(doc, cfg, tick, true, false);
-                        // Automatically find & load synced lyrics in the background!
-                        autoLyricAttemptedIds.add(cfg.id);
-                        autoFetchLyricsForSong(cfg, LyricsService.cleanSongQuery(cfg.name), true);
-                    });
-                } catch (Throwable t) {
-                    timelineAudioMsg = "Could not load song: " + t.getMessage();
-                    audioRendering = false;
+    private static void importSongFromPath(SidecarData.PanelDoc doc, java.nio.file.Path srcPath,
+                                           SidecarData.MusicConfig replaceTarget, double initialOffsetSec) {
+        audioRendering = true;
+        timelineAudioMsg = "Importing " + srcPath.getFileName() + "...";
+        final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+        AUDIO_WORKER.execute(() -> {
+            try {
+                SidecarData.MusicConfig cfg = AudioProcessor.importSongFile(srcPath, audioDir);
+                if (initialOffsetSec > 0.05) {
+                    cfg.offset = Math.round(initialOffsetSec * 10.0) / 10.0;
                 }
-            });
+                net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                    WorldCaptionManager.pushUndo("add_song");
+                    if (replaceTarget != null) {
+                        cfg.id = replaceTarget.id;
+                        cfg.track_name = replaceTarget.track_name;
+                        int idx = doc.songs.indexOf(replaceTarget);
+                        if (idx >= 0) doc.songs.set(idx, cfg);
+                        else doc.songs.add(cfg);
+                    } else {
+                        cfg.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+                        String baseTrack = doc.songs.isEmpty()
+                                ? "mcsm music"
+                                : SidecarData.PanelDoc.makeTrackName(cfg.name, cfg.id);
+                        String uniqueTrack = baseTrack;
+                        int n = 2;
+                        while (trackNameInUse(doc.songs, uniqueTrack)) {
+                            uniqueTrack = baseTrack + " #" + (n++);
+                        }
+                        cfg.track_name = uniqueTrack;
+                        doc.songs.add(cfg);
+                    }
+                    doc.music = doc.songs.isEmpty() ? null : doc.songs.get(0);
+                    selectedSongId = cfg.id;
+                    WorldCaptionManager.saveNow();
+
+                    int tick = (replaceTarget == null && doc.songs.size() > 1)
+                            ? FlashbackBridge.currentTick()
+                            : FlashbackBridge.tickForVideoSeconds(0.0);
+                    renderAndPlaceOnTimeline(doc, cfg, tick, true, false);
+                    autoLyricAttemptedIds.add(cfg.id);
+                    autoFetchLyricsForSong(cfg, LyricsService.cleanSongQuery(cfg.name), true);
+                });
+            } catch (Throwable t) {
+                timelineAudioMsg = "Could not load song: " + t.getMessage();
+                audioRendering = false;
+            }
         });
     }
 

@@ -22,7 +22,36 @@ public final class UiTooltips {
         EXACT.put("Save as Seq #", "Save this clip number as this recording's playback sequence order in MCSM Flashback Studio & Montage.");
 
         // Music & Beats — Song list & timeline placement
-        EXACT.put("+ Add song...", "Pick an MP3, WAV, OGG, FLAC or M4A song to add to its own independent Flashback timeline audio track (also auto-finds synced lyrics!).");
+        EXACT.put("+ Add song...", "Pick an MP3, WAV, OGG, FLAC or M4A song via file browser to add to its own Flashback timeline audio track.");
+        EXACT.put("Music Library", "Open your full indexed MCSM Music Library right here inside Flashback — sorted and filtered by Scene Vibe, Category, YouTube Safety, BPM, Favorites & Search!");
+        EXACT.put("Hide Library", "Collapse the in-game Music Library browser and stop any preview playback.");
+        EXACT.put("Refresh Lib", "Reload your music index, favorites, ignored folders, and latest YouTube Copyright Test verdicts from MCSM Desktop.");
+        EXACT.put("Clr", "Clear the music library search box.");
+        EXACT.put("Stop Prev", "Stop the currently playing song audition preview.");
+        EXACT.put("+Add", "Attach this song directly onto its own Flashback timeline audio track (and auto-fetch synced 3D lyrics!).");
+        EXACT.put("Rep", "Replace the currently selected song track in this replay with this song.");
+        EXACT.put("Play", "Audition an 18-second preview from the start of this song right inside Flashback.");
+        EXACT.put("Drop", "Audition an 18-second preview starting right at this song's detected beat drop / climax!");
+        EXACT.put("*", "Unstar this song (synced with MCSM Desktop favorites).");
+        EXACT.put(".", "Star this song as a Favorite (boosts it in Best Match & syncs with MCSM Desktop).");
+        EXACT.put("Hide Blocked", "Hide songs marked Blocked worldwide on YouTube (recommended).");
+        EXACT.put("Safe Only", "Show only songs verified as Safe on YouTube.");
+        EXACT.put("Safe+Claimed", "Show songs verified as Safe or Claimed (OK for Unlisted/Public).");
+        EXACT.put("All YT", "Show every song regardless of YouTube copyright status (including Blocked).");
+        EXACT.put("Favs", "Show only your starred favorite songs.");
+        EXACT.put("Inst", "Show only mostly-instrumental tracks (great under voice/chat).");
+        EXACT.put("Unused", "Hide songs already attached to this replay.");
+        EXACT.put("Best Match", "Sort songs by best fit for the selected Scene Vibe (boosting Favorites & YouTube Safe songs).");
+        EXACT.put("Title", "Sort songs alphabetically by title.");
+        EXACT.put("YouTube", "Sort songs by YouTube safety (Safe -> Claimed -> Region-Blocked -> Untested -> Blocked).");
+        EXACT.put("Vibe", "Sort songs by primary cinematic vibe.");
+        EXACT.put("BPM", "Sort songs by detected tempo (BPM).");
+        EXACT.put("Len", "Sort songs by duration.");
+        EXACT.put("Category", "Sort songs by folder/genre category.");
+        EXACT.put("Asc", "Ascending sort order (click to flip to Descending).");
+        EXACT.put("Desc", "Descending sort order (click to flip to Ascending).");
+        EXACT.put("< Prev", "Previous page of matching songs.");
+        EXACT.put("Next >", "Next page of matching songs.");
         EXACT.put("Change file...", "Replace the selected song with a different audio file while keeping its track slot.");
         EXACT.put("Remove song", "Remove the selected song from this replay, its Flashback timeline audio track, and any 3D lyrics linked to it.");
         EXACT.put("Del", "Delete this song or caption item (Alt+Z to undo).");

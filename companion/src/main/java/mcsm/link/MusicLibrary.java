@@ -1,0 +1,585 @@
+package mcsm.link;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.Clip;
+import javax.sound.sampled.FloatControl;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Reads MCSM Desktop's indexed local music library ({@code %APPDATA%\mcsm\music_index.json},
+ * {@code music_copyright.json}, and {@code music_prefs.json}) so creators can browse, filter,
+ * sort, audition, favorite, and 1-click attach all available music right inside Flashback's
+ * floating MCSM panel — matching the desktop Pick / Suggest Music workflow.
+ */
+public final class MusicLibrary {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mcsm-music-lib");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService PREVIEW_WORKER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mcsm-music-preview");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public static final String[] VIBE_IDS = {"epic", "hype", "emotional", "adventure", "tense", "chill", "chaotic"};
+    public static final String[] VIBE_LABELS = {"Epic", "Hype", "Emotional", "Adventure", "Tense", "Chill", "Chaotic"};
+
+    public static final class Track {
+        public String path = "";
+        public String normPath = "";
+        public String baseLower = "";
+        public String title = "";
+        public String artist = "";
+        public String category = "Other";
+        public String folder = "";
+        public double durationSec = 0.0;
+        public double bpm = 0.0;
+        public double dropSec = 0.0;
+        public double instrumental = 0.0;
+        public String topVibe = "adventure";
+        public Map<String, Double> vibes = new HashMap<>();
+        public String ytStatus = "";       // "", "safe", "claimed", "region_blocked", "blocked"
+        public String ytNote = "";         // e.g. "Japan, Russia"
+        public boolean favorite = false;
+        public String searchBlob = "";
+
+        public double vibeScore(String vibeId) {
+            if (vibeId == null || vibeId.isEmpty() || "all".equals(vibeId)) {
+                double best = 50.0;
+                for (double v : vibes.values()) if (v > best) best = v;
+                return best;
+            }
+            return vibes.getOrDefault(vibeId, 0.0);
+        }
+
+        public double matchScore(String vibeId) {
+            double sc = vibeScore(vibeId);
+            if (favorite) sc += 10.0;
+            if ("safe".equals(ytStatus)) sc += 6.0;
+            else if ("claimed".equals(ytStatus)) sc += 1.0;
+            else if ("region_blocked".equals(ytStatus)) sc -= 5.0;
+            else if ("blocked".equals(ytStatus)) sc -= 40.0;
+            return Math.max(0.0, Math.min(99.0, sc));
+        }
+
+        public int ytSortRank() {
+            return switch (ytStatus) {
+                case "safe" -> 0;
+                case "claimed" -> 1;
+                case "region_blocked" -> 2;
+                case "" -> 3;
+                case "blocked" -> 4;
+                default -> 3;
+            };
+        }
+
+        public String ytShortTag() {
+            return switch (ytStatus) {
+                case "safe" -> "[SAFE]";
+                case "claimed" -> "[OK]";
+                case "region_blocked" -> "[REG]";
+                case "blocked" -> "[BLK]";
+                default -> "[--]";
+            };
+        }
+    }
+
+    private static volatile boolean loadAttempted = false;
+    private static volatile boolean loading = false;
+    private static volatile String statusMsg = "";
+    private static volatile List<Track> allTracks = Collections.emptyList();
+    private static volatile List<String> categories = Collections.singletonList("All");
+    private static volatile int revision = 0;
+
+    // Preview audition state
+    private static final AtomicInteger PREVIEW_GEN = new AtomicInteger(0);
+    private static volatile Clip previewClip = null;
+    private static volatile Process previewProc = null;
+    private static volatile String previewTrackPath = "";
+    private static volatile String previewStatus = "";
+    private static volatile boolean previewBusy = false;
+    private static volatile float previewVolumePct = 30.0f;
+
+    private MusicLibrary() {}
+
+    public static Path appDataMcsmDir() {
+        String appdata = System.getenv("APPDATA");
+        if (appdata != null && !appdata.isBlank()) {
+            return Path.of(appdata, "mcsm");
+        }
+        return Path.of(System.getProperty("user.home", "."), ".config", "mcsm");
+    }
+
+    public static void ensureLoadedAsync() {
+        if (loadAttempted || loading) return;
+        reloadAsync();
+    }
+
+    public static void reloadAsync() {
+        if (loading) return;
+        loadAttempted = true;
+        loading = true;
+        statusMsg = "Loading MCSM music library...";
+        WORKER.submit(() -> {
+            try {
+                loadFromDisk();
+            } catch (Throwable t) {
+                statusMsg = "Could not load music index: " + t.getMessage();
+            } finally {
+                loading = false;
+            }
+        });
+    }
+
+    public static boolean isLoading() { return loading; }
+    public static String getStatusMsg() { return statusMsg; }
+    public static int getRevision() { return revision; }
+    public static int getTotalCount() { return allTracks.size(); }
+    public static List<String> getCategories() { return categories; }
+
+    private static String normPathKey(String p) {
+        if (p == null) return "";
+        String s = p.trim();
+        if (s.isEmpty()) return "";
+        try {
+            s = Path.of(s).toAbsolutePath().normalize().toString();
+        } catch (Throwable ignored) {}
+        return s.replace('/', '\\').toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isPathInsideFolder(String normTrackPath, String normFolder) {
+        if (normTrackPath.isEmpty() || normFolder.isEmpty()) return false;
+        String f = normFolder.endsWith("\\") ? normFolder : (normFolder + "\\");
+        return normTrackPath.equals(normFolder) || normTrackPath.startsWith(f);
+    }
+
+    private static void loadFromDisk() throws Exception {
+        Path dir = appDataMcsmDir();
+        Path idxPath = dir.resolve("music_index.json");
+        if (!Files.isRegularFile(idxPath)) {
+            allTracks = Collections.emptyList();
+            categories = Collections.singletonList("All");
+            statusMsg = "No music index yet — open MCSM Desktop -> Suggest Music / Copyright Test to scan your music folder once.";
+            revision++;
+            return;
+        }
+
+        // 1. Load preferences (favorites, ignored_folders, preview_volume_pct)
+        Set<String> favKeys = new HashSet<>();
+        List<String> ignoredFolders = new ArrayList<>();
+        Path prefsPath = dir.resolve("music_prefs.json");
+        if (Files.isRegularFile(prefsPath)) {
+            try {
+                JsonObject po = JsonParser.parseString(Files.readString(prefsPath, StandardCharsets.UTF_8)).getAsJsonObject();
+                if (po.has("favorites") && po.get("favorites").isJsonArray()) {
+                    for (JsonElement el : po.getAsJsonArray("favorites")) {
+                        if (el.isJsonPrimitive()) favKeys.add(normPathKey(el.getAsString()));
+                    }
+                }
+                if (po.has("ignored_folders") && po.get("ignored_folders").isJsonArray()) {
+                    for (JsonElement el : po.getAsJsonArray("ignored_folders")) {
+                        if (el.isJsonPrimitive()) {
+                            String nf = normPathKey(el.getAsString());
+                            if (!nf.isEmpty()) ignoredFolders.add(nf);
+                        }
+                    }
+                }
+                if (po.has("preview_volume_pct") && po.get("preview_volume_pct").isJsonPrimitive()) {
+                    previewVolumePct = Math.max(0.0f, Math.min(100.0f, po.get("preview_volume_pct").getAsFloat()));
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Load copyright statuses + ignored tracks
+        Map<String, String[]> cpyMap = new HashMap<>(); // key -> [status, note]
+        Set<String> ignoredTracks = new HashSet<>();
+        Path cpyPath = dir.resolve("music_copyright.json");
+        if (Files.isRegularFile(cpyPath)) {
+            try {
+                JsonObject co = JsonParser.parseString(Files.readString(cpyPath, StandardCharsets.UTF_8)).getAsJsonObject();
+                if (co.has("statuses") && co.get("statuses").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> e : co.getAsJsonObject("statuses").entrySet()) {
+                        if (!e.getValue().isJsonObject()) continue;
+                        JsonObject rec = e.getValue().getAsJsonObject();
+                        String st = rec.has("status") && !rec.get("status").isJsonNull() ? rec.get("status").getAsString() : "";
+                        String note = rec.has("note") && !rec.get("note").isJsonNull() ? rec.get("note").getAsString() : "";
+                        cpyMap.put(e.getKey().toLowerCase(Locale.ROOT).replace('/', '\\'), new String[]{st, note});
+                    }
+                }
+                if (co.has("ignored") && co.get("ignored").isJsonArray()) {
+                    for (JsonElement el : co.getAsJsonArray("ignored")) {
+                        if (el.isJsonPrimitive()) ignoredTracks.add(normPathKey(el.getAsString()));
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. Load music_index.json
+        JsonObject root = JsonParser.parseString(Files.readString(idxPath, StandardCharsets.UTF_8)).getAsJsonObject();
+        JsonObject tracksObj = root.has("tracks") && root.get("tracks").isJsonObject()
+                ? root.getAsJsonObject("tracks") : new JsonObject();
+
+        List<Track> loaded = new ArrayList<>();
+        TreeSet<String> catSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+        for (Map.Entry<String, JsonElement> e : tracksObj.entrySet()) {
+            if (!e.getValue().isJsonObject()) continue;
+            JsonObject o = e.getValue().getAsJsonObject();
+            String path = str(o, "path");
+            if (path.isEmpty()) continue;
+            String np = normPathKey(path);
+            if (ignoredTracks.contains(np)) continue;
+            if (np.contains("\\_organized")) continue;
+            boolean inIgnoredDir = false;
+            for (String f : ignoredFolders) {
+                if (isPathInsideFolder(np, f)) { inIgnoredDir = true; break; }
+            }
+            if (inIgnoredDir) continue;
+            if (!new File(path).isFile()) continue;
+
+            Track tr = new Track();
+            tr.path = path;
+            tr.normPath = np;
+            File fObj = new File(path);
+            tr.baseLower = fObj.getName().toLowerCase(Locale.ROOT);
+            File parent = fObj.getParentFile();
+            tr.folder = parent != null ? parent.getName() : "";
+            tr.title = str(o, "title");
+            if (tr.title.isEmpty()) tr.title = fObj.getName().replaceAll("\\.[^.]+$", "");
+            tr.artist = str(o, "artist");
+            tr.category = str(o, "category");
+            if (tr.category.isEmpty()) tr.category = tr.folder.isEmpty() ? "Other" : tr.folder;
+            tr.durationSec = dbl(o, "duration_sec", 0.0);
+            tr.bpm = dbl(o, "bpm", 0.0);
+            tr.dropSec = dbl(o, "drop_sec", 0.0);
+            tr.instrumental = dbl(o, "instrumental", 0.0);
+            tr.topVibe = str(o, "top_vibe").toLowerCase(Locale.ROOT);
+            if (tr.topVibe.isEmpty()) tr.topVibe = "adventure";
+
+            if (o.has("vibes") && o.get("vibes").isJsonObject()) {
+                for (Map.Entry<String, JsonElement> ve : o.getAsJsonObject("vibes").entrySet()) {
+                    if (ve.getValue().isJsonPrimitive()) {
+                        try { tr.vibes.put(ve.getKey().toLowerCase(Locale.ROOT), ve.getValue().getAsDouble()); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+
+            String[] cInfo = cpyMap.get(np);
+            if (cInfo == null) cInfo = cpyMap.get(tr.baseLower);
+            if (cInfo != null) {
+                tr.ytStatus = cInfo[0] == null ? "" : cInfo[0];
+                tr.ytNote = cInfo[1] == null ? "" : cInfo[1];
+            }
+            tr.favorite = favKeys.contains(np);
+            tr.searchBlob = (tr.title + " " + tr.artist + " " + tr.category + " " + tr.folder + " " + tr.baseLower + " " + tr.topVibe)
+                    .toLowerCase(Locale.ROOT);
+            loaded.add(tr);
+            catSet.add(tr.category);
+        }
+
+        List<String> cats = new ArrayList<>();
+        cats.add("All");
+        cats.addAll(catSet);
+
+        allTracks = loaded;
+        categories = cats;
+        statusMsg = "Loaded " + loaded.size() + " available songs";
+        revision++;
+    }
+
+    private static String str(JsonObject o, String key) {
+        return (o.has(key) && !o.get(key).isJsonNull()) ? o.get(key).getAsString().trim() : "";
+    }
+
+    private static double dbl(JsonObject o, String key, double def) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return def;
+        try { return o.get(key).getAsDouble(); } catch (Throwable ignored) { return def; }
+    }
+
+    /** Auto-detects the best cinematic scene vibe for the currently open Flashback replay. */
+    public static String detectSceneVibe(SidecarData.PanelDoc doc) {
+        if (doc == null) return "adventure";
+        StringBuilder sb = new StringBuilder();
+        if (doc.name != null) sb.append(doc.name).append(' ');
+        if (doc.note != null) sb.append(doc.note).append(' ');
+        if (doc.moments != null) {
+            for (int i = 0; i < Math.min(8, doc.moments.size()); i++) {
+                if (doc.moments.get(i).title != null) sb.append(doc.moments.get(i).title).append(' ');
+            }
+        }
+        String low = sb.toString().toLowerCase(Locale.ROOT);
+        if (containsAny(low, "dragon", "wither", "fortress", "boss", "warden", "raid", "pvp", "fight", "battle", "chase")) return "epic";
+        if (containsAny(low, "died", "dies", "death", "drowned", "farewell", "ending", "outro", "sad", "lost", "memorial")) return "emotional";
+        if (containsAny(low, "chat", "chaos", "funny", "meme", "troll", "fail", "creeper", "boom", "fell")) return "chaotic";
+        if (containsAny(low, "first", "diamond", "100 hours", "elytra", "netherite", "advancement", "win", "clutch")) return "hype";
+        if (containsAny(low, "sunset", "pan", "peaceful", "base", "build", "house", "cozy", "farm", "pet", "chill")) return "chill";
+        if (containsAny(low, "deep dark", "ancient city", "cave", "night", "scary", "skeleton", "spooky", "enderman")) return "tense";
+        return "adventure";
+    }
+
+    private static boolean containsAny(String text, String... words) {
+        for (String w : words) if (text.contains(w)) return true;
+        return false;
+    }
+
+    public static String vibeDisplayName(String vibeId) {
+        for (int i = 0; i < VIBE_IDS.length; i++) {
+            if (VIBE_IDS[i].equals(vibeId)) return VIBE_LABELS[i];
+        }
+        return "Adventure";
+    }
+
+    /** Filter & sort all loaded tracks according to the Pick / Suggest controls. */
+    public static List<Track> query(
+            String search,
+            String vibeMode,     // "all", "auto", or one of VIBE_IDS
+            String autoVibe,
+            String category,     // "All" or category name
+            String ytFilter,     // "hide_blocked", "safe_only", "safe_claimed", "all"
+            boolean favOnly,
+            boolean instOnly,
+            boolean unusedOnly,
+            Set<String> usedInReplay,
+            String sortMode,     // "match", "title", "vibe", "youtube", "bpm", "length", "category"
+            boolean sortAsc
+    ) {
+        List<Track> src = allTracks;
+        if (src.isEmpty()) return Collections.emptyList();
+
+        String effVibe = "auto".equals(vibeMode) ? autoVibe : vibeMode;
+        String[] terms = (search == null || search.isBlank())
+                ? new String[0]
+                : search.trim().toLowerCase(Locale.ROOT).split("\\s+");
+
+        List<Track> out = new ArrayList<>(Math.min(src.size(), 256));
+        for (Track t : src) {
+            if (favOnly && !t.favorite) continue;
+            if (instOnly && t.instrumental < 0.55) continue;
+            if (unusedOnly && usedInReplay != null && (usedInReplay.contains(t.normPath) || usedInReplay.contains(t.baseLower))) continue;
+            if (category != null && !category.isEmpty() && !"All".equalsIgnoreCase(category) && !t.category.equalsIgnoreCase(category)) continue;
+
+            if ("safe_only".equals(ytFilter) && !"safe".equals(t.ytStatus)) continue;
+            else if ("safe_claimed".equals(ytFilter) && !("safe".equals(t.ytStatus) || "claimed".equals(t.ytStatus))) continue;
+            else if ("hide_blocked".equals(ytFilter) && "blocked".equals(t.ytStatus)) continue;
+
+            if (terms.length > 0) {
+                boolean ok = true;
+                for (String term : terms) {
+                    if (!t.searchBlob.contains(term)) { ok = false; break; }
+                }
+                if (!ok) continue;
+            }
+            out.add(t);
+        }
+
+        Comparator<Track> cmp = switch (sortMode == null ? "match" : sortMode) {
+            case "title" -> Comparator.comparing(t -> t.title.toLowerCase(Locale.ROOT));
+            case "vibe" -> Comparator.comparing((Track t) -> t.topVibe)
+                    .thenComparing(Comparator.comparingDouble((Track t) -> t.matchScore(effVibe)).reversed());
+            case "youtube" -> Comparator.comparingInt(Track::ytSortRank)
+                    .thenComparing(t -> t.title.toLowerCase(Locale.ROOT));
+            case "bpm" -> Comparator.comparingDouble((Track t) -> t.bpm).reversed()
+                    .thenComparing(t -> t.title.toLowerCase(Locale.ROOT));
+            case "length" -> Comparator.comparingDouble((Track t) -> t.durationSec).reversed()
+                    .thenComparing(t -> t.title.toLowerCase(Locale.ROOT));
+            case "category" -> Comparator.comparing((Track t) -> t.category.toLowerCase(Locale.ROOT))
+                    .thenComparing(t -> t.title.toLowerCase(Locale.ROOT));
+            default -> Comparator.comparingDouble((Track t) -> t.matchScore(effVibe)).reversed()
+                    .thenComparing(t -> t.title.toLowerCase(Locale.ROOT));
+        };
+        if (sortAsc && ("match".equals(sortMode) || "bpm".equals(sortMode) || "length".equals(sortMode))) {
+            cmp = cmp.reversed();
+        } else if (!sortAsc && ("title".equals(sortMode) || "vibe".equals(sortMode) || "youtube".equals(sortMode) || "category".equals(sortMode))) {
+            cmp = cmp.reversed();
+        }
+        out.sort(cmp);
+        return out;
+    }
+
+    /** Toggle favorite star on a track and persist to {@code %APPDATA%\mcsm\music_prefs.json}. */
+    public static void toggleFavorite(Track tr) {
+        if (tr == null) return;
+        tr.favorite = !tr.favorite;
+        revision++;
+        final String key = tr.normPath;
+        final boolean isFav = tr.favorite;
+        WORKER.submit(() -> {
+            try {
+                Path prefsPath = appDataMcsmDir().resolve("music_prefs.json");
+                Files.createDirectories(prefsPath.getParent());
+                JsonObject root = Files.isRegularFile(prefsPath)
+                        ? JsonParser.parseString(Files.readString(prefsPath, StandardCharsets.UTF_8)).getAsJsonObject()
+                        : new JsonObject();
+                JsonArray arr = root.has("favorites") && root.get("favorites").isJsonArray()
+                        ? root.getAsJsonArray("favorites") : new JsonArray();
+                Set<String> set = new HashSet<>();
+                for (JsonElement el : arr) if (el.isJsonPrimitive()) set.add(normPathKey(el.getAsString()));
+                if (isFav) set.add(key);
+                else set.remove(key);
+                JsonArray next = new JsonArray();
+                List<String> sorted = new ArrayList<>(set);
+                Collections.sort(sorted);
+                for (String s : sorted) next.add(s);
+                root.add("favorites", next);
+                Path tmp = prefsPath.resolveSibling("music_prefs.json.part");
+                Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8);
+                Files.move(tmp, prefsPath, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Lightweight In-Game Audition Preview Player (Start or Drop, gentle dB)
+    // -----------------------------------------------------------------------
+
+    public static float getPreviewVolumePct() { return previewVolumePct; }
+
+    public static void setPreviewVolumePct(float pct) {
+        previewVolumePct = Math.max(0.0f, Math.min(100.0f, pct));
+        applyPreviewGain(previewClip, previewVolumePct);
+    }
+
+    public static boolean isPreviewPlaying() {
+        Clip c = previewClip;
+        return previewBusy || (c != null && c.isRunning());
+    }
+
+    public static String getPreviewTrackPath() { return previewTrackPath; }
+    public static String getPreviewStatus() { return previewStatus; }
+
+    private static float pctToDb(float pct) {
+        if (pct <= 0.5f) return -80.0f;
+        return -42.0f + (pct / 100.0f) * 42.0f; // matches Desktop MCSM perceptual curve (-42 dB -> 0 dB)
+    }
+
+    private static void applyPreviewGain(Clip c, float pct) {
+        if (c == null) return;
+        try {
+            if (c.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
+                FloatControl g = (FloatControl) c.getControl(FloatControl.Type.MASTER_GAIN);
+                float db = pct <= 0.5f ? g.getMinimum() : Math.max(g.getMinimum(), Math.min(g.getMaximum(), pctToDb(pct)));
+                g.setValue(db);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void stopPreview() {
+        PREVIEW_GEN.incrementAndGet();
+        previewBusy = false;
+        previewTrackPath = "";
+        previewStatus = "";
+        Process p = previewProc;
+        previewProc = null;
+        if (p != null) {
+            try { p.destroyForcibly(); } catch (Throwable ignored) {}
+        }
+        Clip c = previewClip;
+        previewClip = null;
+        if (c != null) {
+            try { c.stop(); c.flush(); c.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    public static void previewTrack(Track tr, boolean fromDrop) {
+        if (tr == null || tr.path.isEmpty()) return;
+        stopPreview();
+        final int gen = PREVIEW_GEN.incrementAndGet();
+        final double startSec = (fromDrop && tr.dropSec > 4.0) ? Math.max(0.0, tr.dropSec - 2.0) : 0.0;
+        previewBusy = true;
+        previewTrackPath = tr.path;
+        previewStatus = "Previewing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "") + "...";
+        PREVIEW_WORKER.submit(() -> {
+            try {
+                String ffmpeg = AudioProcessor.findFfmpeg();
+                if (ffmpeg == null) {
+                    previewStatus = "ffmpeg not found for preview";
+                    previewBusy = false;
+                    return;
+                }
+                List<String> cmd = new ArrayList<>();
+                cmd.add(ffmpeg);
+                cmd.add("-hide_banner");
+                cmd.add("-loglevel"); cmd.add("error");
+                if (startSec > 0.1) {
+                    cmd.add("-ss"); cmd.add(String.format(Locale.ROOT, "%.2f", startSec));
+                }
+                cmd.add("-i"); cmd.add(tr.path);
+                cmd.add("-t"); cmd.add("18");
+                cmd.add("-ac"); cmd.add("2");
+                cmd.add("-ar"); cmd.add("44100");
+                cmd.add("-f"); cmd.add("wav");
+                cmd.add("pipe:1");
+
+                Process proc = new ProcessBuilder(cmd).start();
+                previewProc = proc;
+                byte[] wavBytes = proc.getInputStream().readAllBytes();
+                proc.waitFor();
+                previewProc = null;
+                if (gen != PREVIEW_GEN.get()) return;
+                if (wavBytes.length < 64) {
+                    previewStatus = "Could not decode preview";
+                    previewBusy = false;
+                    return;
+                }
+                try (AudioInputStream raw = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wavBytes))) {
+                    AudioFormat base = raw.getFormat();
+                    AudioFormat pcm = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED, base.getSampleRate(),
+                            16, base.getChannels(), base.getChannels() * 2, base.getSampleRate(), false);
+                    try (AudioInputStream dec = AudioSystem.getAudioInputStream(pcm, raw)) {
+                        Clip clip = AudioSystem.getClip();
+                        clip.open(dec);
+                        if (gen != PREVIEW_GEN.get()) { clip.close(); return; }
+                        applyPreviewGain(clip, previewVolumePct);
+                        clip.addLineListener(ev -> {
+                            if (ev.getType() == javax.sound.sampled.LineEvent.Type.STOP) {
+                                if (previewClip == clip) {
+                                    previewStatus = "";
+                                    previewTrackPath = "";
+                                }
+                            }
+                        });
+                        previewClip = clip;
+                        previewBusy = false;
+                        previewStatus = "Playing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "");
+                        clip.start();
+                    }
+                }
+            } catch (Throwable t) {
+                if (gen == PREVIEW_GEN.get()) {
+                    previewStatus = "Preview failed: " + t.getMessage();
+                    previewBusy = false;
+                }
+            }
+        });
+    }
+}

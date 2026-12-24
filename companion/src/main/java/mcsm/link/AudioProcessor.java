@@ -141,7 +141,11 @@ public final class AudioProcessor {
         return dst;
     }
 
-    private static String findFfmpeg() {
+    private static volatile String cachedFfmpeg;
+    private static volatile boolean ffmpegChecked;
+
+    static String findFfmpeg() {
+        if (ffmpegChecked) return cachedFfmpeg;
         String home = System.getProperty("user.home", "");
         String[] candidates = {
                 "ffmpeg",
@@ -154,10 +158,15 @@ public final class AudioProcessor {
                 if (c.equals("ffmpeg") || new File(c).isFile()) {
                     Process p = new ProcessBuilder(c, "-version").redirectErrorStream(true).start();
                     p.getInputStream().readAllBytes();
-                    if (p.waitFor() == 0) return c;
+                    if (p.waitFor() == 0) {
+                        cachedFfmpeg = c;
+                        ffmpegChecked = true;
+                        return c;
+                    }
                 }
             } catch (Throwable ignored) {}
         }
+        ffmpegChecked = true;
         return null;
     }
 
