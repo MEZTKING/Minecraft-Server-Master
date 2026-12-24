@@ -84,6 +84,7 @@ public final class McsmPanel {
     private static int tlStartTick = -1;
     private static int tlEndTick = -1;
     private static double tlTargetSec = 15.0;
+    private static Object tlTargetImStr = null;
     private static String tlStatusMsg = "";
     private static boolean tlStatusIsError = false;
     private static Object npTitleImStr = null;
@@ -3548,20 +3549,45 @@ public final class McsmPanel {
                     String.format(Locale.ROOT, "-> %.1fs replay => %.0fs video (%.1fx)", replaySpan, tlTargetSec, spd));
         }
 
+        if (tlTargetImStr == null) {
+            tlTargetImStr = ImGuiBridge.newImString(32, formatTlTarget(tlTargetSec));
+        }
         ImGuiBridge.text("Output length:");
         double[] presets = {5.0, 10.0, 15.0, 20.0, 30.0, 45.0};
         for (double ps : presets) {
             ImGuiBridge.sameLine();
             boolean sel = Math.abs(tlTargetSec - ps) < 0.25;
             String lbl = (sel ? "[" + (int) ps + "s]" : ((int) ps + "s")) + "##tl_p_" + (int) ps;
-            if (ImGuiBridge.smallButton(lbl)) tlTargetSec = ps;
+            if (ImGuiBridge.smallButton(lbl)) {
+                tlTargetSec = ps;
+                ImGuiBridge.setImString(tlTargetImStr, formatTlTarget(tlTargetSec));
+            }
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("-1s##tl_dec")) tlTargetSec = Math.max(1.0, tlTargetSec - 1.0);
+        if (ImGuiBridge.smallButton("-1s##tl_dec")) {
+            tlTargetSec = Math.max(0.5, Math.round((tlTargetSec - 1.0) * 10.0) / 10.0);
+            ImGuiBridge.setImString(tlTargetImStr, formatTlTarget(tlTargetSec));
+        }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton("+1s##tl_inc")) tlTargetSec = Math.min(600.0, tlTargetSec + 1.0);
+        if (ImGuiBridge.smallButton("+1s##tl_inc")) {
+            tlTargetSec = Math.min(3600.0, Math.round((tlTargetSec + 1.0) * 10.0) / 10.0);
+            ImGuiBridge.setImString(tlTargetImStr, formatTlTarget(tlTargetSec));
+        }
+
+        // Custom user-typed output length (accepts e.g. "12", "7.5", "1:15", "90s", "1m30s")
+        ImGuiBridge.setNextItemWidth(105f);
+        if (ImGuiBridge.inputText("Custom length (e.g. 12.5 or 1:15)##tl_custom", tlTargetImStr)) {
+            double parsed = parseCustomDurationSec(ImGuiBridge.getImString(tlTargetImStr));
+            if (parsed >= 0.5 && parsed <= 3600.0) {
+                tlTargetSec = parsed;
+            }
+        }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.button("+ Add Timelapse")) {
+            double typed = parseCustomDurationSec(ImGuiBridge.getImString(tlTargetImStr));
+            if (typed >= 0.5 && typed <= 3600.0) {
+                tlTargetSec = typed;
+            }
             if (tlStartTick < 0 || tlEndTick < 0) {
                 tlStatusIsError = true;
                 tlStatusMsg = "Scrub to start -> click 'Set TL Start', scrub to end -> click 'Set TL End' first!";
@@ -3572,8 +3598,10 @@ public final class McsmPanel {
                     tlStatusMsg = err;
                 } else {
                     tlStatusIsError = false;
-                    tlStatusMsg = String.format(Locale.ROOT, "Added %.0fs timelapse (%s -> %s)! Normal 1x resumes right after.",
-                            tlTargetSec, fmtTick(tlStartTick), fmtTick(tlEndTick));
+                    tlStatusMsg = String.format(Locale.ROOT, "Added %s timelapse (%s -> %s)! Normal 1x resumes right after.",
+                            formatTlTarget(tlTargetSec), fmtTick(tlStartTick), fmtTick(tlEndTick));
+                    camKeyToast = tlStatusMsg;
+                    camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
                     tlStartTick = -1;
                     tlEndTick = -1;
                 }
@@ -3622,6 +3650,49 @@ public final class McsmPanel {
             else ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, tlStatusMsg);
         }
         ImGuiBridge.separator();
+    }
+
+    private static String formatTlTarget(double sec) {
+        if (sec >= 60.0) {
+            int mins = (int) (sec / 60.0);
+            double rem = sec - mins * 60.0;
+            if (Math.abs(rem - Math.rint(rem)) < 0.05) {
+                return String.format(Locale.ROOT, "%d:%02d", mins, (int) Math.rint(rem));
+            }
+            return String.format(Locale.ROOT, "%d:%04.1f", mins, rem);
+        }
+        if (Math.abs(sec - Math.rint(sec)) < 0.05) {
+            return String.format(Locale.ROOT, "%.0fs", sec);
+        }
+        return String.format(Locale.ROOT, "%.1fs", sec);
+    }
+
+    /** Parses flexible durations like "12", "7.5", "45s", "1:15", "1:05.5", "2m", "1m30s". Returns -1 on invalid. */
+    private static double parseCustomDurationSec(String raw) {
+        if (raw == null) return -1.0;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return -1.0;
+        try {
+            if (s.contains(":")) {
+                String[] parts = s.split(":");
+                double total = 0.0;
+                for (String p : parts) {
+                    total = total * 60.0 + Double.parseDouble(p.trim());
+                }
+                return total;
+            }
+            if (s.contains("m")) {
+                int mi = s.indexOf('m');
+                double mins = Double.parseDouble(s.substring(0, mi).trim());
+                String rest = s.substring(mi + 1).replace("s", "").trim();
+                double secs = rest.isEmpty() ? 0.0 : Double.parseDouble(rest);
+                return mins * 60.0 + secs;
+            }
+            if (s.endsWith("s")) s = s.substring(0, s.length() - 1).trim();
+            return Double.parseDouble(s);
+        } catch (Throwable ignored) {
+            return -1.0;
+        }
     }
 
     private static void pollPendingExportStatus(SidecarData.PanelDoc doc, boolean exportingNow) {

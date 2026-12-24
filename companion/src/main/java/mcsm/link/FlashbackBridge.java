@@ -2248,7 +2248,10 @@ public final class FlashbackBridge {
             Object kfStart = ctorTimelapseKeyframe.newInstance(0);
             Object kfEnd = ctorTimelapseKeyframe.newInstance(outTicks);
             int idxNum = listTimelapses().size() + 1;
-            String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%.0fs)", idxNum, outputSec);
+            String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%s)", idxNum,
+                    (Math.abs(outputSec - Math.rint(outputSec)) < 0.05)
+                            ? String.format(java.util.Locale.ROOT, "%.0fs", outputSec)
+                            : String.format(java.util.Locale.ROOT, "%.1fs", outputSec));
             stamp = (long) mAcquireWrite.invoke(es);
             Object scene = mGetCurrentScene.invoke(es, stamp);
             if (scene == null) return "No active scene";
@@ -2261,10 +2264,6 @@ public final class FlashbackBridge {
             kfs.put(Math.max(startTick + 10, endTick), kfEnd);
             tracks.add(tr);
             mMarkDirty.invoke(es);
-            if (mUpdateRealTimeMappings != null) {
-                try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
-            }
-            return "";
         } catch (Throwable t) {
             return "Failed to add timelapse: " + t.getMessage();
         } finally {
@@ -2272,6 +2271,11 @@ public final class FlashbackBridge {
                 try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
             }
         }
+        // IMPORTANT: call AFTER releasing the non-reentrant StampedLock write lock!
+        if (mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        return "";
     }
 
     /** Deletes a single Timelapse track by its scene track index. */
@@ -2282,6 +2286,7 @@ public final class FlashbackBridge {
         Object es = editorState();
         if (es == null) return false;
         long stamp = 0L;
+        boolean removed = false;
         try {
             stamp = (long) mAcquireWrite.invoke(es);
             Object scene = mGetCurrentScene.invoke(es, stamp);
@@ -2294,10 +2299,7 @@ public final class FlashbackBridge {
             if (!"timelapse".equalsIgnoreCase(id)) return false;
             tracks.remove(trackIndex);
             mMarkDirty.invoke(es);
-            if (mUpdateRealTimeMappings != null) {
-                try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
-            }
-            return true;
+            removed = true;
         } catch (Throwable ignored) {
             return false;
         } finally {
@@ -2305,6 +2307,10 @@ public final class FlashbackBridge {
                 try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
             }
         }
+        if (removed && mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        return removed;
     }
 
     /** Removes all TIMELAPSE tracks from the active scene. */
@@ -2315,13 +2321,13 @@ public final class FlashbackBridge {
         Object es = editorState();
         if (es == null) return 0;
         long stamp = 0L;
+        int removed = 0;
         try {
             stamp = (long) mAcquireWrite.invoke(es);
             Object scene = mGetCurrentScene.invoke(es, stamp);
             if (scene == null) return 0;
             java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
             if (tracks == null) return 0;
-            int removed = 0;
             for (int i = tracks.size() - 1; i >= 0; i--) {
                 Object kt = fTrackType.get(tracks.get(i));
                 String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
@@ -2332,11 +2338,7 @@ public final class FlashbackBridge {
             }
             if (removed > 0) {
                 mMarkDirty.invoke(es);
-                if (mUpdateRealTimeMappings != null) {
-                    try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
-                }
             }
-            return removed;
         } catch (Throwable ignored) {
             return 0;
         } finally {
@@ -2344,6 +2346,10 @@ public final class FlashbackBridge {
                 try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
             }
         }
+        if (removed > 0 && mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        return removed;
     }
 
     /**
