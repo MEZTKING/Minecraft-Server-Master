@@ -61,7 +61,11 @@ public final class UiTooltips {
         EXACT.put("Hide Timelapses", "Collapse the Timelapse Studio builder.");
         EXACT.put("Set TL Start", "Mark the current playhead position as the start of your new timelapse.");
         EXACT.put("Set TL End", "Mark the current playhead position as the end of your new timelapse.");
-        EXACT.put("+ Add Timelapse", "Create a clean independent Flashback Timelapse track for Start -> End at your chosen output length (normal 1x speed resumes automatically after it!).");
+        EXACT.put("+ Add Timelapse", "Create a clean independent Flashback Timelapse track for Start -> End at your chosen output length (with optional Soft Start/End ramp — normal 1x speed resumes automatically in any gap!).");
+        EXACT.put("Soft Start", "Smoothly accelerate from 1.0x up to timelapse speed using a cubic ease-in-out curve instead of an abrupt jump.");
+        EXACT.put("Soft End", "Smoothly decelerate from timelapse speed back down to 1.0x at the end instead of an abrupt stop.");
+        EXACT.put("Make Soft", "Convert this instant timelapse in-place into a smooth Soft Start / Soft End speed ramp with the same exact output length!");
+        EXACT.put("Make Instant", "Convert this Soft Start/End timelapse back into a constant-speed linear Flashback Timelapse track.");
         EXACT.put("Clear all TLs", "Remove all Timelapse tracks from this replay.");
         EXACT.put("Preview 1x Music", "Hear your song at exact 1.0x exported pitch & tempo straight through all timelapses while pressing P in Flashback (temporarily mutes Flashback's sped-up audio track).");
         EXACT.put("Preview 1x Music (Exact Export Sound)", "Hear your song at exact 1.0x exported pitch & tempo straight through all timelapses while pressing P in Flashback (temporarily mutes Flashback's sped-up audio track).");

@@ -24,7 +24,12 @@ public final class FlashbackBridge {
     private static Method mEditorStateCurrent;
     private static Method mGetExportStartAndEnd;
     private static Field fRealTimeMapping;
+    private static Field fEditorModCount;
+    private static Field fLastRealTimeMappingModCount;
+    private static Method mCurrentScene;
     private static Method mUpdateRealTimeMappings;
+    private static java.lang.reflect.Constructor<?> ctorRealTimeMapping;
+    private static Method mRealTimeAddMapping;
     private static Method mRealTimeGet;
     private static Method mAcquireRead;
     private static Method mAcquireWrite;
@@ -36,10 +41,21 @@ public final class FlashbackBridge {
     private static Field fTrackKeyframes;
     private static Field fTrackEnabled;
     private static Field fTrackCustomName;
+    private static Method mTrackCreateChange;
     private static java.lang.reflect.Constructor<?> ctorAudioKeyframe;
     private static java.lang.reflect.Constructor<?> ctorTimelapseKeyframe;
     private static Field fTimelapseTicks;
     private static Object timelapseKfTypeInstance;
+    private static java.lang.reflect.Constructor<?> ctorTickrateKeyframe;
+    private static Field fTickrateField;
+    private static Object speedKfTypeInstance;
+    private static Object interpEaseInOut;
+    private static Object interpLinear;
+    private static Object interpHold;
+    private static Class<?> cKeyframeChangeTickrate;
+    private static Method mChangeTickrateValue;
+    private static Method mKeyframeTypeChangeType;
+    private static Method mKeyframeTypeNeverApplyLast;
     private static java.lang.reflect.Constructor<?> ctorKeyframeTrack;
     private static Method mAudioKfType;
     private static Method mKeyframeTypeId;
@@ -130,9 +146,16 @@ public final class FlashbackBridge {
                     try {
                         fRealTimeMapping = es.getDeclaredField("realTimeMapping");
                         fRealTimeMapping.setAccessible(true);
+                        fEditorModCount = es.getField("modCount");
+                        fLastRealTimeMappingModCount = es.getDeclaredField("lastRealTimeMappingModCount");
+                        fLastRealTimeMappingModCount.setAccessible(true);
+                        mCurrentScene = es.getDeclaredMethod("currentScene");
+                        mCurrentScene.setAccessible(true);
                         mUpdateRealTimeMappings = es.getDeclaredMethod("updateRealtimeMappingsIfNeeded");
                         mUpdateRealTimeMappings.setAccessible(true);
                         Class<?> rtm = Class.forName("com.moulberry.flashback.state.RealTimeMapping");
+                        ctorRealTimeMapping = rtm.getConstructor();
+                        mRealTimeAddMapping = rtm.getMethod("addMapping", int.class, float.class);
                         mRealTimeGet = rtm.getMethod("getRealTime", float.class);
                     } catch (Throwable ignored) {}
                     try {
@@ -151,6 +174,14 @@ public final class FlashbackBridge {
                         fTrackCustomName = ktCls.getField("customName");
                         ctorKeyframeTrack = ktCls.getConstructor(kTypeCls);
                         mKeyframeTypeId = kTypeCls.getMethod("id");
+                        try {
+                            Class<?> rtmCls = Class.forName("com.moulberry.flashback.state.RealTimeMapping");
+                            mTrackCreateChange = ktCls.getMethod("createKeyframeChange", float.class, rtmCls);
+                            mKeyframeTypeChangeType = kTypeCls.getMethod("keyframeChangeType");
+                            mKeyframeTypeNeverApplyLast = kTypeCls.getMethod("neverApplyLastKeyframe");
+                            cKeyframeChangeTickrate = Class.forName("com.moulberry.flashback.keyframe.change.KeyframeChangeTickrate");
+                            mChangeTickrateValue = cKeyframeChangeTickrate.getMethod("tickrate");
+                        } catch (Throwable ignored) {}
                         Class<?> akfCls = Class.forName("com.moulberry.flashback.keyframe.impl.AudioKeyframe");
                         ctorAudioKeyframe = akfCls.getConstructor(Path.class);
                         mAudioKfType = akfCls.getMethod("keyframeType");
@@ -160,6 +191,18 @@ public final class FlashbackBridge {
                             fTimelapseTicks = tkfCls.getField("ticks");
                             Class<?> ttCls = Class.forName("com.moulberry.flashback.keyframe.types.TimelapseKeyframeType");
                             timelapseKfTypeInstance = ttCls.getField("INSTANCE").get(null);
+                        } catch (Throwable ignored) {}
+                        try {
+                            Class<?> skfCls = Class.forName("com.moulberry.flashback.keyframe.impl.TickrateKeyframe");
+                            Class<?> interpCls = Class.forName("com.moulberry.flashback.keyframe.interpolation.InterpolationType");
+                            ctorTickrateKeyframe = skfCls.getConstructor(float.class, interpCls);
+                            fTickrateField = skfCls.getDeclaredField("tickrate");
+                            fTickrateField.setAccessible(true);
+                            Class<?> stCls = Class.forName("com.moulberry.flashback.keyframe.types.SpeedKeyframeType");
+                            speedKfTypeInstance = stCls.getField("INSTANCE").get(null);
+                            interpEaseInOut = interpCls.getField("EASE_IN_OUT").get(null);
+                            interpLinear = interpCls.getField("LINEAR").get(null);
+                            interpHold = interpCls.getField("HOLD").get(null);
                         } catch (Throwable ignored) {}
                         try {
                             Class<?> fam = Class.forName("com.moulberry.flashback.sound.FlashbackAudioManager");
@@ -2117,6 +2160,170 @@ public final class FlashbackBridge {
         }
     }
 
+    /** Current EditorState modification counter (changes whenever any track or keyframe is edited). */
+    public static int editorModCount() {
+        ensureResolved();
+        if (fEditorModCount == null) return 0;
+        Object es = editorState();
+        if (es == null) return 0;
+        try {
+            return fEditorModCount.getInt(es);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static final class TickrateTrackInfo {
+        final Object track;
+        final java.util.TreeMap<Integer, Object> kfs;
+        final boolean isTimelapse;
+        final boolean neverApplyLast;
+        final int lastKey;
+        final float lastTickrate;
+
+        TickrateTrackInfo(Object track, java.util.TreeMap<Integer, Object> kfs,
+                          boolean isTimelapse, boolean neverApplyLast, int lastKey, float lastTickrate) {
+            this.track = track;
+            this.kfs = kfs;
+            this.isTimelapse = isTimelapse;
+            this.neverApplyLast = neverApplyLast;
+            this.lastKey = lastKey;
+            this.lastTickrate = lastTickrate;
+        }
+    }
+
+    /**
+     * Replacement for Flashback's {@code EditorState.calculateRealtimeMappings()} called from
+     * {@code FlashbackRealTimeMappingFixMixin} while {@code sceneLock.writeLock()} is already held.
+     *
+     * <p>Fixes Flashback's gap bug where normal-speed footage between two {@code TIMELAPSE} tracks
+     * stayed stuck at the first timelapse's speed factor instead of resetting to {@code 1.0x}, and
+     * runs multi-pass convergence for smooth {@code SPEED} ramps (Soft Start / Soft End) so
+     * {@code RealTimeMapping} matches {@code ExportJob} timing accurately.
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean calculateRealtimeMappingsFixed(Object es) {
+        ensureResolved();
+        if (es == null || fEditorModCount == null || fLastRealTimeMappingModCount == null
+                || fRealTimeMapping == null || mCurrentScene == null || ctorRealTimeMapping == null
+                || mRealTimeAddMapping == null || fSceneTracks == null || fTrackEnabled == null
+                || fTrackKeyframes == null || fTrackType == null || mTrackCreateChange == null
+                || mKeyframeTypeChangeType == null || mKeyframeTypeNeverApplyLast == null
+                || cKeyframeChangeTickrate == null || mChangeTickrateValue == null) {
+            return false;
+        }
+        try {
+            int mc = fEditorModCount.getInt(es);
+            fLastRealTimeMappingModCount.setInt(es, mc);
+            Object emptyRtm = ctorRealTimeMapping.newInstance();
+            fRealTimeMapping.set(es, emptyRtm);
+
+            Object scene = mCurrentScene.invoke(es);
+            if (scene == null) return true;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null || tracks.isEmpty()) return true;
+
+            java.util.List<TickrateTrackInfo> active = new java.util.ArrayList<>();
+            java.util.TreeSet<Integer> evalSet = new java.util.TreeSet<>();
+            boolean hasSpeedRamp = false;
+
+            for (Object tr : tracks) {
+                if (!fTrackEnabled.getBoolean(tr)) continue;
+                Object rawKfs = fTrackKeyframes.get(tr);
+                if (!(rawKfs instanceof java.util.TreeMap<?, ?> tm) || tm.isEmpty()) continue;
+                java.util.TreeMap<Integer, Object> kfs = (java.util.TreeMap<Integer, Object>) tm;
+                Object kt = fTrackType.get(tr);
+                if (kt == null) continue;
+                Class<?> chType = (Class<?>) mKeyframeTypeChangeType.invoke(kt);
+                if (chType == null || !cKeyframeChangeTickrate.isAssignableFrom(chType)) continue;
+                String id = String.valueOf(mKeyframeTypeId.invoke(kt));
+                boolean isTl = "timelapse".equalsIgnoreCase(id);
+                boolean neverLast = (boolean) mKeyframeTypeNeverApplyLast.invoke(kt);
+                int lastKey = kfs.lastKey();
+                float lastTr = 20.0f;
+                if (!neverLast && fTickrateField != null) {
+                    try {
+                        Object lastKf = kfs.get(lastKey);
+                        if (lastKf != null) lastTr = Math.max(0.001f, fTickrateField.getFloat(lastKf));
+                    } catch (Throwable ignored) {}
+                }
+                active.add(new TickrateTrackInfo(tr, kfs, isTl, neverLast, lastKey, lastTr));
+
+                java.util.List<java.util.Map.Entry<Integer, Object>> entries = new java.util.ArrayList<>(kfs.entrySet());
+                for (int i = 0; i < entries.size(); i++) {
+                    int k = entries.get(i).getKey();
+                    evalSet.add(k);
+                    evalSet.add(k + 1);
+                    if (!isTl && fTickrateField != null && i + 1 < entries.size()) {
+                        int kNext = entries.get(i + 1).getKey();
+                        try {
+                            float rA = fTickrateField.getFloat(entries.get(i).getValue());
+                            float rB = fTickrateField.getFloat(entries.get(i + 1).getValue());
+                            if (Math.abs(rA - rB) > 0.01f && kNext > k) {
+                                hasSpeedRamp = true;
+                                int step = Math.max(1, (kNext - k) / 160);
+                                for (int t = k; t < kNext; t += step) evalSet.add(t);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            if (active.isEmpty() || evalSet.isEmpty()) return true;
+
+            int[] evalTicks = new int[evalSet.size()];
+            int idx = 0;
+            for (Integer t : evalSet) evalTicks[idx++] = t;
+
+            Object rtm = buildRealTimeMappingPass(active, evalTicks, null);
+            if (hasSpeedRamp) {
+                // Fixed-point convergence so SPEED keyframe real-time interpolation matches ExportJob exactly
+                rtm = buildRealTimeMappingPass(active, evalTicks, rtm);
+                rtm = buildRealTimeMappingPass(active, evalTicks, rtm);
+            }
+            fRealTimeMapping.set(es, rtm);
+            return true;
+        } catch (Throwable t) {
+            System.err.println("[mcsm-link] calculateRealtimeMappingsFixed fallback: " + t.getMessage());
+            return false;
+        }
+    }
+
+    private static Object buildRealTimeMappingPass(java.util.List<TickrateTrackInfo> tracks,
+                                                   int[] evalTicks, Object refMapping) throws Exception {
+        Object rtm = ctorRealTimeMapping.newInstance();
+        float lastSpeed = Float.NaN;
+        for (int t : evalTicks) {
+            float speed = evaluateEffectiveSpeed(tracks, t, refMapping != null ? refMapping : rtm);
+            if (Float.isNaN(lastSpeed) || Math.abs(speed - lastSpeed) > 1e-4f) {
+                mRealTimeAddMapping.invoke(rtm, t, speed);
+                lastSpeed = speed;
+            }
+        }
+        return rtm;
+    }
+
+    private static float evaluateEffectiveSpeed(java.util.List<TickrateTrackInfo> tracks,
+                                                int tick, Object rtmForInterp) throws Exception {
+        TickrateTrackInfo bestLast = null;
+        for (TickrateTrackInfo te : tracks) {
+            Object ch = mTrackCreateChange.invoke(te.track, (float) tick, rtmForInterp);
+            if (ch != null && cKeyframeChangeTickrate.isInstance(ch)) {
+                float tr = (float) mChangeTickrateValue.invoke(ch);
+                return Math.max(0.001f, tr) / 20.0f;
+            }
+            if (!te.neverApplyLast && te.lastKey <= tick) {
+                if (bestLast == null || te.lastKey > bestLast.lastKey) {
+                    bestLast = te;
+                }
+            }
+        }
+        if (bestLast != null) {
+            return Math.max(0.001f, bestLast.lastTickrate) / 20.0f;
+        }
+        // Normal 1.0x speed in every gap between timelapses, before the first, and after the last!
+        return 1.0f;
+    }
+
     public static final class TimelapseSpan {
         public final int trackIndex;
         public final String trackName;
@@ -2126,8 +2333,16 @@ public final class FlashbackBridge {
         public final double outputSec;
         public final double replaySec;
         public final double speedFactor;
+        public final double peakSpeedFactor;
+        public final boolean isSoft;
+        public final String styleNote;
 
         public TimelapseSpan(int trackIndex, String trackName, int startTick, int endTick, int outputTicks) {
+            this(trackIndex, trackName, startTick, endTick, outputTicks, 0.0, false, "");
+        }
+
+        public TimelapseSpan(int trackIndex, String trackName, int startTick, int endTick,
+                             int outputTicks, double peakSpeedFactor, boolean isSoft, String styleNote) {
             this.trackIndex = trackIndex;
             this.trackName = trackName;
             this.startTick = startTick;
@@ -2136,17 +2351,28 @@ public final class FlashbackBridge {
             this.outputSec = outputTicks / 20.0;
             this.replaySec = Math.max(0.05, (endTick - startTick) / 20.0);
             this.speedFactor = this.outputSec > 0.01 ? (this.replaySec / this.outputSec) : 1.0;
+            this.peakSpeedFactor = peakSpeedFactor > 0.01 ? peakSpeedFactor : this.speedFactor;
+            this.isSoft = isSoft;
+            this.styleNote = styleNote == null ? "" : styleNote;
         }
     }
 
-    /** Lists every active Timelapse span on the current Flashback scene (supports multiple timelapses in one video!). */
+    /** Lists every active Timelapse span (both instant TIMELAPSE tracks and Soft Start/End SPEED tracks). */
     @SuppressWarnings("unchecked")
     public static java.util.List<TimelapseSpan> listTimelapses() {
         ensureResolved();
         java.util.List<TimelapseSpan> out = new java.util.ArrayList<>();
-        if (mAcquireRead == null || fSceneTracks == null || fTimelapseTicks == null) return out;
+        if (mAcquireRead == null || fSceneTracks == null) return out;
         Object es = editorState();
         if (es == null) return out;
+        // Refresh RealTimeMapping BEFORE taking readLock (StampedLock is not re-entrant!)
+        if (mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        Object rtm = null;
+        if (fRealTimeMapping != null) {
+            try { rtm = fRealTimeMapping.get(es); } catch (Throwable ignored) {}
+        }
         long stamp = 0L;
         try {
             stamp = (long) mAcquireRead.invoke(es);
@@ -2159,21 +2385,50 @@ public final class FlashbackBridge {
                 if (!fTrackEnabled.getBoolean(tr)) continue;
                 Object kt = fTrackType.get(tr);
                 String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
-                if (!"timelapse".equalsIgnoreCase(id)) continue;
                 java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
                 if (kfs == null || kfs.size() < 2) continue;
                 String cname = fTrackCustomName.get(tr) == null ? "" : String.valueOf(fTrackCustomName.get(tr));
-                java.util.List<java.util.Map.Entry<Integer, Object>> entries = new java.util.ArrayList<>(kfs.entrySet());
-                entries.sort(java.util.Map.Entry.comparingByKey());
-                for (int j = 0; j + 1 < entries.size(); j++) {
-                    int sT = entries.get(j).getKey();
-                    int eT = entries.get(j + 1).getKey();
-                    int v1 = fTimelapseTicks.getInt(entries.get(j).getValue());
-                    int v2 = fTimelapseTicks.getInt(entries.get(j + 1).getValue());
-                    int outT = v2 - v1;
-                    if (eT > sT && outT > 0) {
-                        out.add(new TimelapseSpan(ti, cname, sT, eT, outT));
+                if ("timelapse".equalsIgnoreCase(id) && fTimelapseTicks != null) {
+                    java.util.List<java.util.Map.Entry<Integer, Object>> entries = new java.util.ArrayList<>(kfs.entrySet());
+                    entries.sort(java.util.Map.Entry.comparingByKey());
+                    for (int j = 0; j + 1 < entries.size(); j++) {
+                        int sT = entries.get(j).getKey();
+                        int eT = entries.get(j + 1).getKey();
+                        int v1 = fTimelapseTicks.getInt(entries.get(j).getValue());
+                        int v2 = fTimelapseTicks.getInt(entries.get(j + 1).getValue());
+                        int outT = v2 - v1;
+                        if (eT > sT && outT > 0) {
+                            out.add(new TimelapseSpan(ti, cname, sT, eT, outT));
+                        }
                     }
+                } else if ("speed".equalsIgnoreCase(id) && fTickrateField != null
+                        && cname.toLowerCase(java.util.Locale.ROOT).startsWith("timelapse")) {
+                    java.util.List<java.util.Map.Entry<Integer, Object>> entries = new java.util.ArrayList<>(kfs.entrySet());
+                    entries.sort(java.util.Map.Entry.comparingByKey());
+                    int sT = entries.get(0).getKey();
+                    int eT = entries.get(entries.size() - 1).getKey();
+                    if (eT <= sT) continue;
+                    double peak = 1.0;
+                    for (var e : entries) {
+                        double spd = Math.max(0.001, fTickrateField.getFloat(e.getValue()) / 20.0);
+                        if (spd > peak) peak = spd;
+                    }
+                    double realSec = (eT - sT) / 20.0;
+                    if (rtm != null && mRealTimeGet != null) {
+                        try {
+                            float rt0 = (float) mRealTimeGet.invoke(rtm, (float) sT);
+                            float rt1 = (float) mRealTimeGet.invoke(rtm, (float) eT);
+                            if (rt1 > rt0) realSec = (rt1 - rt0) / 20.0;
+                        } catch (Throwable ignored) {}
+                    }
+                    int outT = Math.max(1, (int) Math.round(realSec * 20.0));
+                    String note = "Soft";
+                    int pIdx = cname.indexOf("Soft");
+                    if (pIdx >= 0) {
+                        int closeIdx = cname.indexOf(')', pIdx);
+                        note = closeIdx > pIdx ? cname.substring(pIdx, closeIdx) : cname.substring(pIdx);
+                    }
+                    out.add(new TimelapseSpan(ti, cname, sT, eT, outT, peak, true, note));
                 }
             }
             out.sort(java.util.Comparator.comparingInt(s -> s.startTick));
@@ -2218,14 +2473,27 @@ public final class FlashbackBridge {
         return false;
     }
 
+    /** Adds an instant (linear) independent Timelapse span. */
+    public static String addTimelapseSpan(int startTick, int endTick, double outputSec) {
+        return addTimelapseSpan(startTick, endTick, outputSec, 0.0, 0.0);
+    }
+
     /**
-     * Adds an independent Timelapse span on its own Flashback TIMELAPSE track so you can have
-     * multiple timelapses in the same video without affecting normal-speed sections between them!
+     * Adds an independent Timelapse span on its own Flashback track (either instant {@code TIMELAPSE}
+     * or smooth cubic {@code EASE_IN_OUT} {@code SPEED} ramp when {@code softStartSec > 0} or
+     * {@code softEndSec > 0}), hitting {@code outputSec} accurately while letting normal 1.0x
+     * footage resume cleanly before, between, and after multiple timelapses.
      */
     @SuppressWarnings("unchecked")
-    public static String addTimelapseSpan(int startTick, int endTick, double outputSec) {
+    public static String addTimelapseSpan(int startTick, int endTick, double outputSec,
+                                          double softStartSec, double softEndSec) {
         ensureResolved();
-        if (ctorTimelapseKeyframe == null || timelapseKfTypeInstance == null || mAcquireWrite == null) {
+        if (mAcquireWrite == null || ctorKeyframeTrack == null) {
+            return "Timelapse API not available in this Flashback version";
+        }
+        boolean wantSoft = (softStartSec > 0.05 || softEndSec > 0.05)
+                && ctorTickrateKeyframe != null && speedKfTypeInstance != null && interpEaseInOut != null;
+        if (!wantSoft && (ctorTimelapseKeyframe == null || timelapseKfTypeInstance == null)) {
             return "Timelapse API not available in this Flashback version";
         }
         if (endTick <= startTick + 10) {
@@ -2234,34 +2502,54 @@ public final class FlashbackBridge {
         if (outputSec < 0.5 || outputSec > 3600.0) {
             return "Target timelapse duration must be between 0.5s and 3600s";
         }
-        int outTicks = Math.max(10, (int) Math.round(outputSec * 20.0));
-        // Prevent overlapping timelapse spans (Flashback applies one tickrate per tick)
-        for (TimelapseSpan ex : listTimelapses()) {
+        // Smart auto-snap if within 0.5s of an adjacent timelapse boundary (makes back-to-back effortless!)
+        java.util.List<TimelapseSpan> existing = listTimelapses();
+        for (TimelapseSpan ex : existing) {
+            if (startTick < ex.endTick && startTick >= ex.endTick - 10 && endTick > ex.endTick) {
+                startTick = ex.endTick;
+            }
+            if (endTick > ex.startTick && endTick <= ex.startTick + 10 && startTick < ex.startTick) {
+                endTick = ex.startTick;
+            }
+        }
+        if (endTick <= startTick + 10) {
+            return "Timelapse End must be after Timelapse Start (at least 0.5s apart)";
+        }
+        for (TimelapseSpan ex : existing) {
             if (startTick < ex.endTick && endTick > ex.startTick) {
                 return "Overlaps an existing timelapse! Move Start/End outside existing spans.";
             }
         }
+
         Object es = editorState();
         if (es == null) return "No Flashback editor state open";
+        int idxNum = existing.size() + 1;
+        String durLabel = (Math.abs(outputSec - Math.rint(outputSec)) < 0.05)
+                ? String.format(java.util.Locale.ROOT, "%.0fs", outputSec)
+                : String.format(java.util.Locale.ROOT, "%.1fs", outputSec);
+
         long stamp = 0L;
         try {
-            Object kfStart = ctorTimelapseKeyframe.newInstance(0);
-            Object kfEnd = ctorTimelapseKeyframe.newInstance(outTicks);
-            int idxNum = listTimelapses().size() + 1;
-            String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%s)", idxNum,
-                    (Math.abs(outputSec - Math.rint(outputSec)) < 0.05)
-                            ? String.format(java.util.Locale.ROOT, "%.0fs", outputSec)
-                            : String.format(java.util.Locale.ROOT, "%.1fs", outputSec));
+            Object tr;
+            if (!wantSoft) {
+                int outTicks = Math.max(10, (int) Math.round(outputSec * 20.0));
+                Object kfStart = ctorTimelapseKeyframe.newInstance(0);
+                Object kfEnd = ctorTimelapseKeyframe.newInstance(outTicks);
+                String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%s)", idxNum, durLabel);
+                tr = ctorKeyframeTrack.newInstance(timelapseKfTypeInstance);
+                fTrackCustomName.set(tr, tName);
+                fTrackEnabled.setBoolean(tr, true);
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                kfs.put(Math.max(0, startTick), kfStart);
+                kfs.put(Math.max(startTick + 10, endTick), kfEnd);
+            } else {
+                tr = buildSoftTimelapseTrack(startTick, endTick, outputSec, softStartSec, softEndSec, idxNum, durLabel);
+            }
+
             stamp = (long) mAcquireWrite.invoke(es);
             Object scene = mGetCurrentScene.invoke(es, stamp);
             if (scene == null) return "No active scene";
             java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
-            Object tr = ctorKeyframeTrack.newInstance(timelapseKfTypeInstance);
-            fTrackCustomName.set(tr, tName);
-            fTrackEnabled.setBoolean(tr, true);
-            java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
-            kfs.put(Math.max(0, startTick), kfStart);
-            kfs.put(Math.max(startTick + 10, endTick), kfEnd);
             tracks.add(tr);
             mMarkDirty.invoke(es);
         } catch (Throwable t) {
@@ -2278,7 +2566,100 @@ public final class FlashbackBridge {
         return "";
     }
 
-    /** Deletes a single Timelapse track by its scene track index. */
+    /**
+     * Builds a smooth native Flashback {@code SPEED} track with cubic {@code EASE_IN_OUT} ramps
+     * from {@code 1.0x -> S_peak -> 1.0x} whose exact real-time integral equals {@code outputSec}.
+     */
+    @SuppressWarnings("unchecked")
+    private static Object buildSoftTimelapseTrack(int startTick, int endTick, double outputSec,
+                                                  double softStartSec, double softEndSec,
+                                                  int idxNum, String durLabel) throws Exception {
+        double vIn = Math.max(0.0, softStartSec);
+        double vOut = Math.max(0.0, softEndSec);
+        double maxRampSum = outputSec * 0.90;
+        if (vIn + vOut > maxRampSum && (vIn + vOut) > 0.001) {
+            double scale = maxRampSum / (vIn + vOut);
+            vIn *= scale;
+            vOut *= scale;
+        }
+        double replaySec = (endTick - startTick) / 20.0;
+        double vHalf = 0.5 * (vIn + vOut);
+        double denom = Math.max(0.05, outputSec - vHalf);
+        // Closed-form exact peak speed for symmetric cubic ease-in-out in real video time:
+        // integral(1 + (S - 1)*ease(u), 0..1) = (1 + S) / 2
+        double sPeak = (replaySec - vHalf) / denom;
+        if (sPeak < 0.05) sPeak = Math.max(0.05, replaySec / Math.max(0.1, outputSec));
+        sPeak = Math.min(500.0, sPeak);
+
+        int spanTicks = endTick - startTick;
+        int dIn = (vIn > 0.05) ? Math.max(2, (int) Math.round(20.0 * vIn * 0.5 * (1.0 + sPeak))) : 0;
+        int dOut = (vOut > 0.05) ? Math.max(2, (int) Math.round(20.0 * vOut * 0.5 * (1.0 + sPeak))) : 0;
+        if (dIn + dOut > spanTicks - 2) {
+            double tot = Math.max(1.0, dIn + dOut);
+            dIn = (vIn > 0.05) ? Math.max(1, (int) Math.round((spanTicks - 2) * (dIn / tot))) : 0;
+            dOut = (vOut > 0.05) ? Math.max(1, (spanTicks - 2) - dIn) : 0;
+        }
+
+        String softTag;
+        if (vIn > 0.05 && vOut > 0.05) {
+            softTag = Math.abs(vIn - vOut) < 0.05
+                    ? String.format(java.util.Locale.ROOT, "Soft %.1fs", vIn)
+                    : String.format(java.util.Locale.ROOT, "Soft %.1fs/%.1fs", vIn, vOut);
+        } else if (vIn > 0.05) {
+            softTag = String.format(java.util.Locale.ROOT, "Soft In %.1fs", vIn);
+        } else {
+            softTag = String.format(java.util.Locale.ROOT, "Soft Out %.1fs", vOut);
+        }
+        String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%s, %s)", idxNum, durLabel, softTag);
+        Object tr = ctorKeyframeTrack.newInstance(speedKfTypeInstance);
+        fTrackCustomName.set(tr, tName);
+        fTrackEnabled.setBoolean(tr, true);
+        java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+
+        float peakRate = (float) Math.max(0.1, sPeak * 20.0);
+        int tStart = Math.max(0, startTick);
+        int tEnd = Math.max(tStart + 4, endTick);
+
+        if (dIn > 0 && dOut > 0) {
+            int tIn = Math.min(tEnd - 2, tStart + dIn);
+            int tOut = Math.max(tIn, tEnd - dOut);
+            kfs.put(tStart, ctorTickrateKeyframe.newInstance(20.0f, interpEaseInOut));
+            kfs.put(tIn, ctorTickrateKeyframe.newInstance(peakRate, interpEaseInOut));
+            if (tOut > tIn + 1) {
+                kfs.put(tOut, ctorTickrateKeyframe.newInstance(peakRate, interpEaseInOut));
+            }
+            kfs.put(tEnd, ctorTickrateKeyframe.newInstance(20.0f, interpEaseInOut));
+        } else if (dIn > 0) {
+            // Soft start only, clean instant return to 1.0x at tEnd
+            int tIn = Math.min(tEnd - 2, tStart + dIn);
+            kfs.put(tStart, ctorTickrateKeyframe.newInstance(20.0f, interpEaseInOut));
+            kfs.put(tIn, ctorTickrateKeyframe.newInstance(peakRate, interpEaseInOut));
+            if (tEnd - 1 > tIn) {
+                kfs.put(tEnd - 1, ctorTickrateKeyframe.newInstance(peakRate, interpHold != null ? interpHold : interpLinear));
+            }
+            kfs.put(tEnd, ctorTickrateKeyframe.newInstance(20.0f, interpLinear != null ? interpLinear : interpEaseInOut));
+        } else {
+            // Instant jump to peak at tStart, soft ease-out back to 1.0x at tEnd
+            int tOut = Math.max(tStart + 1, tEnd - dOut);
+            kfs.put(tStart, ctorTickrateKeyframe.newInstance(peakRate, interpEaseInOut));
+            if (tOut > tStart + 1) {
+                kfs.put(tOut, ctorTickrateKeyframe.newInstance(peakRate, interpEaseInOut));
+            }
+            kfs.put(tEnd, ctorTickrateKeyframe.newInstance(20.0f, interpEaseInOut));
+        }
+        return tr;
+    }
+
+    /** Converts an existing Timelapse track in-place between Hard (instant) and Soft Start/End! */
+    public static String convertTimelapseSoftness(TimelapseSpan sp, double softStartSec, double softEndSec) {
+        if (sp == null) return "Invalid timelapse";
+        if (!removeTimelapseTrack(sp.trackIndex)) {
+            return "Could not replace existing timelapse track";
+        }
+        return addTimelapseSpan(sp.startTick, sp.endTick, Math.max(0.5, sp.outputSec), softStartSec, softEndSec);
+    }
+
+    /** Deletes a single Timelapse track (instant TIMELAPSE or soft SPEED) by its scene track index. */
     @SuppressWarnings("unchecked")
     public static boolean removeTimelapseTrack(int trackIndex) {
         ensureResolved();
@@ -2296,7 +2677,7 @@ public final class FlashbackBridge {
             Object tr = tracks.get(trackIndex);
             Object kt = fTrackType.get(tr);
             String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
-            if (!"timelapse".equalsIgnoreCase(id)) return false;
+            if (!"timelapse".equalsIgnoreCase(id) && !"speed".equalsIgnoreCase(id)) return false;
             tracks.remove(trackIndex);
             mMarkDirty.invoke(es);
             removed = true;
@@ -2313,7 +2694,7 @@ public final class FlashbackBridge {
         return removed;
     }
 
-    /** Removes all TIMELAPSE tracks from the active scene. */
+    /** Removes all TIMELAPSE tracks and MCSM Soft Timelapse SPEED tracks from the active scene. */
     @SuppressWarnings("unchecked")
     public static int clearAllTimelapses() {
         ensureResolved();
@@ -2329,9 +2710,12 @@ public final class FlashbackBridge {
             java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
             if (tracks == null) return 0;
             for (int i = tracks.size() - 1; i >= 0; i--) {
-                Object kt = fTrackType.get(tracks.get(i));
+                Object tr = tracks.get(i);
+                Object kt = fTrackType.get(tr);
                 String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
-                if ("timelapse".equalsIgnoreCase(id)) {
+                String cname = fTrackCustomName.get(tr) == null ? "" : String.valueOf(fTrackCustomName.get(tr));
+                if ("timelapse".equalsIgnoreCase(id)
+                        || ("speed".equalsIgnoreCase(id) && cname.toLowerCase(java.util.Locale.ROOT).startsWith("timelapse"))) {
                     tracks.remove(i);
                     removed++;
                 }

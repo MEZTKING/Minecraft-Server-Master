@@ -84,6 +84,9 @@ public final class McsmPanel {
     private static int tlStartTick = -1;
     private static int tlEndTick = -1;
     private static double tlTargetSec = 15.0;
+    private static double tlSoftRampSec = 1.5;
+    private static boolean tlSoftStart = true;
+    private static boolean tlSoftEnd = true;
     private static Object tlTargetImStr = null;
     private static String tlStatusMsg = "";
     private static boolean tlStatusIsError = false;
@@ -91,6 +94,7 @@ public final class McsmPanel {
     private static java.util.List<String> live1xMutedTracks = java.util.Collections.emptyList();
     private static java.util.Map<String, Double> live1xSongStartVidSec = new java.util.LinkedHashMap<>();
     private static String live1xReplayUuid = "";
+    private static int live1xLastModCount = Integer.MIN_VALUE;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -3595,6 +3599,40 @@ public final class McsmPanel {
             ImGuiBridge.setImString(tlTargetImStr, formatTlTarget(tlTargetSec));
         }
 
+        // Soft Start / Soft End smooth cubic ramp controls (1.0x -> peak -> 1.0x)
+        ImGuiBridge.text("Soft ramp:");
+        double[] softPresets = {0.0, 0.8, 1.5, 2.5};
+        String[] softLabels = {"Off", "0.8s", "1.5s", "2.5s"};
+        for (int si = 0; si < softPresets.length; si++) {
+            ImGuiBridge.sameLine();
+            double sv = softPresets[si];
+            boolean sel = (sv == 0.0) ? (!tlSoftStart && !tlSoftEnd)
+                    : ((tlSoftStart || tlSoftEnd) && Math.abs(tlSoftRampSec - sv) < 0.1);
+            String slbl = (sel ? "[" + softLabels[si] + "]" : softLabels[si]) + "##tl_sr_" + si;
+            if (ImGuiBridge.smallButton(slbl)) {
+                if (sv == 0.0) {
+                    tlSoftStart = false;
+                    tlSoftEnd = false;
+                } else {
+                    tlSoftRampSec = sv;
+                    if (!tlSoftStart && !tlSoftEnd) {
+                        tlSoftStart = true;
+                        tlSoftEnd = true;
+                    }
+                }
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Soft Start##tl_ss", tlSoftStart)) {
+            tlSoftStart = !tlSoftStart;
+            if (tlSoftStart && tlSoftRampSec < 0.2) tlSoftRampSec = 1.5;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Soft End##tl_se", tlSoftEnd)) {
+            tlSoftEnd = !tlSoftEnd;
+            if (tlSoftEnd && tlSoftRampSec < 0.2) tlSoftRampSec = 1.5;
+        }
+
         // Custom user-typed output length (accepts e.g. "12", "7.5", "1:15", "90s", "1m30s")
         ImGuiBridge.setNextItemWidth(105f);
         if (ImGuiBridge.inputText("Custom length (e.g. 12.5 or 1:15)##tl_custom", tlTargetImStr)) {
@@ -3613,14 +3651,23 @@ public final class McsmPanel {
                 tlStatusIsError = true;
                 tlStatusMsg = "Scrub to start -> click 'Set TL Start', scrub to end -> click 'Set TL End' first!";
             } else {
-                String err = FlashbackBridge.addTimelapseSpan(tlStartTick, tlEndTick, tlTargetSec);
+                double sIn = tlSoftStart ? tlSoftRampSec : 0.0;
+                double sOut = tlSoftEnd ? tlSoftRampSec : 0.0;
+                String err = FlashbackBridge.addTimelapseSpan(tlStartTick, tlEndTick, tlTargetSec, sIn, sOut);
                 if (!err.isEmpty()) {
                     tlStatusIsError = true;
                     tlStatusMsg = err;
                 } else {
+                    boolean hasAnySong = doc != null && doc.songs != null && !doc.songs.isEmpty();
+                    if (hasAnySong && !live1xPreviewOn) {
+                        startLive1xPreview(doc);
+                    } else if (live1xPreviewOn) {
+                        live1xLastModCount = Integer.MIN_VALUE;
+                    }
+                    String softDesc = (sIn > 0.05 || sOut > 0.05) ? " (Soft Start/End)" : "";
                     tlStatusIsError = false;
-                    tlStatusMsg = String.format(Locale.ROOT, "Added %s timelapse (%s -> %s)! Normal 1x resumes right after.",
-                            formatTlTarget(tlTargetSec), fmtTick(tlStartTick), fmtTick(tlEndTick));
+                    tlStatusMsg = String.format(Locale.ROOT, "Added %s%s timelapse (%s -> %s)! Normal 1x resumes automatically.",
+                            formatTlTarget(tlTargetSec), softDesc, fmtTick(tlStartTick), fmtTick(tlEndTick));
                     camKeyToast = tlStatusMsg;
                     camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
                     tlStartTick = -1;
@@ -3637,20 +3684,48 @@ public final class McsmPanel {
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Clear all TLs")) {
                 int n = FlashbackBridge.clearAllTimelapses();
+                live1xLastModCount = Integer.MIN_VALUE;
                 tlStatusIsError = false;
                 tlStatusMsg = "Cleared " + n + " timelapse track(s).";
             }
             for (int i = 0; i < spans.size(); i++) {
                 FlashbackBridge.TimelapseSpan sp = spans.get(i);
-                ImGuiBridge.text(String.format(Locale.ROOT, "  #%d  %s -> %s  (%.1fs => %.1fs | %.1fx)",
-                        i + 1, fmtTick(sp.startTick), fmtTick(sp.endTick), sp.replaySec, sp.outputSec, sp.speedFactor));
+                boolean isFake1x = !sp.isSoft && sp.speedFactor >= 0.95 && sp.speedFactor <= 1.05;
+                String spdInfo = sp.isSoft
+                        ? String.format(Locale.ROOT, "%.1fx peak | %s", sp.peakSpeedFactor, sp.styleNote)
+                        : String.format(Locale.ROOT, "%.1fx", sp.speedFactor);
+                ImGuiBridge.text(String.format(Locale.ROOT, "  #%d  %s -> %s  (%.1fs => %.1fs | %s)",
+                        i + 1, fmtTick(sp.startTick), fmtTick(sp.endTick), sp.replaySec, sp.outputSec, spdInfo));
+                if (isFake1x) {
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.textColored(1.0f, 0.82f, 0.35f, 1.0f, "(1x filler - no longer needed!)");
+                }
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Go##tl_go_" + i)) {
                     FlashbackBridge.goToTick(sp.startTick);
                 }
+                if (!isFake1x) {
+                    ImGuiBridge.sameLine();
+                    String convLbl = (sp.isSoft ? "Make Instant" : "Make Soft") + "##tl_conv_" + i;
+                    if (ImGuiBridge.smallButton(convLbl)) {
+                        double rampBase = Math.max(0.5, tlSoftRampSec);
+                        boolean useS = tlSoftStart || !tlSoftEnd;
+                        boolean useE = tlSoftEnd || !tlSoftStart;
+                        double cIn = sp.isSoft ? 0.0 : (useS ? rampBase : 0.0);
+                        double cOut = sp.isSoft ? 0.0 : (useE ? rampBase : 0.0);
+                        String cerr = FlashbackBridge.convertTimelapseSoftness(sp, cIn, cOut);
+                        live1xLastModCount = Integer.MIN_VALUE;
+                        tlStatusIsError = !cerr.isEmpty();
+                        tlStatusMsg = cerr.isEmpty()
+                                ? ("Converted timelapse #" + (i + 1) + (sp.isSoft ? " to Instant linear" : " to Soft Start/End!"))
+                                : cerr;
+                        break;
+                    }
+                }
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Del##tl_del_" + i)) {
                     FlashbackBridge.removeTimelapseTrack(sp.trackIndex);
+                    live1xLastModCount = Integer.MIN_VALUE;
                     tlStatusIsError = false;
                     tlStatusMsg = "Removed timelapse #" + (i + 1);
                     break;
@@ -4299,25 +4374,36 @@ public final class McsmPanel {
         ImGuiBridge.endChild();
     }
 
-    private static void startLive1xPreview(SidecarData.PanelDoc doc) {
-        if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
+    private static void refreshLive1xSongStarts(SidecarData.PanelDoc doc) {
+        if (doc == null || doc.songs == null) return;
         int[] expRange = FlashbackBridge.exportRange();
-        java.util.List<String> trackNames = new java.util.ArrayList<>();
         live1xSongStartVidSec.clear();
         for (SidecarData.MusicConfig s : doc.songs) {
             if (s == null) continue;
             String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
-            trackNames.add(tr);
             int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
             int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : expRange[0];
             live1xSongStartVidSec.put(s.id, FlashbackBridge.videoSecondsAt(sTick));
         }
+        live1xLastModCount = FlashbackBridge.editorModCount();
+    }
+
+    private static void startLive1xPreview(SidecarData.PanelDoc doc) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
+        java.util.List<String> trackNames = new java.util.ArrayList<>();
+        for (SidecarData.MusicConfig s : doc.songs) {
+            if (s == null) continue;
+            String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+            trackNames.add(tr);
+        }
+        refreshLive1xSongStarts(doc);
         live1xMutedTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
         FlashbackBridge.stopFlashbackAudio();
         live1xReplayUuid = FlashbackBridge.currentReplayUuid() != null ? FlashbackBridge.currentReplayUuid() : "";
         live1xPreviewOn = true;
+        live1xLastModCount = FlashbackBridge.editorModCount();
         tlStatusIsError = false;
-        tlStatusMsg = "1x Export Preview ON — press P to hear your exact 1.0x exported music through all timelapses!";
+        tlStatusMsg = "1x Export Preview ON — press P to hear your exact 1.0x exported music through all timelapses & normal gaps!";
         camKeyToast = "1x Export Music Preview ON — press P to play!";
         camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
     }
@@ -4333,12 +4419,17 @@ public final class McsmPanel {
         }
         live1xSongStartVidSec.clear();
         live1xReplayUuid = "";
+        live1xLastModCount = Integer.MIN_VALUE;
     }
 
     private static void tickLive1xPreview(SidecarData.PanelDoc doc, boolean paused, double videoSec) {
         if (doc == null || doc.songs == null || doc.songs.isEmpty()) {
             MusicPlayer.stopAndUnload();
             return;
+        }
+        int curMod = FlashbackBridge.editorModCount();
+        if (curMod != live1xLastModCount) {
+            refreshLive1xSongStarts(doc);
         }
         // Pick the song active at the current real output video second
         SidecarData.MusicConfig active = null;
