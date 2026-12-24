@@ -26,6 +26,9 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Live `Preview 1x Music (Exact Export Sound)` & Song-End Locator for Timelapses (`mcsm-link 0.8.24` — `MusicPlayer.java`, `FlashbackBridge.java`, `McsmPanel.java`)**:
+    - Added 1-click **`Preview 1x Music`** right in `Timelapse Studio` and `Music & Beats`: temporarily mutes Flashback's sped-up timeline audio track and plays your exact pre-rendered MCSM song WAV locked to Flashback's real post-timelapse output-video clock (`videoSecondsAt`), so pressing **`P`** lets you hear 100% what your exported MP4 will sound like through every timelapse before exporting!
+    - Added live **`Song '<name>' ends at replay tick MM:SS`** readout with **`Jump to Song End`** and **`Set Out = Song End`** (`tickAtVideoSeconds` binary search across Flashback's `RealTimeMapping`) so you know exactly where your music finishes across all timelapses.
   - **Fixed `+ Add Timelapse` Freeze & Added Custom Output Length Input (`mcsm-link 0.8.23` — `FlashbackBridge.java`, `McsmPanel.java`)**:
     - Fixed the `StampedLock` re-entrancy deadlock when calling `updateRealtimeMappingsIfNeeded()` while holding `EditorState.acquireWrite()` in `addTimelapseSpan`, `removeTimelapseTrack`, and `clearAllTimelapses` — adding/deleting timelapses is now instant (< 1 ms, zero freeze).
     - Added a **`Custom length`** text input box in `Timelapse Studio` accepting any custom duration (`12`, `7.5`, `45s`, `1:15`, `1m30s`) synced live with the presets and `-1s`/`+1s` nudges.

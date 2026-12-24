@@ -221,4 +221,61 @@ public final class MusicPlayer {
             }
         }
     }
+
+    /**
+     * Plays a pre-rendered MCSM {@code timeline_file} WAV (which already has offset, volume, EQ,
+     * fades &amp; ducks baked in) locked to Flashback's exact post-timelapse {@code videoSec} clock so
+     * you hear 100% what your exported MP4 will sound like straight through every timelapse!
+     */
+    public static void updateRealTimePreview(String wavPath, double songStartVideoSec,
+                                             boolean paused, boolean exporting, double videoSec) {
+        if (wavPath == null || wavPath.isEmpty() || exporting) {
+            if (clip != null && clip.isRunning()) pauseClip();
+            return;
+        }
+        enabled = true;
+        ensureLoaded(wavPath);
+        synchronized (MusicPlayer.class) {
+            if (clip == null || !clip.isOpen()) return;
+            long now = System.nanoTime();
+            if (paused) {
+                if (clip.isRunning()) clip.stop();
+                lastVideoSec = videoSec;
+                lastProgressNanos = now;
+                return;
+            }
+            double songSec = videoSec - songStartVideoSec;
+            if (songSec < 0.0 || (clipDurationSec > 0.0 && songSec >= clipDurationSec - 0.05)) {
+                if (clip.isRunning()) clip.stop();
+                lastVideoSec = videoSec;
+                lastProgressNanos = now;
+                return;
+            }
+            double dv = lastVideoSec >= 0.0 ? (videoSec - lastVideoSec) : 0.0;
+            boolean jumped = lastVideoSec >= 0.0 && (dv < -0.05 || dv > 0.65);
+            if (Math.abs(dv) > 0.001) {
+                lastProgressNanos = now;
+            }
+            lastVideoSec = videoSec;
+            if (clip.isRunning() && now - lastProgressNanos > 450_000_000L) {
+                clip.stop();
+                return;
+            }
+            applyGain(1.0f); // timeline_file already has exact MCSM volume, EQ, fades & ducks baked in!
+            long targetUs = Math.max(0L, Math.min(clip.getMicrosecondLength() - 1000L, (long) (songSec * 1_000_000.0)));
+            long curUs = clip.getMicrosecondPosition();
+            long driftUs = Math.abs(targetUs - curUs);
+            if (!clip.isRunning()) {
+                clip.setMicrosecondPosition(targetUs);
+                clip.start();
+                lastSeekNanos = now;
+            } else if (jumped || (driftUs > 450_000L && now - lastSeekNanos > 750_000_000L)) {
+                clip.stop();
+                clip.flush();
+                clip.setMicrosecondPosition(targetUs);
+                clip.start();
+                lastSeekNanos = now;
+            }
+        }
+    }
 }

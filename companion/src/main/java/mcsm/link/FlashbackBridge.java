@@ -2395,6 +2395,20 @@ public final class FlashbackBridge {
         return touched;
     }
 
+    /** Binary-searches Flashback's RealTimeMapping to find which replay tick corresponds to {@code targetVideoSec}. */
+    public static int tickAtVideoSeconds(double targetVideoSec) {
+        int lo = 0;
+        int hi = Math.max(0, totalTicks());
+        if (hi <= 0 || targetVideoSec <= 0.0) return 0;
+        if (targetVideoSec >= videoSecondsAt(hi)) return hi;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (videoSecondsAt(mid) < targetVideoSec) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     public static String capabilitiesSummary() {
         ensureResolved();
         return "UI: " + (ImGuiBridge.isReady() ? "ok" : "off")

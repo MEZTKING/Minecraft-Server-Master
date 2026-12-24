@@ -87,6 +87,10 @@ public final class McsmPanel {
     private static Object tlTargetImStr = null;
     private static String tlStatusMsg = "";
     private static boolean tlStatusIsError = false;
+    private static boolean live1xPreviewOn = false;
+    private static java.util.List<String> live1xMutedTracks = java.util.Collections.emptyList();
+    private static java.util.Map<String, Double> live1xSongStartVidSec = new java.util.LinkedHashMap<>();
+    private static String live1xReplayUuid = "";
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -195,6 +199,7 @@ public final class McsmPanel {
         try {
             if (!ImGuiBridge.ensureInit()) return;
             if (!FlashbackBridge.isReplayOpen()) {
+                stopLive1xPreview();
                 MusicPlayer.stopAndUnload();
                 return;
             }
@@ -202,12 +207,20 @@ public final class McsmPanel {
             WorldCaptionManager.flushIfNeeded();
 
             SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+            String curUid = FlashbackBridge.currentReplayUuid();
+            if (live1xPreviewOn && curUid != null && !curUid.equals(live1xReplayUuid)) {
+                stopLive1xPreview();
+            }
             double tick = FlashbackBridge.partialTick();
             double videoSec = FlashbackBridge.videoSecondsAt(tick);
-            // If Flashback's own timeline has an enabled AUDIO track, mute MCSM's separate player to avoid double audio
-            boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
             boolean exportingNow = FlashbackBridge.isExporting();
-            MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), exportingNow, videoSec);
+            if (live1xPreviewOn && !exportingNow) {
+                tickLive1xPreview(doc, FlashbackBridge.isPaused(), videoSec);
+            } else {
+                // If Flashback's own timeline has an enabled AUDIO track, mute MCSM's separate player to avoid double audio
+                boolean fbHasAudio = FlashbackBridge.hasTimelineAudio();
+                MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), exportingNow, videoSec);
+            }
             pollPendingExportStatus(doc, exportingNow);
 
             // Global True MCSM Undo / Redo hotkeys: Alt+Z (Undo), Alt+Y or Alt+Shift+Z (Redo)
@@ -1252,6 +1265,14 @@ public final class McsmPanel {
                 : (tlNow.isEmpty() ? "Timelapse Studio" : ("Timelapse Studio (" + tlNow.size() + ")"));
         if (ImGuiBridge.button(tlBtnLbl)) {
             showTimelapseStudio = !showTimelapseStudio;
+        }
+        if (!songs.isEmpty() && (!tlNow.isEmpty() || live1xPreviewOn)) {
+            ImGuiBridge.sameLine();
+            String pvLbl = live1xPreviewOn ? "[Stop 1x Preview]" : "Preview 1x Music";
+            if (ImGuiBridge.button(pvLbl)) {
+                if (live1xPreviewOn) stopLive1xPreview();
+                else startLive1xPreview(doc);
+            }
         }
         MusicHandoff.Payload handoff = MusicHandoff.loadCached();
         if (handoff != null) {
@@ -3641,6 +3662,49 @@ public final class McsmPanel {
         }
 
         ExportHelper.Config ecfg = ExportHelper.loadConfig();
+        // Live 1.0x Export Preview toggle + exact Song-End tick locator across all timelapses!
+        boolean hasSongs = doc != null && doc.songs != null && !doc.songs.isEmpty();
+        if (hasSongs) {
+            if (ImGuiBridge.button(live1xPreviewOn ? "[Stop 1x Preview]##tl_pv" : "Preview 1x Music (Exact Export Sound)##tl_pv")) {
+                if (live1xPreviewOn) stopLive1xPreview();
+                else startLive1xPreview(doc);
+            }
+            if (live1xPreviewOn) {
+                ImGuiBridge.sameLine();
+                ImGuiBridge.textColored(0.45f, 0.95f, 0.60f, 1.0f,
+                        "PLAYING AT 1.0x EXPORT SPEED — press P to preview! (" + MusicPlayer.getStatusText() + ")");
+            }
+            SidecarData.MusicConfig selSong = findSelectedSong(doc.songs);
+            if (selSong != null) {
+                String trName = (selSong.track_name == null || selSong.track_name.isEmpty()) ? "mcsm music" : selSong.track_name;
+                int[] sTicks = FlashbackBridge.getAudioTicksForTrack(trName);
+                int sStartTick = (sTicks != null && sTicks.length > 0) ? sTicks[0] : expRange[0];
+                double sStartVid = live1xPreviewOn && live1xSongStartVidSec.containsKey(selSong.id)
+                        ? live1xSongStartVidSec.get(selSong.id)
+                        : FlashbackBridge.videoSecondsAt(sStartTick);
+                double songDur = (selSong.clip_length > 0.1)
+                        ? selSong.clip_length
+                        : (selSong.duration != null && selSong.duration > 0.1
+                            ? Math.max(0.1, selSong.duration - selSong.offset) : 0.0);
+                if (songDur > 0.1) {
+                    int endTick = FlashbackBridge.tickAtVideoSeconds(sStartVid + songDur);
+                    ImGuiBridge.textColored(0.85f, 0.90f, 1.0f, 1.0f,
+                            String.format(Locale.ROOT, "Song '%s' (%s real) ends at replay tick %s",
+                                    selSong.name.length() > 26 ? selSong.name.substring(0, 25) + "..." : selSong.name,
+                                    fmtSecDec(songDur), fmtTick(endTick)));
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Jump to Song End##tl_jend")) {
+                        FlashbackBridge.goToTick(endTick);
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Set Out = Song End##tl_oend")) {
+                        FlashbackBridge.setExportRange(-1, endTick);
+                        tlStatusIsError = false;
+                        tlStatusMsg = "Set Export Out (O) to exact Song End @ " + fmtTick(endTick) + "!";
+                    }
+                }
+            }
+        }
         ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f,
                 ecfg.timelapse_safe_music
                         ? "1x Music Lock: ON — exporting from the Export tab mixes your songs at pure 1.0x speed through all timelapses!"
@@ -4235,10 +4299,73 @@ public final class McsmPanel {
         ImGuiBridge.endChild();
     }
 
+    private static void startLive1xPreview(SidecarData.PanelDoc doc) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
+        int[] expRange = FlashbackBridge.exportRange();
+        java.util.List<String> trackNames = new java.util.ArrayList<>();
+        live1xSongStartVidSec.clear();
+        for (SidecarData.MusicConfig s : doc.songs) {
+            if (s == null) continue;
+            String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+            trackNames.add(tr);
+            int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
+            int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : expRange[0];
+            live1xSongStartVidSec.put(s.id, FlashbackBridge.videoSecondsAt(sTick));
+        }
+        live1xMutedTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
+        FlashbackBridge.stopFlashbackAudio();
+        live1xReplayUuid = FlashbackBridge.currentReplayUuid() != null ? FlashbackBridge.currentReplayUuid() : "";
+        live1xPreviewOn = true;
+        tlStatusIsError = false;
+        tlStatusMsg = "1x Export Preview ON — press P to hear your exact 1.0x exported music through all timelapses!";
+        camKeyToast = "1x Export Music Preview ON — press P to play!";
+        camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
+    }
+
+    private static void stopLive1xPreview() {
+        if (!live1xPreviewOn && live1xMutedTracks.isEmpty()) return;
+        live1xPreviewOn = false;
+        MusicPlayer.setEnabled(false);
+        MusicPlayer.stopAndUnload();
+        if (!live1xMutedTracks.isEmpty()) {
+            FlashbackBridge.setAudioTracksEnabled(live1xMutedTracks, true);
+            live1xMutedTracks = java.util.Collections.emptyList();
+        }
+        live1xSongStartVidSec.clear();
+        live1xReplayUuid = "";
+    }
+
+    private static void tickLive1xPreview(SidecarData.PanelDoc doc, boolean paused, double videoSec) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty()) {
+            MusicPlayer.stopAndUnload();
+            return;
+        }
+        // Pick the song active at the current real output video second
+        SidecarData.MusicConfig active = null;
+        double activeStart = 0.0;
+        for (SidecarData.MusicConfig s : doc.songs) {
+            if (s == null) continue;
+            double st = live1xSongStartVidSec.getOrDefault(s.id, 0.0);
+            if (videoSec >= st - 0.05 && (active == null || st >= activeStart)) {
+                active = s;
+                activeStart = st;
+            }
+        }
+        if (active == null) {
+            active = doc.songs.get(0);
+            activeStart = live1xSongStartVidSec.getOrDefault(active.id, 0.0);
+        }
+        String wav = (active.timeline_file != null && !active.timeline_file.isBlank()) ? active.timeline_file
+                : ((active.wav != null && !active.wav.isBlank()) ? active.wav : active.file);
+        MusicPlayer.updateRealTimePreview(wav, activeStart, paused, false, videoSec);
+    }
+
     private static void triggerManagedExport(SidecarData.PanelDoc doc, ExportHelper.Config cfg,
                                              java.nio.file.Path outPath, int startTick, int endTick,
                                              SidecarData.MusicConfig handoffSong, double[] handoffInfo,
                                              boolean queueOnly) {
+        // Restore timeline audio tracks cleanly if 1x live preview was active before export
+        stopLive1xPreview();
         // Save any unsaved caption/music/HUD edits before exporting
         WorldCaptionManager.saveNow();
 

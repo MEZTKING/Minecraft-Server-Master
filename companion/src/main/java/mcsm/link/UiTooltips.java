@@ -63,6 +63,11 @@ public final class UiTooltips {
         EXACT.put("Set TL End", "Mark the current playhead position as the end of your new timelapse.");
         EXACT.put("+ Add Timelapse", "Create a clean independent Flashback Timelapse track for Start -> End at your chosen output length (normal 1x speed resumes automatically after it!).");
         EXACT.put("Clear all TLs", "Remove all Timelapse tracks from this replay.");
+        EXACT.put("Preview 1x Music", "Hear your song at exact 1.0x exported pitch & tempo straight through all timelapses while pressing P in Flashback (temporarily mutes Flashback's sped-up audio track).");
+        EXACT.put("Preview 1x Music (Exact Export Sound)", "Hear your song at exact 1.0x exported pitch & tempo straight through all timelapses while pressing P in Flashback (temporarily mutes Flashback's sped-up audio track).");
+        EXACT.put("[Stop 1x Preview]", "Stop 1x live preview and restore Flashback's timeline audio track.");
+        EXACT.put("Jump to Song End", "Jump the playhead to the exact replay tick where this song finishes after accounting for all timelapses!");
+        EXACT.put("Set Out = Song End", "Set Flashback's Export Out (O) marker to the exact replay tick where this song finishes (accounting for all timelapses!).");
         EXACT.put("Lock Music 1x through timelapses (lossless post-mux)", "Recommended whenever you have timelapses/speedups: Flashback exports clean video without speeding up your music, then MCSM losslessly mixes your songs at pure 1.0x speed straight onto the MP4!");
         EXACT.put("Del", "Delete this song or caption item (Alt+Z to undo).");
         EXACT.put("Go", "Jump the Flashback playhead directly to where this item starts.");
