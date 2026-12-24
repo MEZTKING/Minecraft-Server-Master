@@ -892,6 +892,9 @@ public class McsmLink implements ClientModInitializer {
         Path outPath = Path.of(job.outputPath);
         String jobName = outPath.getFileName().toString().replaceAll("\\.[^.]+$", "");
 
+        ExportHelper.Config ecfg = ExportHelper.loadConfig();
+        McsmPanel.prepareMusicTracksForExport(job.recordAudio, ecfg.auto_enable_music_tracks);
+
         String err = job.queueOnly
                 ? FlashbackBridge.enqueueDirectExport(jobName, outPath,
                         job.width, job.height, sTick, eTick,

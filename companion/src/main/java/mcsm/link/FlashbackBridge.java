@@ -2737,6 +2737,48 @@ public final class FlashbackBridge {
     }
 
     /**
+     * Enables or disables every Flashback {@code AUDIO} track (that has at least one keyframe) on
+     * the active scene, returning how many tracks changed state.
+     */
+    @SuppressWarnings("unchecked")
+    public static int setAllAudioTracksEnabled(boolean enabled) {
+        ensureResolved();
+        if (mAcquireWrite == null || fSceneTracks == null) return 0;
+        Object es = editorState();
+        if (es == null) return 0;
+        int changed = 0;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return 0;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return 0;
+            for (Object tr : tracks) {
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!"audio".equalsIgnoreCase(id)) continue;
+                java.util.Map<?, ?> kfs = (java.util.Map<?, ?>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.isEmpty()) continue;
+                boolean cur = fTrackEnabled.getBoolean(tr);
+                if (cur != enabled) {
+                    fTrackEnabled.setBoolean(tr, enabled);
+                    changed++;
+                }
+            }
+            if (changed > 0) {
+                mMarkDirty.invoke(es);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return changed;
+    }
+
+    /**
      * Temporarily enables or disables named AUDIO tracks on Flashback's timeline (used by
      * Timelapse-Safe 1x Music Export so Flashback renders clean video without sped-up music).
      */

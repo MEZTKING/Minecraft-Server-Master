@@ -12,6 +12,7 @@
     "FlashbackMenuMixin",
     "FlashbackInputMixin",
     "FlashbackAudioPopupMixin",
+    "FlashbackExportAudioMixin",
     "FlashbackInventoryCrashFixMixin",
     "FlashbackRealTimeMappingFixMixin",
     "ReplaySummaryMixin",

@@ -4157,12 +4157,26 @@ public final class McsmPanel {
             ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
                     "[!] MCSM song volume is 0% (muted) — check Music & Beats tab");
         } else if (stats.disabledAudioTracks > 0 && stats.enabledAudioTracks == 0) {
-            ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
-                    "[!] Timeline audio track is hidden/disabled!");
+            if (cfg.record_audio && cfg.auto_enable_music_tracks) {
+                ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                        "[OK] Audio: ON · " + (cfg.stereo_audio ? "Stereo" : "Mono") + " AAC ("
+                                + stats.disabledAudioTracks + " muted music track(s) will auto-enable on export)");
+            } else {
+                ImGuiBridge.textColored(1.0f, 0.75f, 0.30f, 1.0f,
+                        "[!] " + stats.disabledAudioTracks + " timeline audio track(s) hidden/disabled (auto-enable is OFF)");
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Enable now##exp_ena_aud")) {
+                stopLive1xPreview();
+                FlashbackBridge.setAllAudioTracksEnabled(true);
+            }
         } else if (cfg.record_audio) {
             String audioInfo = stats.enabledAudioTracks > 0
                     ? (stats.enabledAudioTracks + " timeline track(s) + game sound")
                     : "game sound";
+            if (stats.disabledAudioTracks > 0 && cfg.auto_enable_music_tracks) {
+                audioInfo += " (+" + stats.disabledAudioTracks + " muted auto-ON)";
+            }
             ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
                     "[OK] Audio: ON · " + (cfg.stereo_audio ? "Stereo" : "Mono") + " AAC (" + audioInfo + ")");
         } else {
@@ -4265,6 +4279,11 @@ public final class McsmPanel {
         ImGuiBridge.separator();
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "4. EXPORT CLIP");
 
+        if (ImGuiBridge.checkbox("Auto-enable music timelines on export##exp_auto_ena_aud", cfg.auto_enable_music_tracks)) {
+            cfg.auto_enable_music_tracks = !cfg.auto_enable_music_tracks;
+            ExportHelper.saveConfig(cfg);
+        }
+
         boolean hasTimeWarp = FlashbackBridge.hasTimelapseOrSpeedKeyframes();
         java.util.List<FlashbackBridge.TimelapseSpan> expTimelapses = FlashbackBridge.listTimelapses();
         if (hasMcsmSongs || hasTimeWarp) {
@@ -4334,6 +4353,7 @@ public final class McsmPanel {
             }
         }
         if (ImGuiBridge.smallButton("Sync & Open Flashback Export Dialog")) {
+            prepareMusicTracksForExport(cfg.record_audio, cfg.auto_enable_music_tracks);
             FlashbackBridge.syncFlashbackExportDefaults(
                     cfg.width, cfg.height, cfg.fps, cfg.bitrate_mbps,
                     cfg.record_audio, cfg.stereo_audio, cfg.no_gui, cfg.ssaa, cfg.reset_rng,
@@ -4451,12 +4471,33 @@ public final class McsmPanel {
         MusicPlayer.updateRealTimePreview(wav, activeStart, paused, false, videoSec);
     }
 
+    /**
+     * Stops live 1x preview and automatically turns ON all disabled/muted Flashback AUDIO timeline
+     * tracks before exporting (unless {@code autoEnableMusicTracks} or {@code recordAudio} is OFF).
+     */
+    public static void prepareMusicTracksForExport(boolean recordAudio, boolean autoEnableMusicTracks) {
+        stopLive1xPreview();
+        if (recordAudio && autoEnableMusicTracks) {
+            int enabled = FlashbackBridge.setAllAudioTracksEnabled(true);
+            if (enabled > 0) {
+                camKeyToast = "Auto-enabled " + enabled + " music timeline track(s) for export";
+                camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+            }
+        }
+    }
+
+    /** Called by {@code FlashbackExportAudioMixin} whenever Flashback's native Export dialog opens. */
+    public static void onBeforeNativeExportDialog() {
+        ExportHelper.Config cfg = ExportHelper.loadConfig();
+        prepareMusicTracksForExport(cfg.record_audio, cfg.auto_enable_music_tracks);
+    }
+
     private static void triggerManagedExport(SidecarData.PanelDoc doc, ExportHelper.Config cfg,
                                              java.nio.file.Path outPath, int startTick, int endTick,
                                              SidecarData.MusicConfig handoffSong, double[] handoffInfo,
                                              boolean queueOnly) {
-        // Restore timeline audio tracks cleanly if 1x live preview was active before export
-        stopLive1xPreview();
+        // Automatically turn ON all muted/disabled music timeline tracks unless user explicitly opted out
+        prepareMusicTracksForExport(cfg.record_audio, cfg.auto_enable_music_tracks);
         // Save any unsaved caption/music/HUD edits before exporting
         WorldCaptionManager.saveNow();
 

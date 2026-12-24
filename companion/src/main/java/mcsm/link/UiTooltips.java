@@ -72,6 +72,8 @@ public final class UiTooltips {
         EXACT.put("[Stop 1x Preview]", "Stop 1x live preview and restore Flashback's timeline audio track.");
         EXACT.put("Jump to Song End", "Jump the playhead to the exact replay tick where this song finishes after accounting for all timelapses!");
         EXACT.put("Set Out = Song End", "Set Flashback's Export Out (O) marker to the exact replay tick where this song finishes (accounting for all timelapses!).");
+        EXACT.put("Auto-enable music timelines on export", "ON by default: automatically turns ON any hidden/muted Flashback music timeline tracks before exporting (including via File -> Export to video). Uncheck only if you want muted music tracks to stay silent in the export.");
+        EXACT.put("Enable now", "Re-enable all hidden/muted Flashback timeline audio tracks right now.");
         EXACT.put("Lock Music 1x through timelapses (lossless post-mux)", "Recommended whenever you have timelapses/speedups: Flashback exports clean video without speeding up your music, then MCSM losslessly mixes your songs at pure 1.0x speed straight onto the MP4!");
         EXACT.put("Del", "Delete this song or caption item (Alt+Z to undo).");
         EXACT.put("Go", "Jump the Flashback playhead directly to where this item starts.");
