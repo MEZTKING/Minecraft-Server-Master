@@ -596,45 +596,46 @@ public final class MusicLibrary {
                 }
                 cmd.add("-i"); cmd.add(tr.path);
                 cmd.add("-t"); cmd.add("18");
+                cmd.add("-vn");
                 cmd.add("-ac"); cmd.add("2");
                 cmd.add("-ar"); cmd.add("44100");
-                cmd.add("-f"); cmd.add("wav");
+                cmd.add("-acodec"); cmd.add("pcm_s16le");
+                cmd.add("-f"); cmd.add("s16le");
                 cmd.add("pipe:1");
 
-                Process proc = new ProcessBuilder(cmd).start();
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+                Process proc = pb.start();
                 previewProc = proc;
-                byte[] wavBytes = proc.getInputStream().readAllBytes();
+                byte[] pcmBytes = proc.getInputStream().readAllBytes();
                 proc.waitFor();
                 previewProc = null;
                 if (gen != PREVIEW_GEN.get()) return;
-                if (wavBytes.length < 64) {
+                int alignedLen = (pcmBytes.length / 4) * 4;
+                if (alignedLen < 4096) {
                     previewStatus = "Could not decode preview";
                     previewBusy = false;
                     return;
                 }
-                try (AudioInputStream raw = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wavBytes))) {
-                    AudioFormat base = raw.getFormat();
-                    AudioFormat pcm = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED, base.getSampleRate(),
-                            16, base.getChannels(), base.getChannels() * 2, base.getSampleRate(), false);
-                    try (AudioInputStream dec = AudioSystem.getAudioInputStream(pcm, raw)) {
-                        Clip clip = AudioSystem.getClip();
-                        clip.open(dec);
-                        if (gen != PREVIEW_GEN.get()) { clip.close(); return; }
-                        applyPreviewGain(clip, previewVolumePct);
-                        clip.addLineListener(ev -> {
-                            if (ev.getType() == javax.sound.sampled.LineEvent.Type.STOP) {
-                                if (previewClip == clip) {
-                                    previewStatus = "";
-                                    previewTrackPath = "";
-                                }
-                            }
-                        });
-                        previewClip = clip;
-                        previewBusy = false;
-                        previewStatus = "Playing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "");
-                        clip.start();
+                AudioFormat pcm = new AudioFormat(44100.0f, 16, 2, true, false);
+                Clip clip = AudioSystem.getClip();
+                clip.open(pcm, pcmBytes, 0, alignedLen);
+                if (gen != PREVIEW_GEN.get()) { clip.close(); return; }
+                applyPreviewGain(clip, previewVolumePct);
+                clip.addLineListener(ev -> {
+                    if (ev.getType() == javax.sound.sampled.LineEvent.Type.STOP) {
+                        if (previewClip == clip) {
+                            previewClip = null;
+                            previewStatus = "";
+                            previewTrackPath = "";
+                        }
+                        try { clip.close(); } catch (Throwable ignored) {}
                     }
-                }
+                });
+                previewClip = clip;
+                previewBusy = false;
+                previewStatus = "Playing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "");
+                clip.start();
             } catch (Throwable t) {
                 if (gen == PREVIEW_GEN.get()) {
                     previewStatus = "Preview failed: " + t.getMessage();

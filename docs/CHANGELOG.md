@@ -26,6 +26,8 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Fixed In-Game Music Library Preview Playback (`mcsm-link 0.8.21` — `MusicLibrary.java`)**:
+    - Fixed `Preview failed: Audio data < 0` when clicking `Play` / `Drop` inside Flashback's floating Music Library (piped `ffmpeg -f wav` wrote an unseekable `0xFFFFFFFF` chunk header that Java's `AudioSystem` rejected). Switched to direct raw signed 16-bit PCM (`-f s16le` → `Clip.open(pcm, bytes, 0, len)`) with stderr discarded and automatic `Clip.close()` on stop.
   - **Live Flashback → Master Plan Music Range & Duration Sync (`mcsm/masterplan.py`, `mcsm/gui.py`)**:
     - `compute_timeline` now automatically resolves linked Flashback edits (by UUID, exact title, or date + fuzzy title for newly opened Moments) and pulls real Flashback cut durations (`export_sec` or actual Flashback audio cut `song_end_sec - song_start_sec`) and exact edited song ranges (`⚡ 0:00→2:02`), automatically cascading all downstream song splits (`↪ 2:02→2:24`, …) across the Act.
     - Added **`🔄 Sync from Flashback`** on the Master Plan footer to persist real Flashback durations, cut ranges, songs, links, and export status back into the plan JSON, and upgraded **`Refresh`** and switching onto the Master Plan tab to live-rescan Flashback Studio from disk automatically.
