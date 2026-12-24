@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import queue
 import re
@@ -189,6 +190,8 @@ BUTTON_TIPS = {
     "Sync clips folder": "Import all numbered .mp4 clips from this montage's organized clips folder (01_, 02_, ...) in 1 click without duplicates.",
     "Open clips folder": "Open this montage's organized clips folder straight in Explorer (creates it if needed).",
     "Guide & Hotkeys": "Open the built-in 4-step Montage Workflow guide, Flashback camera setup steps, and all hotkeys.",
+    "↩ Undo": "Undo your last change in Master Plan, Montage, Find Moments, or Flashback Studio (Ctrl+Z).",
+    "↪ Redo": "Redo the last undone change (Ctrl+Y or Ctrl+Shift+Z).",
     "🌙 Dark mode": "Switch Minecraft Server Master to Dark Mode (saved automatically for next launch).",
     "☀ Light mode": "Switch Minecraft Server Master back to Light Mode (saved automatically for next launch).",
     "Import Discord JSON…": "Import a DiscordChatExporter or browser-captured Discord .json export and download/save all screenshots locally into this world's Discord timeline archive.",
@@ -511,6 +514,11 @@ class App(ttk.Frame):
         self.history = None                   # running HistoryMap, if any
         self.history_stack = contextlib.ExitStack()
         self.history_url: str | None = None
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._undo_replaying: bool = False
+        self._mp_snaps: dict[str, dict] = {}
+        self._mon_snaps: dict[str, dict] = {}
         root.title(f"{APP_NAME} {version_string()}")
         sw = max(1024, root.winfo_screenwidth())
         sh = max(720, root.winfo_screenheight())
@@ -533,6 +541,10 @@ class App(ttk.Frame):
         self._light_theme = ttk.Style(root).theme_use()
         self.dark_mode = False
         root.bind_class("Toplevel", "<Map>", self._on_toplevel_map, add="+")
+        for _seq in ("<Control-z>", "<Control-Z>"):
+            root.bind_all(_seq, self._on_key_undo, add="+")
+        for _seq in ("<Control-y>", "<Control-Y>", "<Control-Shift-Z>", "<Control-Shift-z>"):
+            root.bind_all(_seq, self._on_key_redo, add="+")
         if bool(_upd_theme.load_settings().get("dark_mode", False)):
             self._apply_theme(True, save=False)
         self.after(100, self._poll)
@@ -681,9 +693,308 @@ class App(ttk.Frame):
         ttk.Button(row, text="Guide & Hotkeys", command=self._show_guide).pack(side="right")
         self.theme_btn = ttk.Button(row, text="🌙 Dark mode", command=self._toggle_dark_mode)
         self.theme_btn.pack(side="right", padx=(0, 6))
+        self.redo_btn = ttk.Button(row, text="↪ Redo", command=self._app_redo, state="disabled")
+        self.redo_btn.pack(side="right", padx=(0, 4))
+        self.undo_btn = ttk.Button(row, text="↩ Undo", command=self._app_undo, state="disabled")
+        self.undo_btn.pack(side="right", padx=(0, 4))
         self.upd_available = None
         if updater.current()["installed"] and updater.check_due(settings):
             self.after(3000, lambda: self._upd_check(manual=False))
+
+    # ------------------------------------------------------------------ app-wide undo / redo
+    def _is_text_focus(self, widget) -> bool:
+        if widget is None:
+            return False
+        try:
+            cls = widget.winfo_class()
+        except Exception:
+            return False
+        if cls in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox"):
+            return True
+        if cls in ("TCombobox", "Combobox"):
+            try:
+                st = str(widget.cget("state"))
+                if "readonly" not in st:
+                    return True
+            except Exception:
+                return True
+        return False
+
+    def _on_key_undo(self, ev=None):
+        w = getattr(ev, "widget", None) or self.root.focus_get()
+        if w is not None:
+            try:
+                if w.winfo_toplevel() is not self.root:
+                    return None
+            except Exception:
+                pass
+            if self._is_text_focus(w):
+                return None
+        if self._undo_stack:
+            self._app_undo()
+            return "break"
+        return None
+
+    def _on_key_redo(self, ev=None):
+        w = getattr(ev, "widget", None) or self.root.focus_get()
+        if w is not None:
+            try:
+                if w.winfo_toplevel() is not self.root:
+                    return None
+            except Exception:
+                pass
+            if self._is_text_focus(w):
+                return None
+        if self._redo_stack:
+            self._app_redo()
+            return "break"
+        return None
+
+    def _refresh_undo_buttons(self) -> None:
+        ub = getattr(self, "undo_btn", None)
+        rb = getattr(self, "redo_btn", None)
+        if ub is not None and ub.winfo_exists():
+            ub.configure(state="normal" if self._undo_stack else "disabled")
+        if rb is not None and rb.winfo_exists():
+            rb.configure(state="normal" if self._redo_stack else "disabled")
+
+    def _push_undo(self, entry: dict) -> None:
+        if self._undo_replaying:
+            return
+        self._undo_stack.append(entry)
+        if len(self._undo_stack) > 80:
+            self._undo_stack = self._undo_stack[-80:]
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
+
+    def _set_undo_feedback(self, kind: str, msg: str) -> None:
+        if kind.startswith("mp_") and hasattr(self, "mp_status_var"):
+            self.mp_status_var.set(msg)
+        elif kind.startswith("mon_") and hasattr(self, "mon_status_var"):
+            self.mon_status_var.set(msg)
+        elif kind.startswith("vid_") and hasattr(self, "vid_status_var"):
+            self.vid_status_var.set(msg)
+        if hasattr(self, "upd_msg_var") and not getattr(self, "upd_available", None):
+            self.upd_msg_var.set(msg)
+
+    @staticmethod
+    def _snap_sig(obj: dict) -> str:
+        clean = {k: v for k, v in obj.items() if k != "updated_at"}
+        return json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
+
+    def _mp_sync_undo_snapshot(self, label: str = "Master Plan edit") -> None:
+        import copy as _copy
+        plan = getattr(self, "mp_current", None)
+        if not plan or not plan.get("id"):
+            return
+        pid = plan["id"]
+        if self._undo_replaying:
+            self._mp_snaps[pid] = _copy.deepcopy(plan)
+            return
+        prev = self._mp_snaps.get(pid)
+        if prev is None:
+            self._mp_snaps[pid] = _copy.deepcopy(plan)
+            return
+        if self._snap_sig(prev) != self._snap_sig(plan):
+            cur_copy = _copy.deepcopy(plan)
+            # Build a helpful human-readable summary of what changed
+            if prev.get("name") != plan.get("name"):
+                desc = f"Rename plan → '{plan.get('name')}'"
+            elif bool(prev.get("locked")) != bool(plan.get("locked")):
+                desc = "Lock Order" if plan.get("locked") else "Unlock Order"
+            elif len(prev.get("items") or []) != len(plan.get("items") or []):
+                desc = f"Master Plan shots ({len(prev.get('items') or [])} → {len(plan.get('items') or [])})"
+            elif (prev.get("acts") or []) != (plan.get("acts") or []):
+                desc = f"Manage Acts ({len(plan.get('acts') or [])} custom)"
+            else:
+                desc = label or "Master Plan edit"
+            self._push_undo({
+                "kind": "mp_plan",
+                "label": desc[:72],
+                "plan_id": pid,
+                "before": prev,
+                "after": cur_copy,
+            })
+            self._mp_snaps[pid] = cur_copy
+
+    def _mon_sync_undo_snapshot(self, label: str = "Montage edit") -> None:
+        import copy as _copy
+        proj = getattr(self, "mon_current", None)
+        if not proj or not proj.get("id"):
+            return
+        pid = proj["id"]
+        if self._undo_replaying:
+            self._mon_snaps[pid] = _copy.deepcopy(proj)
+            return
+        prev = self._mon_snaps.get(pid)
+        if prev is None:
+            self._mon_snaps[pid] = _copy.deepcopy(proj)
+            return
+        if self._snap_sig(prev) != self._snap_sig(proj):
+            cur_copy = _copy.deepcopy(proj)
+            self._push_undo({
+                "kind": "mon_proj",
+                "label": (label or "Montage edit")[:72],
+                "proj_id": pid,
+                "before": prev,
+                "after": cur_copy,
+            })
+            self._mon_snaps[pid] = cur_copy
+
+    def _apply_undo_entry(self, entry: dict, *, direction: str) -> None:
+        import copy as _copy
+        kind = entry.get("kind", "")
+        self._undo_replaying = True
+        try:
+            if kind == "mp_plan":
+                from . import masterplan as mp_mod
+                state = _copy.deepcopy(entry["before"] if direction == "undo" else entry["after"])
+                mp_mod.save_plan(state)
+                self._mp_snaps[state["id"]] = _copy.deepcopy(state)
+                self.mp_current = state
+                self._mp_refresh_list(select_id=state["id"])
+            elif kind == "mp_delete":
+                from . import masterplan as mp_mod
+                plans = entry.get("plans") or []
+                if direction == "undo":
+                    for p in plans:
+                        p_copy = _copy.deepcopy(p)
+                        mp_mod.save_plan(p_copy)
+                        self._mp_snaps[p_copy["id"]] = _copy.deepcopy(p_copy)
+                    first_id = plans[0]["id"] if plans else None
+                    self._mp_refresh_list(select_id=first_id)
+                else:
+                    cur_id = self.mp_current["id"] if self.mp_current else ""
+                    del_ids = {p["id"] for p in plans}
+                    for p in plans:
+                        mp_mod.delete_plan(p["id"])
+                        self._mp_snaps.pop(p["id"], None)
+                    if cur_id in del_ids:
+                        self.mp_current = None
+                    self._mp_refresh_list()
+            elif kind == "mon_proj":
+                from . import montage as mo
+                state = _copy.deepcopy(entry["before"] if direction == "undo" else entry["after"])
+                mo.save_project(state)
+                self._mon_snaps[state["id"]] = _copy.deepcopy(state)
+                self.mon_current = state
+                self._mon_refresh_list(select_id=state["id"])
+            elif kind == "mon_delete":
+                from . import montage as mo
+                proj = entry.get("proj")
+                if proj:
+                    if direction == "undo":
+                        p_copy = _copy.deepcopy(proj)
+                        mo.save_project(p_copy)
+                        self._mon_snaps[p_copy["id"]] = _copy.deepcopy(p_copy)
+                        self._mon_refresh_list(select_id=p_copy["id"])
+                    else:
+                        if self.mon_current and self.mon_current.get("id") == proj["id"]:
+                            self.mon_current = None
+                        mo.delete_project(proj["id"])
+                        self._mon_snaps.pop(proj["id"], None)
+                        self._mon_refresh_list()
+            elif kind == "fm_triage":
+                if self.data is not None:
+                    from . import moments as mo
+                    hl_store, tri_store = mo.world_stores(self.data)
+                    mid = entry["moment_id"]
+                    target = entry["before"] if direction == "undo" else entry["after"]
+                    self.fm_triage_map = tri_store.set(mid, target)
+                    if target == "keep":
+                        span = entry.get("span")
+                        if span and mid not in self.fm_kept_ids:
+                            try:
+                                hl_store.put(
+                                    {"title": entry.get("title") or mid, "start": span[0], "end": span[1], "moment": mid},
+                                    players=entry.get("players"),
+                                )
+                                self.fm_kept_ids.add(mid)
+                            except ValueError:
+                                pass
+                    else:
+                        if mid in self.fm_kept_ids:
+                            for h in hl_store.list():
+                                if h.get("moment") == mid:
+                                    hl_store.delete(h["id"])
+                            self.fm_kept_ids.discard(mid)
+                    self._fm_apply_filter()
+                    if hasattr(self, "fm_tree") and self.fm_tree.exists(mid):
+                        self.fm_tree.selection_set(mid)
+                        self.fm_tree.see(mid)
+                        self._fm_on_select()
+            elif kind == "vid_seq":
+                from . import fbpanel
+                val = int(entry["before"] if direction == "undo" else entry["after"])
+                res = fbpanel.set_sequence_order(
+                    entry["flashback"], entry["uuid"], val,
+                    name=entry.get("name", ""), file=entry.get("file", ""), copy=entry.get("copy", ""),
+                )
+                key = f"{entry['flashback']}|{entry['uuid']}"
+                pick = next((r for r in getattr(self, "fb_panel_rows", []) if f"{r['flashback']}|{r['uuid']}" == key), None)
+                if pick is not None:
+                    pick["seq_order"] = res["seq_order"]
+                    pick["seq_label"] = res["seq_label"]
+                    if hasattr(self, "vid_seq_var"):
+                        self.vid_seq_var.set(str(res["seq_order"]))
+                    if hasattr(self, "fb_panel_tree") and self.fb_panel_tree.exists(key):
+                        self.fb_panel_tree.item(key, values=self._vid_row_values(pick))
+            elif kind == "vid_note":
+                from . import fbpanel
+                st_obj = entry["before"] if direction == "undo" else entry["after"]
+                fbpanel.set_note(
+                    entry["flashback"], entry["uuid"],
+                    note=st_obj.get("note", ""), status=st_obj.get("status", ""),
+                    name=entry.get("name", ""), file=entry.get("file", ""), copy=entry.get("copy", ""),
+                )
+                key = f"{entry['flashback']}|{entry['uuid']}"
+                pick = next((r for r in getattr(self, "fb_panel_rows", []) if f"{r['flashback']}|{r['uuid']}" == key), None)
+                if pick is not None:
+                    pick["note"] = st_obj.get("note", "")
+                    pick["status"] = st_obj.get("status", "")
+                    if getattr(self, "_vid_active_key", None) == key and hasattr(self, "vid_note_txt"):
+                        self.vid_note_txt.delete("1.0", "end")
+                        if pick["note"]:
+                            self.vid_note_txt.insert("1.0", pick["note"])
+                        if hasattr(self, "vid_note_status_var"):
+                            self.vid_note_status_var.set(pick["status"])
+                        self._vid_note_dirty = False
+                        if hasattr(self, "vid_note_saved_var"):
+                            self.vid_note_saved_var.set("Saved ✓")
+                    if hasattr(self, "fb_panel_tree") and self.fb_panel_tree.exists(key):
+                        self.fb_panel_tree.item(key, values=self._vid_row_values(pick))
+        finally:
+            self._undo_replaying = False
+
+    def _app_undo(self) -> None:
+        if not self._undo_stack:
+            return
+        entry = self._undo_stack.pop()
+        try:
+            self._apply_undo_entry(entry, direction="undo")
+        except Exception as exc:
+            self._undo_stack.append(entry)
+            messagebox.showerror(APP_NAME, f"Undo failed: {exc}")
+            self._refresh_undo_buttons()
+            return
+        self._redo_stack.append(entry)
+        self._refresh_undo_buttons()
+        self._set_undo_feedback(entry.get("kind", ""), f"↩ Undid: {entry.get('label') or 'last change'}")
+
+    def _app_redo(self) -> None:
+        if not self._redo_stack:
+            return
+        entry = self._redo_stack.pop()
+        try:
+            self._apply_undo_entry(entry, direction="redo")
+        except Exception as exc:
+            self._redo_stack.append(entry)
+            messagebox.showerror(APP_NAME, f"Redo failed: {exc}")
+            self._refresh_undo_buttons()
+            return
+        self._undo_stack.append(entry)
+        self._refresh_undo_buttons()
+        self._set_undo_feedback(entry.get("kind", ""), f"↪ Redid: {entry.get('label') or 'change'}")
 
     def _on_toplevel_map(self, ev) -> None:
         w = getattr(ev, "widget", None)
@@ -884,8 +1195,9 @@ class App(ttk.Frame):
                    "    and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!).\n"
                    "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 30m  |  Stereo AAC  |  SSAA off\n"),
             ("h2", "Why are there TWO Undo / Redo shortcuts?\n"),
-            ("key", "  Ctrl + Z / Ctrl + Y"), ("", "  Undoes/redoes FLASHBACK keyframes (Camera, FOV, Speed, etc.)\n"),
-            ("key", "  Alt + Z  / Alt + Y "), ("", "  True MCSM Undo/Redo (audio cuts, splits, volume, 3D/2D texts, HUD!)\n"),
+            ("key", "  Desktop App Ctrl+Z / Ctrl+Y"), ("", "  Undoes/redoes MCSM edits (Master Plan, Acts, Montage, Triage, Sequence & Notes!)\n"),
+            ("key", "  Flashback Ctrl+Z / Ctrl+Y  "), ("", "  Undoes/redoes FLASHBACK keyframes (Camera, FOV, Speed, etc.)\n"),
+            ("key", "  Flashback Alt+Z  / Alt+Y   "), ("", "  True in-game MCSM Undo/Redo (audio cuts, splits, volume, 3D/2D texts, HUD!)\n"),
             ("h2", "Text cut off by cave walls or blocks?\n"),
             ("",   "  • Tick 'In front of blocks' (keeps 3D text in world, renders over all blocks!)\n"
                    "  • OR click '+ On-screen (2D)' / switch Display to 'On Screen (2D)' for crisp screen text.\n"),
@@ -3195,6 +3507,7 @@ class App(ttk.Frame):
 
     def _vid_set_seq(self, pick: dict, val: int, *, quiet: bool = False) -> None:
         from . import fbpanel
+        old_val = int(pick.get("seq_order") or 0)
         val = max(0, min(999, int(val or 0)))
         try:
             res = fbpanel.set_sequence_order(
@@ -3205,6 +3518,18 @@ class App(ttk.Frame):
             if not quiet:
                 messagebox.showerror(APP_NAME, f"Could not save sequence number: {exc}")
             return
+        if old_val != res["seq_order"]:
+            self._push_undo({
+                "kind": "vid_seq",
+                "label": f"Sequence #{old_val} → #{res['seq_order']} ({pick['name'][:28]})",
+                "flashback": pick["flashback"],
+                "uuid": pick["uuid"],
+                "name": pick["name"],
+                "file": pick["file"],
+                "copy": pick["copy"],
+                "before": old_val,
+                "after": res["seq_order"],
+            })
         pick["seq_order"] = res["seq_order"]
         pick["seq_label"] = res["seq_label"]
         if hasattr(self, "vid_seq_var"):
@@ -3363,6 +3688,8 @@ class App(ttk.Frame):
         pick = next((r for r in self.fb_panel_rows if f"{r['flashback']}|{r['uuid']}" == key), None)
         if not pick or not hasattr(self, "vid_note_txt"):
             return
+        old_note = pick.get("note") or ""
+        old_status = pick.get("status") or ""
         note_val = self.vid_note_txt.get("1.0", "end-1c").strip()
         status_val = self.vid_note_status_var.get().strip()
         try:
@@ -3375,6 +3702,18 @@ class App(ttk.Frame):
             if not quiet:
                 messagebox.showerror(APP_NAME, f"Could not save note: {exc}")
             return
+        if old_note != note_val or old_status != status_val:
+            self._push_undo({
+                "kind": "vid_note",
+                "label": f"Replay note/status ({pick['name'][:28]})",
+                "flashback": pick["flashback"],
+                "uuid": pick["uuid"],
+                "name": pick["name"],
+                "file": pick["file"],
+                "copy": pick["copy"],
+                "before": {"note": old_note, "status": old_status},
+                "after": {"note": note_val, "status": status_val},
+            })
         pick["note"] = note_val
         pick["status"] = status_val
         self._vid_note_dirty = False
@@ -8911,7 +9250,20 @@ class App(ttk.Frame):
         cur = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
         if m["id"] in self.fm_kept_ids and not cur:
             cur = "keep"
+        prev_status = cur or None
         nxt = None if (status is None or cur == status) else status
+        if prev_status != nxt:
+            span = m.get("clip") or [m["start"], m["end"]]
+            self._push_undo({
+                "kind": "fm_triage",
+                "label": f"Mark {nxt or 'Clear'}: {(m.get('title') or m['id'])[:32]}",
+                "moment_id": m["id"],
+                "title": m.get("title") or m["id"],
+                "span": list(span),
+                "players": list(m.get("players") or []),
+                "before": prev_status,
+                "after": nxt,
+            })
         self.fm_triage_map = tri_store.set(m["id"], nxt)
         if nxt == "keep":
             span = m.get("clip") or [m["start"], m["end"]]
@@ -10119,10 +10471,12 @@ class App(ttk.Frame):
         self._mp_render()
 
     def _mp_load_selected(self) -> None:
+        import copy as _copy
         from . import masterplan as mp_mod
         idx = self.mp_plan_combo.current()
         if 0 <= idx < len(self.mp_plans):
             self.mp_current = mp_mod.load_plan(self.mp_plans[idx]["id"])
+            self._mp_snaps[self.mp_current["id"]] = _copy.deepcopy(self.mp_current)
             self.mp_lock_var.set(bool(self.mp_current.get("locked")))
             if hasattr(self, "mp_act_filter_var"):
                 self.mp_act_filter_var.set("All acts")
@@ -10242,6 +10596,7 @@ class App(ttk.Frame):
         )
         self._mp_draw_arc()
         self._mp_on_select()
+        self._mp_sync_undo_snapshot(f"Master Plan '{plan.get('name') or 'plan'}'")
 
     def _mp_draw_arc(self) -> None:
         cv = getattr(self, "mp_arc_canvas", None)
@@ -10605,6 +10960,7 @@ class App(ttk.Frame):
             _reload()
 
         def _del_sel():
+            import copy as _copy
             sel = list(mtree.selection())
             if not sel:
                 return
@@ -10615,9 +10971,22 @@ class App(ttk.Frame):
                 parent=mwin,
             ):
                 return
+            deleted_plans = []
+            for pid in sel:
+                try:
+                    deleted_plans.append(_copy.deepcopy(mp_mod.load_plan(pid)))
+                except Exception:
+                    pass
             cur_id = self.mp_current["id"] if self.mp_current else ""
             for pid in sel:
                 mp_mod.delete_plan(pid)
+                self._mp_snaps.pop(pid, None)
+            if deleted_plans:
+                self._push_undo({
+                    "kind": "mp_delete",
+                    "label": f"Delete {len(deleted_plans)} Master Plan(s)",
+                    "plans": deleted_plans,
+                })
             if cur_id in sel:
                 self.mp_current = None
             self._mp_refresh_list()
@@ -11007,6 +11376,7 @@ class App(ttk.Frame):
         self.mp_status_var.set(f"Duplicated plan as '{p['name']}'.")
 
     def _mp_delete_plan(self) -> None:
+        import copy as _copy
         from . import masterplan as mp_mod
         if not self.mp_current:
             return
@@ -11016,7 +11386,14 @@ class App(ttk.Frame):
             "(Only deletes the plan checklist file — your Flashback edits, replays, videos & songs are untouched.)",
         ):
             return
-        mp_mod.delete_plan(self.mp_current["id"])
+        deleted = _copy.deepcopy(self.mp_current)
+        mp_mod.delete_plan(deleted["id"])
+        self._mp_snaps.pop(deleted["id"], None)
+        self._push_undo({
+            "kind": "mp_delete",
+            "label": f"Delete Master Plan '{deleted['name']}'",
+            "plans": [deleted],
+        })
         self.mp_current = None
         self._mp_refresh_list()
 
@@ -12230,10 +12607,12 @@ class App(ttk.Frame):
         self._mon_render_tables()
 
     def _mon_load_selected(self) -> None:
+        import copy as _copy
         from . import montage as mo
         idx = self.mon_proj_combo.current()
         if 0 <= idx < len(self.mon_projects):
             self.mon_current = mo.load_project(self.mon_projects[idx]["id"])
+            self._mon_snaps[self.mon_current["id"]] = _copy.deepcopy(self.mon_current)
             self._mon_render_tables()
 
     def _mon_render_tables(self) -> None:
@@ -12277,6 +12656,7 @@ class App(ttk.Frame):
         self.mon_status_var.set(
             f"{proj['name']}: {len(proj['clips'])} clip(s) ({exported_n} exported), {len(proj['songs'])} song(s)  •  Folder: {clips_dir}"
         )
+        self._mon_sync_undo_snapshot(f"Montage '{proj.get('name') or 'project'}'")
 
     def _mon_update_defaults(self) -> None:
         from . import montage as mo
@@ -12284,6 +12664,7 @@ class App(ttk.Frame):
             return
         self.mon_current["default_transition"] = self.mon_def_trans.get()
         mo.save_project(self.mon_current)
+        self._mon_sync_undo_snapshot(f"Default transition → {self.mon_current['default_transition']}")
 
     def _mon_new_project(self) -> None:
         from . import montage as mo
@@ -12308,13 +12689,21 @@ class App(ttk.Frame):
         ttk.Button(win, text="Create", command=ok).grid(row=2, column=1, padx=10, pady=10, sticky="e")
 
     def _mon_del_project(self) -> None:
+        import copy as _copy
         from . import montage as mo
         if not self.mon_current:
             return
         if not messagebox.askyesno(APP_NAME, f"Delete montage project '{self.mon_current['name']}'?\n\n"
                                              "(Only removes the project list — your videos, songs & replays are untouched.)"):
             return
-        mo.delete_project(self.mon_current["id"])
+        deleted = _copy.deepcopy(self.mon_current)
+        mo.delete_project(deleted["id"])
+        self._mon_snaps.pop(deleted["id"], None)
+        self._push_undo({
+            "kind": "mon_delete",
+            "label": f"Delete Montage '{deleted['name']}'",
+            "proj": deleted,
+        })
         self.mon_current = None
         self._mon_refresh_list()
 

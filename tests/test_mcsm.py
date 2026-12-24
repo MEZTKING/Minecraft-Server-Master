@@ -9585,3 +9585,112 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_app
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_app_undo_and_redo(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from mcsm import gui, masterplan as mp_mod, montage as mo
+
+        tmp = tempfile.mkdtemp()
+        old_mp = os.environ.get("MCSM_MASTER_PLANS_DIR")
+        old_local = os.environ.get("LOCALAPPDATA")
+        os.environ["MCSM_MASTER_PLANS_DIR"] = os.path.join(tmp, "plans")
+        os.environ["LOCALAPPDATA"] = tmp
+        try:
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    self.assertEqual(str(app.undo_btn.cget("state")), "disabled")
+                    self.assertEqual(str(app.redo_btn.cget("state")), "disabled")
+
+                    # Focus guard: editable text widgets keep native Ctrl+Z, readonly comboboxes & trees allow app Ctrl+Z
+                    ent = ttk.Entry(r_tk)
+                    ro_cb = ttk.Combobox(r_tk, state="readonly", values=["A", "B"])
+                    self.assertTrue(app._is_text_focus(ent))
+                    self.assertFalse(app._is_text_focus(ro_cb))
+                    self.assertFalse(app._is_text_focus(app.mp_tree))
+
+                    # 1. Master Plan edit -> Undo -> Redo
+                    p = mp_mod.create_plan(f"Undo Test Plan {'Dark' if dark else 'Light'}", year="2026", group="Draft")
+                    a = mp_mod.new_item(title="Shot A", act="Act I: Start", duration_sec=20)
+                    b = mp_mod.new_item(title="Shot B", act="Act I: Start", duration_sec=20)
+                    p["items"] = [a, b]
+                    mp_mod.save_plan(p)
+                    app._mp_refresh_list(select_id=p["id"])
+                    # Baseline snapshot seeded, no undo yet
+                    self.assertEqual(len(app._undo_stack), 0)
+
+                    # Edit 1: Add Act & bulk move Shot B into it
+                    mp_mod.add_act(app.mp_current, "Act II: Climax")
+                    mp_mod.move_items_to_act(app.mp_current, [b["id"]], "Act II: Climax")
+                    app._mp_render()
+                    self.assertEqual(len(app._undo_stack), 1)
+                    self.assertEqual(str(app.undo_btn.cget("state")), "normal")
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act II: Climax")
+
+                    # Edit 2: Rename Act
+                    mp_mod.rename_act(app.mp_current, "Act II: Climax", "Act II: Finale")
+                    app._mp_render()
+                    self.assertEqual(len(app._undo_stack), 2)
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act II: Finale")
+
+                    # Undo Edit 2 -> back to Act II: Climax
+                    app._app_undo()
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act II: Climax")
+                    self.assertEqual(str(app.redo_btn.cget("state")), "normal")
+
+                    # Undo Edit 1 -> back to Act I: Start & no Act II
+                    app._app_undo()
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act I: Start")
+                    self.assertNotIn("Act II: Climax", mp_mod.list_acts(app.mp_current))
+
+                    # Redo both -> back to Act II: Finale
+                    app._app_redo()
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act II: Climax")
+                    app._app_redo()
+                    self.assertEqual(app.mp_current["items"][1]["act"], "Act II: Finale")
+                    self.assertEqual(str(app.redo_btn.cget("state")), "disabled")
+
+                    # Delete plan undo & redo
+                    pid = app.mp_current["id"]
+                    import copy as _copy
+                    deleted_copy = _copy.deepcopy(app.mp_current)
+                    mp_mod.delete_plan(pid)
+                    app._mp_snaps.pop(pid, None)
+                    app._push_undo({"kind": "mp_delete", "label": "Delete test plan", "plans": [deleted_copy]})
+                    app.mp_current = None
+                    app._mp_refresh_list()
+                    self.assertFalse(any(x["id"] == pid for x in mp_mod.list_plans()))
+                    app._app_undo()
+                    self.assertTrue(any(x["id"] == pid for x in mp_mod.list_plans()))
+                    self.assertEqual(app.mp_current["id"], pid)
+                    app._app_redo()
+                    self.assertFalse(any(x["id"] == pid for x in mp_mod.list_plans()))
+
+                    # 2. Montage default transition & clip edit -> Undo -> Redo
+                    proj = mo.create_project("Undo Montage", year="2026")
+                    app._mon_refresh_list(select_id=proj["id"])
+                    app.mon_def_trans.set("cut")
+                    app._mon_update_defaults()
+                    self.assertEqual(app.mon_current["default_transition"], "cut")
+                    app._app_undo()
+                    self.assertEqual(app.mon_current["default_transition"], "fade")
+                    app._app_redo()
+                    self.assertEqual(app.mon_current["default_transition"], "cut")
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_mp is None:
+                os.environ.pop("MCSM_MASTER_PLANS_DIR", None)
+            else:
+                os.environ["MCSM_MASTER_PLANS_DIR"] = old_mp
+            if old_local is None:
+                os.environ.pop("LOCALAPPDATA", None)
+            else:
+                os.environ["LOCALAPPDATA"] = old_local
+            shutil.rmtree(tmp, ignore_errors=True)
