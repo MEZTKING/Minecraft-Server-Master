@@ -835,4 +835,139 @@ public final class AudioProcessor {
         double gain = Math.pow(10.0, neededDb / 20.0);
         return Math.round(Math.max(0.01, Math.min(1.0, gain)) * 10000.0) / 10000.0;
     }
+
+    /** A song clip to mux at pure 1.0x real-time speed onto an exported MP4 (immune to timelapses/speedups). */
+    public static final class RealTimeTrack {
+        public final Path wavPath;
+        public final double delaySec;      // real output-video timestamp where this track begins (>= 0)
+        public final double trimStartSec;  // real seconds to skip from start of wav if it began before export In
+
+        public RealTimeTrack(Path wavPath, double delaySec, double trimStartSec) {
+            this.wavPath = wavPath;
+            this.delaySec = Math.max(0.0, delaySec);
+            this.trimStartSec = Math.max(0.0, trimStartSec);
+        }
+    }
+
+    /**
+     * Losslessly muxes one or more already-processed 1.0x MCSM WAV tracks onto an exported Flashback MP4
+     * using {@code -c:v copy} (zero video re-encoding) so music plays at untouched 1.0x pitch and tempo
+     * straight through any number of timelapses or speed changes in the same video.
+     *
+     * @return {@code ""} on success, or an error description on failure.
+     */
+    public static String muxRealTimeMusicOntoMp4(Path mp4Path, List<RealTimeTrack> tracks, float gameAudioVolume) {
+        if (mp4Path == null || !Files.isRegularFile(mp4Path)) return "Exported MP4 not found";
+        List<RealTimeTrack> valid = new java.util.ArrayList<>();
+        if (tracks != null) {
+            for (RealTimeTrack rt : tracks) {
+                if (rt != null && rt.wavPath != null && Files.isRegularFile(rt.wavPath)) {
+                    valid.add(rt);
+                }
+            }
+        }
+        if (valid.isEmpty()) return "";
+        String ffmpeg = findFfmpeg();
+        if (ffmpeg == null) return "ffmpeg not found for 1x timelapse-safe music mux";
+
+        // Check if source MP4 actually has an audio stream (only needed if keeping game audio)
+        boolean includeGame = gameAudioVolume > 0.005f && mp4HasAudioStream(ffmpeg, mp4Path);
+
+        Path tmpOut = mp4Path.resolveSibling(mp4Path.getFileName().toString() + ".1xmusic.mp4");
+        try {
+            List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(ffmpeg);
+            cmd.add("-hide_banner");
+            cmd.add("-loglevel"); cmd.add("error");
+            cmd.add("-y");
+            cmd.add("-i"); cmd.add(mp4Path.toAbsolutePath().toString());
+            for (RealTimeTrack rt : valid) {
+                cmd.add("-i"); cmd.add(rt.wavPath.toAbsolutePath().toString());
+            }
+
+            StringBuilder fc = new StringBuilder();
+            List<String> mixLabels = new java.util.ArrayList<>();
+            if (includeGame) {
+                fc.append(String.format(java.util.Locale.ROOT,
+                        "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%.3f[ga];",
+                        Math.max(0.0f, Math.min(2.0f, gameAudioVolume))));
+                mixLabels.add("[ga]");
+            }
+            for (int i = 0; i < valid.size(); i++) {
+                RealTimeTrack rt = valid.get(i);
+                int inIdx = i + 1;
+                String lbl = "[m" + i + "]";
+                StringBuilder chain = new StringBuilder();
+                chain.append("[").append(inIdx).append(":a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo");
+                if (rt.trimStartSec > 0.01) {
+                    chain.append(String.format(java.util.Locale.ROOT, ",atrim=start=%.3f,asetpts=PTS-STARTPTS", rt.trimStartSec));
+                }
+                if (rt.delaySec > 0.01) {
+                    long ms = Math.round(rt.delaySec * 1000.0);
+                    chain.append(",adelay=").append(ms).append("|").append(ms);
+                }
+                chain.append(",apad").append(lbl).append(";");
+                fc.append(chain);
+                mixLabels.add(lbl);
+            }
+
+            String finalAudioLabel;
+            if (mixLabels.size() == 1) {
+                finalAudioLabel = mixLabels.get(0);
+                // Strip trailing semicolon for single-chain filtergraph
+                if (fc.length() > 0 && fc.charAt(fc.length() - 1) == ';') {
+                    fc.setLength(fc.length() - 1);
+                }
+            } else {
+                for (String ml : mixLabels) fc.append(ml);
+                fc.append("amix=inputs=").append(mixLabels.size())
+                        .append(":duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.97[aout]");
+                finalAudioLabel = "[aout]";
+            }
+
+            cmd.add("-filter_complex"); cmd.add(fc.toString());
+            cmd.add("-map"); cmd.add("0:v:0");
+            cmd.add("-map"); cmd.add(finalAudioLabel);
+            cmd.add("-c:v"); cmd.add("copy");
+            cmd.add("-c:a"); cmd.add("aac");
+            cmd.add("-b:a"); cmd.add("320k");
+            cmd.add("-ar"); cmd.add("48000");
+            cmd.add("-ac"); cmd.add("2");
+            cmd.add("-movflags"); cmd.add("+faststart");
+            cmd.add("-shortest");
+            cmd.add(tmpOut.toAbsolutePath().toString());
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            String errOut = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int code = proc.waitFor();
+            if (code != 0 || !Files.isRegularFile(tmpOut) || Files.size(tmpOut) < 4096L) {
+                try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+                return "1x music mux failed (ffmpeg " + code + "): " + errOut.trim();
+            }
+            try {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Throwable ignored) {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return "";
+        } catch (Throwable t) {
+            try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+            return "1x music mux error: " + t.getMessage();
+        }
+    }
+
+    private static boolean mp4HasAudioStream(String ffmpeg, Path mp4Path) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", mp4Path.toAbsolutePath().toString());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String info = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            p.waitFor();
+            return info.contains("Audio:");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 }

@@ -37,6 +37,9 @@ public final class FlashbackBridge {
     private static Field fTrackEnabled;
     private static Field fTrackCustomName;
     private static java.lang.reflect.Constructor<?> ctorAudioKeyframe;
+    private static java.lang.reflect.Constructor<?> ctorTimelapseKeyframe;
+    private static Field fTimelapseTicks;
+    private static Object timelapseKfTypeInstance;
     private static java.lang.reflect.Constructor<?> ctorKeyframeTrack;
     private static Method mAudioKfType;
     private static Method mKeyframeTypeId;
@@ -151,6 +154,13 @@ public final class FlashbackBridge {
                         Class<?> akfCls = Class.forName("com.moulberry.flashback.keyframe.impl.AudioKeyframe");
                         ctorAudioKeyframe = akfCls.getConstructor(Path.class);
                         mAudioKfType = akfCls.getMethod("keyframeType");
+                        try {
+                            Class<?> tkfCls = Class.forName("com.moulberry.flashback.keyframe.impl.TimelapseKeyframe");
+                            ctorTimelapseKeyframe = tkfCls.getConstructor(int.class);
+                            fTimelapseTicks = tkfCls.getField("ticks");
+                            Class<?> ttCls = Class.forName("com.moulberry.flashback.keyframe.types.TimelapseKeyframeType");
+                            timelapseKfTypeInstance = ttCls.getField("INSTANCE").get(null);
+                        } catch (Throwable ignored) {}
                         try {
                             Class<?> fam = Class.forName("com.moulberry.flashback.sound.FlashbackAudioManager");
                             mAudioStopAll = fam.getMethod("stopAll");
@@ -2105,6 +2115,278 @@ public final class FlashbackBridge {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
             return "Add to queue failed: " + (cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName());
         }
+    }
+
+    public static final class TimelapseSpan {
+        public final int trackIndex;
+        public final String trackName;
+        public final int startTick;
+        public final int endTick;
+        public final int outputTicks;
+        public final double outputSec;
+        public final double replaySec;
+        public final double speedFactor;
+
+        public TimelapseSpan(int trackIndex, String trackName, int startTick, int endTick, int outputTicks) {
+            this.trackIndex = trackIndex;
+            this.trackName = trackName;
+            this.startTick = startTick;
+            this.endTick = endTick;
+            this.outputTicks = outputTicks;
+            this.outputSec = outputTicks / 20.0;
+            this.replaySec = Math.max(0.05, (endTick - startTick) / 20.0);
+            this.speedFactor = this.outputSec > 0.01 ? (this.replaySec / this.outputSec) : 1.0;
+        }
+    }
+
+    /** Lists every active Timelapse span on the current Flashback scene (supports multiple timelapses in one video!). */
+    @SuppressWarnings("unchecked")
+    public static java.util.List<TimelapseSpan> listTimelapses() {
+        ensureResolved();
+        java.util.List<TimelapseSpan> out = new java.util.ArrayList<>();
+        if (mAcquireRead == null || fSceneTracks == null || fTimelapseTicks == null) return out;
+        Object es = editorState();
+        if (es == null) return out;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return out;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return out;
+            for (int ti = 0; ti < tracks.size(); ti++) {
+                Object tr = tracks.get(ti);
+                if (!fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!"timelapse".equalsIgnoreCase(id)) continue;
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.size() < 2) continue;
+                String cname = fTrackCustomName.get(tr) == null ? "" : String.valueOf(fTrackCustomName.get(tr));
+                java.util.List<java.util.Map.Entry<Integer, Object>> entries = new java.util.ArrayList<>(kfs.entrySet());
+                entries.sort(java.util.Map.Entry.comparingByKey());
+                for (int j = 0; j + 1 < entries.size(); j++) {
+                    int sT = entries.get(j).getKey();
+                    int eT = entries.get(j + 1).getKey();
+                    int v1 = fTimelapseTicks.getInt(entries.get(j).getValue());
+                    int v2 = fTimelapseTicks.getInt(entries.get(j + 1).getValue());
+                    int outT = v2 - v1;
+                    if (eT > sT && outT > 0) {
+                        out.add(new TimelapseSpan(ti, cname, sT, eT, outT));
+                    }
+                }
+            }
+            out.sort(java.util.Comparator.comparingInt(s -> s.startTick));
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    /** True if the active scene contains any enabled Timelapse span or Speed (tickrate) keyframes. */
+    @SuppressWarnings("unchecked")
+    public static boolean hasTimelapseOrSpeedKeyframes() {
+        ensureResolved();
+        if (mAcquireRead == null || fSceneTracks == null) return false;
+        Object es = editorState();
+        if (es == null) return false;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireRead.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return false;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return false;
+            for (Object tr : tracks) {
+                if (!fTrackEnabled.getBoolean(tr)) continue;
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                java.util.Map<?, ?> kfs = (java.util.Map<?, ?>) fTrackKeyframes.get(tr);
+                if (kfs == null || kfs.isEmpty()) continue;
+                if ("timelapse".equalsIgnoreCase(id) && kfs.size() >= 2) return true;
+                if ("speed".equalsIgnoreCase(id) && !kfs.isEmpty()) return true;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Adds an independent Timelapse span on its own Flashback TIMELAPSE track so you can have
+     * multiple timelapses in the same video without affecting normal-speed sections between them!
+     */
+    @SuppressWarnings("unchecked")
+    public static String addTimelapseSpan(int startTick, int endTick, double outputSec) {
+        ensureResolved();
+        if (ctorTimelapseKeyframe == null || timelapseKfTypeInstance == null || mAcquireWrite == null) {
+            return "Timelapse API not available in this Flashback version";
+        }
+        if (endTick <= startTick + 10) {
+            return "Timelapse End must be after Timelapse Start (at least 0.5s apart)";
+        }
+        if (outputSec < 0.5 || outputSec > 3600.0) {
+            return "Target timelapse duration must be between 0.5s and 3600s";
+        }
+        int outTicks = Math.max(10, (int) Math.round(outputSec * 20.0));
+        // Prevent overlapping timelapse spans (Flashback applies one tickrate per tick)
+        for (TimelapseSpan ex : listTimelapses()) {
+            if (startTick < ex.endTick && endTick > ex.startTick) {
+                return "Overlaps an existing timelapse! Move Start/End outside existing spans.";
+            }
+        }
+        Object es = editorState();
+        if (es == null) return "No Flashback editor state open";
+        long stamp = 0L;
+        try {
+            Object kfStart = ctorTimelapseKeyframe.newInstance(0);
+            Object kfEnd = ctorTimelapseKeyframe.newInstance(outTicks);
+            int idxNum = listTimelapses().size() + 1;
+            String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%.0fs)", idxNum, outputSec);
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return "No active scene";
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            Object tr = ctorKeyframeTrack.newInstance(timelapseKfTypeInstance);
+            fTrackCustomName.set(tr, tName);
+            fTrackEnabled.setBoolean(tr, true);
+            java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+            kfs.put(Math.max(0, startTick), kfStart);
+            kfs.put(Math.max(startTick + 10, endTick), kfEnd);
+            tracks.add(tr);
+            mMarkDirty.invoke(es);
+            if (mUpdateRealTimeMappings != null) {
+                try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+            }
+            return "";
+        } catch (Throwable t) {
+            return "Failed to add timelapse: " + t.getMessage();
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Deletes a single Timelapse track by its scene track index. */
+    @SuppressWarnings("unchecked")
+    public static boolean removeTimelapseTrack(int trackIndex) {
+        ensureResolved();
+        if (mAcquireWrite == null || fSceneTracks == null) return false;
+        Object es = editorState();
+        if (es == null) return false;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return false;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null || trackIndex < 0 || trackIndex >= tracks.size()) return false;
+            Object tr = tracks.get(trackIndex);
+            Object kt = fTrackType.get(tr);
+            String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+            if (!"timelapse".equalsIgnoreCase(id)) return false;
+            tracks.remove(trackIndex);
+            mMarkDirty.invoke(es);
+            if (mUpdateRealTimeMappings != null) {
+                try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Removes all TIMELAPSE tracks from the active scene. */
+    @SuppressWarnings("unchecked")
+    public static int clearAllTimelapses() {
+        ensureResolved();
+        if (mAcquireWrite == null || fSceneTracks == null) return 0;
+        Object es = editorState();
+        if (es == null) return 0;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return 0;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return 0;
+            int removed = 0;
+            for (int i = tracks.size() - 1; i >= 0; i--) {
+                Object kt = fTrackType.get(tracks.get(i));
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if ("timelapse".equalsIgnoreCase(id)) {
+                    tracks.remove(i);
+                    removed++;
+                }
+            }
+            if (removed > 0) {
+                mMarkDirty.invoke(es);
+                if (mUpdateRealTimeMappings != null) {
+                    try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+                }
+            }
+            return removed;
+        } catch (Throwable ignored) {
+            return 0;
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Temporarily enables or disables named AUDIO tracks on Flashback's timeline (used by
+     * Timelapse-Safe 1x Music Export so Flashback renders clean video without sped-up music).
+     */
+    @SuppressWarnings("unchecked")
+    public static java.util.List<String> setAudioTracksEnabled(java.util.Collection<String> trackNames, boolean enabled) {
+        ensureResolved();
+        java.util.List<String> touched = new java.util.ArrayList<>();
+        if (mAcquireWrite == null || fSceneTracks == null || trackNames == null || trackNames.isEmpty()) return touched;
+        Object es = editorState();
+        if (es == null) return touched;
+        long stamp = 0L;
+        try {
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return touched;
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null) return touched;
+            for (Object tr : tracks) {
+                Object kt = fTrackType.get(tr);
+                String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
+                if (!"audio".equalsIgnoreCase(id)) continue;
+                String cname = fTrackCustomName.get(tr) == null ? "" : String.valueOf(fTrackCustomName.get(tr));
+                if (trackNames.contains(cname)) {
+                    boolean cur = fTrackEnabled.getBoolean(tr);
+                    if (cur != enabled) {
+                        fTrackEnabled.setBoolean(tr, enabled);
+                        touched.add(cname);
+                    }
+                }
+            }
+            if (!touched.isEmpty()) {
+                mMarkDirty.invoke(es);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        return touched;
     }
 
     public static String capabilitiesSummary() {

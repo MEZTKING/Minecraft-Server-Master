@@ -68,6 +68,24 @@ public final class McsmPanel {
     private static java.nio.file.Path pendingExportPath = null;
     private static boolean pendingExportMarkSidecar = true;
     private static boolean sawExportRunning = false;
+    private static java.util.List<String> pendingMutedAudioTracks = java.util.Collections.emptyList();
+    private static java.util.List<AudioProcessor.RealTimeTrack> pendingRealTimeTracks = java.util.Collections.emptyList();
+    private static float pendingTimelapseGameVol = 0.0f;
+    private static volatile boolean postExportMuxing = false;
+    private static final java.util.concurrent.ExecutorService POST_MUX_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "mcsm-postmux");
+                t.setDaemon(true);
+                return t;
+            });
+
+    // Multi-Timelapse Studio state (allows multiple independent timelapses in one video!)
+    private static boolean showTimelapseStudio = false;
+    private static int tlStartTick = -1;
+    private static int tlEndTick = -1;
+    private static double tlTargetSec = 15.0;
+    private static String tlStatusMsg = "";
+    private static boolean tlStatusIsError = false;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -1226,6 +1244,14 @@ public final class McsmPanel {
             showMusicLibrary = !showMusicLibrary;
             if (!showMusicLibrary) MusicLibrary.stopPreview();
         }
+        ImGuiBridge.sameLine();
+        java.util.List<FlashbackBridge.TimelapseSpan> tlNow = FlashbackBridge.listTimelapses();
+        String tlBtnLbl = showTimelapseStudio
+                ? "Hide Timelapses"
+                : (tlNow.isEmpty() ? "Timelapse Studio" : ("Timelapse Studio (" + tlNow.size() + ")"));
+        if (ImGuiBridge.button(tlBtnLbl)) {
+            showTimelapseStudio = !showTimelapseStudio;
+        }
         MusicHandoff.Payload handoff = MusicHandoff.loadCached();
         if (handoff != null) {
             ImGuiBridge.sameLine();
@@ -1258,6 +1284,11 @@ public final class McsmPanel {
                 timelineAudioMsg = "Removed '" + m.name + "' from replay & timeline";
                 return;
             }
+        }
+
+        // Show Multi-Timelapse Studio whenever toggled open
+        if (showTimelapseStudio) {
+            drawTimelapseStudio(doc);
         }
 
         // Show full Music Library & Suggest browser whenever toggled open OR when no song is attached yet!
@@ -3483,6 +3514,116 @@ public final class McsmPanel {
         }
     }
 
+    private static void drawTimelapseStudio(SidecarData.PanelDoc doc) {
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.55f, 0.88f, 1.0f, 1.0f,
+                "TIMELAPSE STUDIO — MULTIPLE TIMELAPSES + 1.0x UNTOUCHED MUSIC");
+        int curTick = FlashbackBridge.currentTick();
+        int[] expRange = FlashbackBridge.exportRange();
+        double realExpSec = Math.max(0.0, FlashbackBridge.videoSecondsAt(expRange[1]) - FlashbackBridge.videoSecondsAt(expRange[0]));
+        double rawExpSec = Math.max(0.0, (expRange[1] - expRange[0]) / 20.0);
+
+        if (ImGuiBridge.smallButton("Set TL Start")) {
+            tlStartTick = curTick;
+            if (tlEndTick >= 0 && tlEndTick <= tlStartTick) tlEndTick = -1;
+            tlStatusIsError = false;
+            tlStatusMsg = "Timelapse Start set to " + fmtTick(tlStartTick);
+        }
+        ImGuiBridge.sameLine();
+        ImGuiBridge.textColored(0.95f, 0.90f, 0.55f, 1.0f, tlStartTick >= 0 ? fmtTick(tlStartTick) : "(unset)");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Set TL End")) {
+            tlEndTick = curTick;
+            tlStatusIsError = false;
+            tlStatusMsg = "Timelapse End set to " + fmtTick(tlEndTick);
+        }
+        ImGuiBridge.sameLine();
+        ImGuiBridge.textColored(0.95f, 0.90f, 0.55f, 1.0f, tlEndTick >= 0 ? fmtTick(tlEndTick) : "(unset)");
+
+        if (tlStartTick >= 0 && tlEndTick > tlStartTick + 10) {
+            double replaySpan = (tlEndTick - tlStartTick) / 20.0;
+            double spd = tlTargetSec > 0.1 ? (replaySpan / tlTargetSec) : 1.0;
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textColored(0.50f, 0.95f, 0.65f, 1.0f,
+                    String.format(Locale.ROOT, "-> %.1fs replay => %.0fs video (%.1fx)", replaySpan, tlTargetSec, spd));
+        }
+
+        ImGuiBridge.text("Output length:");
+        double[] presets = {5.0, 10.0, 15.0, 20.0, 30.0, 45.0};
+        for (double ps : presets) {
+            ImGuiBridge.sameLine();
+            boolean sel = Math.abs(tlTargetSec - ps) < 0.25;
+            String lbl = (sel ? "[" + (int) ps + "s]" : ((int) ps + "s")) + "##tl_p_" + (int) ps;
+            if (ImGuiBridge.smallButton(lbl)) tlTargetSec = ps;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("-1s##tl_dec")) tlTargetSec = Math.max(1.0, tlTargetSec - 1.0);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+1s##tl_inc")) tlTargetSec = Math.min(600.0, tlTargetSec + 1.0);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.button("+ Add Timelapse")) {
+            if (tlStartTick < 0 || tlEndTick < 0) {
+                tlStatusIsError = true;
+                tlStatusMsg = "Scrub to start -> click 'Set TL Start', scrub to end -> click 'Set TL End' first!";
+            } else {
+                String err = FlashbackBridge.addTimelapseSpan(tlStartTick, tlEndTick, tlTargetSec);
+                if (!err.isEmpty()) {
+                    tlStatusIsError = true;
+                    tlStatusMsg = err;
+                } else {
+                    tlStatusIsError = false;
+                    tlStatusMsg = String.format(Locale.ROOT, "Added %.0fs timelapse (%s -> %s)! Normal 1x resumes right after.",
+                            tlTargetSec, fmtTick(tlStartTick), fmtTick(tlEndTick));
+                    tlStartTick = -1;
+                    tlEndTick = -1;
+                }
+            }
+        }
+
+        java.util.List<FlashbackBridge.TimelapseSpan> spans = FlashbackBridge.listTimelapses();
+        if (!spans.isEmpty()) {
+            ImGuiBridge.textColored(0.45f, 0.95f, 0.60f, 1.0f,
+                    String.format(Locale.ROOT, "Active timelapses (%d)  |  Real export length: %s (from %s replay)",
+                            spans.size(), fmtSecDec(realExpSec), fmtSecDec(rawExpSec)));
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Clear all TLs")) {
+                int n = FlashbackBridge.clearAllTimelapses();
+                tlStatusIsError = false;
+                tlStatusMsg = "Cleared " + n + " timelapse track(s).";
+            }
+            for (int i = 0; i < spans.size(); i++) {
+                FlashbackBridge.TimelapseSpan sp = spans.get(i);
+                ImGuiBridge.text(String.format(Locale.ROOT, "  #%d  %s -> %s  (%.1fs => %.1fs | %.1fx)",
+                        i + 1, fmtTick(sp.startTick), fmtTick(sp.endTick), sp.replaySec, sp.outputSec, sp.speedFactor));
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Go##tl_go_" + i)) {
+                    FlashbackBridge.goToTick(sp.startTick);
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Del##tl_del_" + i)) {
+                    FlashbackBridge.removeTimelapseTrack(sp.trackIndex);
+                    tlStatusIsError = false;
+                    tlStatusMsg = "Removed timelapse #" + (i + 1);
+                    break;
+                }
+            }
+        } else {
+            ImGuiBridge.textColored(0.74f, 0.78f, 0.84f, 1.0f,
+                    "No timelapses yet — mark Start & End anywhere to add 1 or multiple timelapses in this clip!");
+        }
+
+        ExportHelper.Config ecfg = ExportHelper.loadConfig();
+        ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f,
+                ecfg.timelapse_safe_music
+                        ? "1x Music Lock: ON — exporting from the Export tab mixes your songs at pure 1.0x speed through all timelapses!"
+                        : "1x Music Lock: OFF — enable it in the Export tab to prevent music speeding up during timelapses.");
+        if (!tlStatusMsg.isEmpty()) {
+            if (tlStatusIsError) ImGuiBridge.textColored(1.0f, 0.45f, 0.35f, 1.0f, tlStatusMsg);
+            else ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, tlStatusMsg);
+        }
+        ImGuiBridge.separator();
+    }
+
     private static void pollPendingExportStatus(SidecarData.PanelDoc doc, boolean exportingNow) {
         if (pendingExportPath == null) return;
         if (exportingNow) {
@@ -3492,29 +3633,51 @@ public final class McsmPanel {
         if (!sawExportRunning) return;
         java.nio.file.Path donePath = pendingExportPath;
         boolean shouldMark = pendingExportMarkSidecar;
+        java.util.List<String> restoreTracks = pendingMutedAudioTracks;
+        java.util.List<AudioProcessor.RealTimeTrack> rtTracks = pendingRealTimeTracks;
+        float gameVol = pendingTimelapseGameVol;
         pendingExportPath = null;
         sawExportRunning = false;
+        pendingMutedAudioTracks = java.util.Collections.emptyList();
+        pendingRealTimeTracks = java.util.Collections.emptyList();
+
+        // Always restore any MCSM timeline audio tracks we temporarily muted for Timelapse-Safe 1x export
+        if (restoreTracks != null && !restoreTracks.isEmpty()) {
+            FlashbackBridge.setAudioTracksEnabled(restoreTracks, true);
+        }
+
         ExportHelper.invalidateFolderCache();
         try {
             if (java.nio.file.Files.isRegularFile(donePath) && java.nio.file.Files.size(donePath) > 4096L) {
-                long sz = java.nio.file.Files.size(donePath);
-                if (shouldMark && doc != null) {
-                    doc.status = "Exported";
-                    doc.exported_file = donePath.toAbsolutePath().toString();
-                    if (doc.seq_order <= 0) {
-                        int parsed = ExportHelper.parseLeadingNumber(donePath.getFileName().toString());
-                        if (parsed > 0) doc.seq_order = Math.min(999, parsed);
-                    }
-                    WorldCaptionManager.saveNow();
-                    ExportHelper.invalidateSequenceCache();
+                if (rtTracks != null && !rtTracks.isEmpty()) {
+                    postExportMuxing = true;
+                    exportStatusIsError = false;
+                    exportStatusMsg = "Mixing 1.0x real-time music onto " + donePath.getFileName() + " (lossless)...";
+                    camKeyToast = exportStatusMsg;
+                    camKeyToastUntilMs = System.currentTimeMillis() + 6000L;
+                    final SidecarData.PanelDoc finalDoc = doc;
+                    POST_MUX_EXECUTOR.submit(() -> {
+                        String muxErr = AudioProcessor.muxRealTimeMusicOntoMp4(donePath, rtTracks, gameVol);
+                        long finalSz = 0L;
+                        try { finalSz = java.nio.file.Files.size(donePath); } catch (Throwable ignored) {}
+                        final long szCopy = finalSz;
+                        net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                            postExportMuxing = false;
+                            ExportHelper.invalidateFolderCache();
+                            if (!muxErr.isEmpty()) {
+                                exportStatusIsError = true;
+                                exportStatusMsg = "Video exported, but " + muxErr;
+                                camKeyToast = exportStatusMsg;
+                                camKeyToastUntilMs = System.currentTimeMillis() + 7000L;
+                                return;
+                            }
+                            finalizeExportedClip(finalDoc, donePath, szCopy, shouldMark, true);
+                        });
+                    });
+                    return;
                 }
-                ExportHelper.Config cfg = ExportHelper.loadConfig();
-                exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
-                exportAllowOverwrite = false;
-                exportStatusIsError = false;
-                exportStatusMsg = "Exported OK: " + donePath.getFileName() + " (" + ExportHelper.formatBytes(sz) + ")!";
-                camKeyToast = exportStatusMsg;
-                camKeyToastUntilMs = System.currentTimeMillis() + 6000L;
+                long sz = java.nio.file.Files.size(donePath);
+                finalizeExportedClip(doc, donePath, sz, shouldMark, false);
             } else {
                 exportStatusIsError = true;
                 exportStatusMsg = "Export did not finish (cancelled or empty file) — replay status unchanged.";
@@ -3523,6 +3686,28 @@ public final class McsmPanel {
             exportStatusIsError = true;
             exportStatusMsg = "Could not verify exported file: " + t.getMessage();
         }
+    }
+
+    private static void finalizeExportedClip(SidecarData.PanelDoc doc, java.nio.file.Path donePath,
+                                             long sz, boolean shouldMark, boolean muxed1x) {
+        if (shouldMark && doc != null) {
+            doc.status = "Exported";
+            doc.exported_file = donePath.toAbsolutePath().toString();
+            if (doc.seq_order <= 0) {
+                int parsed = ExportHelper.parseLeadingNumber(donePath.getFileName().toString());
+                if (parsed > 0) doc.seq_order = Math.min(999, parsed);
+            }
+            WorldCaptionManager.saveNow();
+            ExportHelper.invalidateSequenceCache();
+        }
+        ExportHelper.Config cfg = ExportHelper.loadConfig();
+        exportClipNumber = ExportHelper.nextFreeNumber(cfg.active_folder);
+        exportAllowOverwrite = false;
+        exportStatusIsError = false;
+        String suffix = muxed1x ? " (1x music locked!)" : "";
+        exportStatusMsg = "Exported OK" + suffix + ": " + donePath.getFileName() + " (" + ExportHelper.formatBytes(sz) + ")!";
+        camKeyToast = exportStatusMsg;
+        camKeyToastUntilMs = System.currentTimeMillis() + 6500L;
     }
 
     private static double[] computeSongHandoffAtTick(SidecarData.PanelDoc doc, int exportStartTick, int exportEndTick,
@@ -3870,6 +4055,33 @@ public final class McsmPanel {
         ImGuiBridge.separator();
         ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "4. EXPORT CLIP");
 
+        boolean hasTimeWarp = FlashbackBridge.hasTimelapseOrSpeedKeyframes();
+        java.util.List<FlashbackBridge.TimelapseSpan> expTimelapses = FlashbackBridge.listTimelapses();
+        if (hasMcsmSongs || hasTimeWarp) {
+            String tlLockLbl = hasTimeWarp
+                    ? String.format(Locale.ROOT, "Lock Music 1x through timelapses (lossless post-mux) [%d TL detected]", expTimelapses.size())
+                    : "Lock Music 1x through timelapses (lossless post-mux)";
+            if (ImGuiBridge.checkbox(tlLockLbl + "##exp_tl_lock", cfg.timelapse_safe_music)) {
+                cfg.timelapse_safe_music = !cfg.timelapse_safe_music;
+                ExportHelper.saveConfig(cfg);
+            }
+            if (hasTimeWarp && hasMcsmSongs && cfg.timelapse_safe_music) {
+                ImGuiBridge.textColored(0.45f, 0.95f, 0.60f, 1.0f,
+                        "  [OK] Music stays pure 1.0x speed across all timelapses!  Game SFX:");
+                float[] gvOpts = {0.0f, 0.25f, 0.50f, 1.0f};
+                String[] gvLbls = {"Mute 0%", "25%", "50%", "100%"};
+                for (int gi = 0; gi < gvOpts.length; gi++) {
+                    ImGuiBridge.sameLine();
+                    boolean gsel = Math.abs(cfg.timelapse_game_vol - gvOpts[gi]) < 0.05f;
+                    String gl = (gsel ? "[" + gvLbls[gi] + "]" : gvLbls[gi]) + "##exp_gv_" + gi;
+                    if (ImGuiBridge.smallButton(gl)) {
+                        cfg.timelapse_game_vol = gvOpts[gi];
+                        ExportHelper.saveConfig(cfg);
+                    }
+                }
+            }
+        }
+
         SidecarData.MusicConfig[] handoffSong = new SidecarData.MusicConfig[1];
         double[] handoffInfo = computeSongHandoffAtTick(doc, range[0], range[1], handoffSong);
         String handoffLabel = (handoffInfo != null && handoffSong[0] != null)
@@ -3885,7 +4097,7 @@ public final class McsmPanel {
         }
 
         boolean blockedByOverwrite = fileExists && !exportAllowOverwrite;
-        boolean busy = FlashbackBridge.isExporting() || audioRendering;
+        boolean busy = FlashbackBridge.isExporting() || audioRendering || postExportMuxing;
         if (ImGuiBridge.button("Export Clip Now (" + outPath.getFileName() + ")##exp_now")) {
             if (busy) {
                 exportStatusIsError = true;
@@ -3964,6 +4176,40 @@ public final class McsmPanel {
             MusicHandoff.save(handoffSong, handoffInfo[0], doc.name);
         }
 
+        // Timelapse-Safe 1x Music Export: if this replay has timelapses/speedups AND MCSM songs,
+        // temporarily disable the MCSM timeline audio tracks so Flashback doesn't chipmunk them,
+        // then losslessly mux the real 1.0x WAVs onto the finished MP4 at exact real-video timestamps!
+        java.util.List<String> mutedTracks = java.util.Collections.emptyList();
+        java.util.List<AudioProcessor.RealTimeTrack> rtTracks = java.util.Collections.emptyList();
+        if (!queueOnly && cfg.timelapse_safe_music && cfg.record_audio
+                && doc != null && doc.songs != null && !doc.songs.isEmpty()
+                && FlashbackBridge.hasTimelapseOrSpeedKeyframes()) {
+            double expStartVidSec = FlashbackBridge.videoSecondsAt(startTick);
+            java.util.List<String> trackNames = new java.util.ArrayList<>();
+            java.util.List<AudioProcessor.RealTimeTrack> built = new java.util.ArrayList<>();
+            for (SidecarData.MusicConfig s : doc.songs) {
+                if (s == null) continue;
+                String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                trackNames.add(tr);
+                String wavStr = (s.timeline_file != null && !s.timeline_file.isBlank()) ? s.timeline_file
+                        : ((s.wav != null && !s.wav.isBlank()) ? s.wav : s.file);
+                if (wavStr == null || wavStr.isBlank()) continue;
+                java.nio.file.Path wp = java.nio.file.Path.of(wavStr);
+                if (!java.nio.file.Files.isRegularFile(wp)) continue;
+                int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
+                int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : startTick;
+                double songVidSec = FlashbackBridge.videoSecondsAt(sTick);
+                double delaySec = Math.max(0.0, songVidSec - expStartVidSec);
+                double trimSec = Math.max(0.0, expStartVidSec - songVidSec);
+                built.add(new AudioProcessor.RealTimeTrack(wp, delaySec, trimSec));
+            }
+            if (!built.isEmpty()) {
+                mutedTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
+                FlashbackBridge.stopFlashbackAudio();
+                rtTracks = built;
+            }
+        }
+
         String jobName = outPath.getFileName().toString().replaceAll("\\.mp4$", "");
         String err = queueOnly
                 ? FlashbackBridge.enqueueDirectExport(jobName, outPath,
@@ -3978,6 +4224,9 @@ public final class McsmPanel {
                         cfg.no_gui, cfg.ssaa, cfg.reset_rng);
 
         if (!err.isEmpty()) {
+            if (!mutedTracks.isEmpty()) {
+                FlashbackBridge.setAudioTracksEnabled(mutedTracks, true);
+            }
             exportStatusIsError = true;
             exportStatusMsg = err;
             return;
@@ -3990,8 +4239,13 @@ public final class McsmPanel {
         } else {
             pendingExportPath = outPath;
             pendingExportMarkSidecar = cfg.auto_mark_exported;
+            pendingMutedAudioTracks = mutedTracks;
+            pendingRealTimeTracks = rtTracks;
+            pendingTimelapseGameVol = cfg.timelapse_game_vol;
             sawExportRunning = false;
-        exportStatusMsg = "Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...";
+            exportStatusMsg = rtTracks.isEmpty()
+                    ? ("Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...")
+                    : ("Exporting " + outPath.getFileName() + " (1x music will auto-mux on finish)...");
         }
     }
 

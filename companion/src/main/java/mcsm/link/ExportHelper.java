@@ -44,6 +44,8 @@ public final class ExportHelper {
         public boolean auto_number = true;
         public boolean auto_handoff_song = true;
         public boolean auto_mark_exported = true;
+        public boolean timelapse_safe_music = true;
+        public float timelapse_game_vol = 0.0f;
 
         public void normalize() {
             if (active_folder == null || active_folder.isBlank()) {
