@@ -458,6 +458,203 @@ def move_item_to_act(plan: dict, item_id: str, target_act: str, *, regroup: bool
     return True
 
 
+def list_plan_songs(plan: dict, *, timeline: dict | None = None) -> list[dict]:
+    """Summarize every unique song currently used in *plan* (shot count, Acts, duration, YouTube verdict)."""
+    tl = timeline if timeline is not None else compute_timeline(plan)
+    buckets: dict[str, dict] = {}
+    order: list[str] = []
+    for r in tl.get("rows") or []:
+        sk = r.get("song_key") or ""
+        if not sk:
+            continue
+        b = buckets.get(sk)
+        if b is None:
+            b = {
+                "song_key": sk,
+                "song_file": r.get("song_file") or "",
+                "song_name": r.get("song_name") or "",
+                "shot_count": 0,
+                "acts": [],
+                "total_sec": 0.0,
+                "copyright_status": r.get("copyright_status") or "",
+                "copyright_label": r.get("copyright_label") or "Untested",
+            }
+            buckets[sk] = b
+            order.append(sk)
+        b["shot_count"] += 1
+        b["total_sec"] += float(r.get("effective_dur") or 0.0)
+        act_nm = (r["item"].get("act") or "").strip()
+        if act_nm and act_nm not in b["acts"]:
+            b["acts"].append(act_nm)
+    return [buckets[k] for k in order]
+
+
+def set_song_for_items(plan: dict, item_ids: list[str], song_file: str, song_name: str = "") -> int:
+    """Assign (or clear when *song_file* and *song_name* are empty) a song across *item_ids*."""
+    want = set(item_ids or [])
+    if not want:
+        return 0
+    sf = (song_file or "").strip()
+    sn = (song_name or (cpy.clean_song_title(sf) if sf else "")).strip()
+    changed = 0
+    for it in plan.get("items") or []:
+        if it.get("id") in want:
+            it["song_file"] = sf
+            it["song_name"] = sn
+            if not sf and not sn:
+                it["song_offset_sec"] = 0.0
+            changed += 1
+    if changed:
+        save_plan(plan)
+    return changed
+
+
+def set_song_for_act(plan: dict, act_name: str, song_file: str, song_name: str = "") -> int:
+    """Assign (or clear) a song across every shot in *act_name*."""
+    tgt = (act_name or "").strip()
+    if not tgt:
+        return 0
+    ids = [it["id"] for it in (plan.get("items") or []) if (it.get("act") or "").strip() == tgt]
+    return set_song_for_items(plan, ids, song_file, song_name)
+
+
+def replace_song_in_plan(plan: dict, old_song_key: str, new_song_file: str, new_song_name: str = "") -> int:
+    """Replace (or clear) every occurrence of *old_song_key* anywhere in *plan*."""
+    old_k = (old_song_key or "").strip()
+    if not old_k:
+        return 0
+    sf = (new_song_file or "").strip()
+    sn = (new_song_name or (cpy.clean_song_title(sf) if sf else "")).strip()
+    changed = 0
+    for it in plan.get("items") or []:
+        sk = _norm_song_key(it.get("song_file") or "", it.get("song_name") or "")
+        if sk == old_k:
+            it["song_file"] = sf
+            it["song_name"] = sn
+            if not sf and not sn:
+                it["song_offset_sec"] = 0.0
+            changed += 1
+    if changed:
+        save_plan(plan)
+    return changed
+
+
+def _clean_discord_caption(text: str) -> str:
+    s = re.sub(r"<[^>]+>", " ", str(text or ""))
+    s = re.sub(r"https?://\S+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def extract_discord_highlights(
+    world_dir: str,
+    *,
+    year: str = "",
+    max_items: int = 12,
+    exclude_days: set[str] | None = None,
+) -> list[dict]:
+    """Read ``<world_dir>/discord/messages.json`` and rank the most important screenshot/caption days."""
+    if not world_dir:
+        return []
+    try:
+        from . import discord_timeline as dt_mod
+        store_p = dt_mod.store_path(world_dir)
+    except Exception:
+        store_p = os.path.join(world_dir, "discord", "messages.json")
+    if not os.path.isfile(store_p):
+        return []
+    try:
+        with open(store_p, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    msgs = doc.get("messages") or []
+    if not msgs:
+        return []
+
+    yr = (year or "").strip()
+    skip_days = exclude_days or set()
+    by_day: dict[str, list[dict]] = {}
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        ts = str(m.get("timestamp") or "")
+        day = ts[:10]
+        if len(day) != 10:
+            continue
+        if yr and yr.isdigit() and not day.startswith(yr):
+            continue
+        if day in skip_days:
+            continue
+        atts = m.get("attachments") or []
+        if not atts:
+            continue
+        # Prefer non-GIF screenshots / videos so reaction-GIF spam doesn't dominate
+        non_gif = [a for a in atts if not str((a or {}).get("filename") or (a or {}).get("local_file") or "").lower().endswith(".gif")]
+        if not non_gif and (m.get("channel") or "").lower() != "block-and-highlights":
+            continue
+        by_day.setdefault(day, []).append(m)
+
+    ranked: list[dict] = []
+    for day, dmsgs in by_day.items():
+        bh_msgs = [x for x in dmsgs if (x.get("channel") or "").lower() == "block-and-highlights"]
+        media_n = sum(len(x.get("attachments") or []) for x in dmsgs)
+        bh_media = sum(len(x.get("attachments") or []) for x in bh_msgs)
+        # Pick best caption (prefer #block-and-highlights with meaningful text)
+        best_cap = ""
+        best_author = ""
+        best_chan = ""
+        for pool in (bh_msgs, dmsgs):
+            for x in pool:
+                cap = _clean_discord_caption(x.get("content") or "")
+                if len(cap) >= 6 and cap != "#":
+                    if len(cap) > len(best_cap):
+                        best_cap = cap
+                        best_author = str(x.get("author") or "").strip()
+                        best_chan = str(x.get("channel") or "").strip()
+            if best_cap:
+                break
+        if not best_cap:
+            ref = bh_msgs[0] if bh_msgs else dmsgs[0]
+            best_author = str(ref.get("author") or "").strip()
+            best_chan = str(ref.get("channel") or "").strip()
+
+        sample_files: list[str] = []
+        for x in (bh_msgs + dmsgs):
+            for a in (x.get("attachments") or []):
+                lf = str((a or {}).get("local_file") or (a or {}).get("filename") or "").strip()
+                if lf and not lf.lower().endswith(".gif") and lf not in sample_files:
+                    sample_files.append(lf)
+                if len(sample_files) >= 4:
+                    break
+            if len(sample_files) >= 4:
+                break
+
+        score = media_n * 1.0 + bh_media * 1.4 + (10.0 if best_cap else 0.0) + (6.0 if bh_msgs else 0.0)
+        title = f"{best_author}: {best_cap[:64]}" if best_cap else f"Discord Screenshots ({media_n} media — {best_author or 'Server'})"
+        ranked.append({
+            "day": day,
+            "title": title,
+            "caption": best_cap,
+            "author": best_author,
+            "channel": best_chan or "discord",
+            "media_count": media_n,
+            "msg_count": len(dmsgs),
+            "bh_count": len(bh_msgs),
+            "sample_files": sample_files,
+            "vibe": _guess_vibe_from_text(best_cap or title),
+            "score": round(score, 1),
+        })
+
+    ranked.sort(key=lambda x: x["score"], reverse=True)
+    return ranked[: max(1, int(max_items or 12))]
+
+
+def discord_day_index(world_dir: str, *, year: str = "") -> dict[str, dict]:
+    """Return a day-keyed summary map ``YYYY-MM-DD -> highlight`` for boosting & annotating moments."""
+    return {h["day"]: h for h in extract_discord_highlights(world_dir, year=year, max_items=400)}
+
+
 def _fmt_mmss(sec: float) -> str:
     s = max(0, int(round(sec)))
     h, rem = divmod(s, 3600)
@@ -765,6 +962,9 @@ def auto_build_plan(
     include_existing: bool = True,
     include_moments: bool = True,
     max_moments: int = 8,
+    include_discord: bool = True,
+    max_discord: int = 5,
+    world_dir: str = "",
     include_peaceful_outro: bool = True,
     auto_pick_songs: bool = True,
     panels: list[dict] | None = None,
@@ -773,11 +973,12 @@ def auto_build_plan(
     cpy_db: dict | None = None,
 ) -> dict:
     """Generate a thorough, editable Master Plan draft combining existing edits, top moments,
-    a peaceful building-pan outro, and non-blocked song suggestions per Act."""
+    Discord highlights/screenshots, a peaceful building-pan outro, and non-blocked song suggestions per Act."""
     yr = (year or "").strip()
     p_rows = list(panels) if panels is not None else fbpanel.list_panels()
     idx = music_index if music_index is not None else mm.load_index()
     cdb = cpy_db if cpy_db is not None else cpy.load_db()
+    disc_by_day = discord_day_index(world_dir, year=yr) if (include_discord and world_dir) else {}
 
     # 1. Gather existing Flashback edits matching the year filter
     existing_items: list[dict] = []
@@ -856,7 +1057,10 @@ def auto_build_plan(
                 continue
             if any(_similar_title(title, et) for et in existing_titles):
                 continue
-            scored_m.append((float(m.get("score") or 0.0), dstr, m))
+            day_k = dstr[:10] if dstr else ""
+            d_hit = disc_by_day.get(day_k)
+            disc_boost = min(14.0, (d_hit["media_count"] * 0.35 + (4.0 if d_hit.get("bh_count") else 0.0))) if d_hit else 0.0
+            scored_m.append((float(m.get("score") or 0.0) + disc_boost, dstr, m))
         scored_m.sort(key=lambda x: x[0], reverse=True)
         picked_m = []
         picked_days: dict[str, int] = {}
@@ -880,6 +1084,10 @@ def auto_build_plan(
             end_ms = float(m.get("end") or start_ms)
             est_dur = max(15.0, min(40.0, (end_ms - start_ms) / 1000.0 if end_ms > start_ms else 25.0))
             players = ", ".join(m.get("players") or [])
+            cam_n = f"Players: {players}" if players else "Open in Flashback to frame key moment."
+            d_hit = disc_by_day.get(dstr[:10]) if dstr else None
+            if d_hit:
+                cam_n += f" | Discord ({d_hit['media_count']} media): {d_hit['title'][:60]}"
             moment_items.append(new_item(
                 title=str(m.get("title") or "Highlight Moment"),
                 act="Act I: Opening & Early Memories",
@@ -887,10 +1095,33 @@ def auto_build_plan(
                 vibe=vibe,
                 duration_sec=est_dur,
                 transition="Continue song",
-                camera_notes=f"Players: {players}" if players else "Open in Flashback to frame key moment.",
+                camera_notes=cam_n,
                 date=dstr,
                 mc_version=str(m.get("mc") or ""),
                 moment_id=str(m.get("id") or ""),
+            ))
+
+    # 2b. Gather top Discord screenshot/caption highlights on days not already covered
+    if include_discord and world_dir and template != "existing_only" and max_discord > 0:
+        covered_days = {
+            (it.get("date") or "")[:10]
+            for it in (existing_items + moment_items)
+            if len(it.get("date") or "") >= 10
+        }
+        d_highs = extract_discord_highlights(world_dir, year=yr, max_items=int(max_discord), exclude_days=covered_days)
+        for dh in d_highs:
+            moment_items.append(new_item(
+                title=f"Discord: {dh['title']}",
+                act="Act II: Rising Action & Highlights",
+                kind=KIND_DISCORD,
+                vibe=dh["vibe"],
+                duration_sec=18.0,
+                transition="Continue song",
+                camera_notes=(
+                    f"#{dh['channel']} · {dh['media_count']} screenshot(s)/clips on {dh['day']} — "
+                    "use '🎬 Re-create…' for Ken Burns Discord collage!"
+                ),
+                date=dh["day"],
             ))
 
     # 3. Arrange into Acts according to chosen template

@@ -255,10 +255,17 @@ BUTTON_TIPS = {
     "Delete Plan": "Delete the active Master Plan file (never touches your replays, videos, or songs).",
     "+ From Flashback…": "Pick one or more existing Flashback Studio replays / Safe Copies to add into your Master Plan.",
     "+ From Moments…": "Browse scanned Find Moments highlights and insert them into your Master Plan.",
+    "+ From Discord…": "Browse curated Discord screenshot & caption highlights from your server archive and insert them into your Master Plan (great for bridging missing-footage days!).",
     "+ Custom Shot / Pan…": "Add a planned custom shot (e.g. Peaceful Stationary Pan of main base, Aerial Glide, Title Card, Credits, or Discord Collage).",
     "Edit Shot…": "Edit the selected shot's Act, title, vibe, target length, song, transition, and camera/pan notes.",
-    "🎵 Pick / Suggest Song…": "Open Suggest Music tuned to this shot's vibe to pick a song for this shot (or its entire Act).",
+    "🎵 Pick / Suggest Song…": "Open Suggest Music to pick a song for the selected shot(s) — works on multi-selected shots (Ctrl/Shift-click) OR an entire Act header!",
     "Apply Song to Act": "Copy the selected shot's song across every shot in the same Act so one track plays continuously across the whole chapter.",
+    "🎵 Bulk Songs…": "View every unique song in this Master Plan and bulk-swap, auto-replace with a YouTube-Safe track, or clear any song everywhere in the plan in 1 click!",
+    "🔄 Swap Song…": "Open Suggest Music to replace every occurrence of the selected song across the entire Master Plan in 1 click.",
+    "✨ Auto-Pick Safe Replacement": "Automatically swap the selected song everywhere in this Master Plan with a different, YouTube-Safe (or non-blocked) song matching that Act's vibe.",
+    "🗑 Clear Song": "Remove the selected song from every shot using it in this Master Plan.",
+    "Add Selected to Plan": "Insert all selected items into the current Master Plan.",
+    "Add Shot to Plan": "Insert this custom shot into the current Master Plan.",
     "Set #": "Jump the selected shot directly to an exact position number in the Master Plan sequence.",
     "Toggle Done": "Mark or unmark the selected shot as Done.",
     "Remove Shot": "Remove the selected shot from this Master Plan (never deletes any recordings or files).",
@@ -9672,29 +9679,31 @@ class App(ttk.Frame):
         act.grid(row=2, column=0, sticky="ew", pady=(0, 5))
         ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="+ From Discord…", command=self._mp_add_from_discord).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 3))
-        ttk.Button(act, text="Apply Song to Act", command=self._mp_apply_song_to_act).pack(side="left", padx=(0, 6))
+        ttk.Button(act, text="Apply Song to Act", command=self._mp_apply_song_to_act).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="🎵 Bulk Songs…", command=self._mp_bulk_songs_dialog).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="▲", width=3, command=lambda: self._mp_move_shot(-1)).pack(side="left", padx=(0, 2))
         ttk.Button(act, text="▼", width=3, command=lambda: self._mp_move_shot(1)).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="Set #", command=self._mp_set_position).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="Toggle Done", command=self._mp_toggle_done).pack(side="left", padx=(0, 3))
-        ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left", padx=(0, 8))
+        ttk.Button(act, text="Remove Shot", command=self._mp_remove_shot).pack(side="left", padx=(0, 6))
         ttk.Label(act, text="Act:").pack(side="left", padx=(0, 3))
         self.mp_act_filter_var = tk.StringVar(value="All acts")
-        self.mp_act_filter_cb = ttk.Combobox(act, textvariable=self.mp_act_filter_var, state="readonly", width=22, values=["All acts"])
-        self.mp_act_filter_cb.pack(side="left", padx=(0, 4))
+        self.mp_act_filter_cb = ttk.Combobox(act, textvariable=self.mp_act_filter_var, state="readonly", width=20, values=["All acts"])
+        self.mp_act_filter_cb.pack(side="left", padx=(0, 3))
         self.mp_act_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._mp_render())
         ttk.Button(act, text="✏ Rename Act…", command=self._mp_rename_act_dialog).pack(side="left")
 
-        # Row 3: Fixed Master Sequence table
+        # Row 3: Fixed Master Sequence table (multi-select enabled for bulk music/act changes!)
         twrap = ttk.Frame(f)
         twrap.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
         twrap.columnconfigure(0, weight=1)
         twrap.rowconfigure(0, weight=1)
         cols = ("num", "act", "kind", "title", "vibe", "len", "movie_at", "song", "yt", "status", "cam")
-        tree = ttk.Treeview(twrap, columns=cols, show="headings", height=12, selectmode="browse")
+        tree = ttk.Treeview(twrap, columns=cols, show="headings", height=12, selectmode="extended")
         for cid, hd, w, anc, st in (
             ("num", "#", 38, "center", False),
             ("act", "Act / Chapter", 165, "w", False),
@@ -10569,6 +10578,7 @@ class App(ttk.Frame):
 
         inc_existing = tk.BooleanVar(value=True)
         inc_moments = tk.BooleanVar(value=True)
+        inc_discord = tk.BooleanVar(value=True)
         inc_outro = tk.BooleanVar(value=True)
         auto_songs = tk.BooleanVar(value=True)
 
@@ -10576,13 +10586,18 @@ class App(ttk.Frame):
         mrow = ttk.Frame(frm)
         mrow.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
         ttk.Checkbutton(mrow, text="Fill acts with top suggested Moments from Find Moments — max:", variable=inc_moments).pack(side="left")
-        max_m_var = tk.IntVar(value=8)
-        ttk.Spinbox(mrow, from_=2, to=25, width=4, textvariable=max_m_var).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
-        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=8, column=0, columnspan=2, sticky="w", pady=2)
+        max_m_var = tk.IntVar(value=10)
+        ttk.Spinbox(mrow, from_=2, to=30, width=4, textvariable=max_m_var).pack(side="left", padx=(6, 0))
+        d_inc_row = ttk.Frame(frm)
+        d_inc_row.grid(row=7, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(d_inc_row, text="Include Discord screenshots & highlights (boosts big days + bridges missing footage) — max:", variable=inc_discord).pack(side="left")
+        max_d_var = tk.IntVar(value=6)
+        ttk.Spinbox(d_inc_row, from_=1, to=20, width=4, textvariable=max_d_var).pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(frm, text="End with Peaceful Outro Showcase (Stationary Building Pan + Slow Aerial Glide + Credits)", variable=inc_outro).grid(row=8, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm, text="Auto-suggest fitting non-blocked songs per Act (peaceful/chill track for the Outro)", variable=auto_songs).grid(row=9, column=0, columnspan=2, sticky="w", pady=2)
 
         foot = ttk.Frame(frm)
-        foot.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        foot.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
 
         def _build():
@@ -10599,6 +10614,7 @@ class App(ttk.Frame):
                     self.fm_all_moments = moms
                 except Exception:
                     moms = []
+            wdir = (self.server_var.get() if hasattr(self, "server_var") else "").strip()
             plan = mp_mod.auto_build_plan(
                 name=nm,
                 year=yr_val,
@@ -10607,7 +10623,10 @@ class App(ttk.Frame):
                 replace_plan_id=rep_id,
                 include_existing=bool(inc_existing.get()),
                 include_moments=bool(inc_moments.get()),
-                max_moments=int(max_m_var.get() or 8),
+                max_moments=int(max_m_var.get() or 10),
+                include_discord=bool(inc_discord.get()),
+                max_discord=int(max_d_var.get() or 6),
+                world_dir=wdir,
                 include_peaceful_outro=bool(inc_outro.get()),
                 auto_pick_songs=bool(auto_songs.get()),
                 panels=self.fb_panel_rows if self.fb_panel_rows else None,
@@ -10962,35 +10981,336 @@ class App(ttk.Frame):
         ttk.Button(foot, text="Save Changes", command=_save).pack(side="left")
         ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
 
-    def _mp_pick_song(self) -> None:
-        from . import masterplan as mp_mod, music_match as mm
-        idx, r = self._mp_selected_row()
-        if r is None or not self.mp_current:
-            messagebox.showinfo(APP_NAME, "Select a shot in the Master Plan first.")
+    def _mp_add_from_discord(self) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current or not self._mp_check_unlocked("add Discord highlights"):
             return
-        it = r["item"]
-        scene = {
-            "primary": it.get("vibe") or "adventure",
-            "secondary": "emotional" if it.get("vibe") == "chill" else "adventure",
-            "reason": f"Master Plan #{r['order']:02d} · {it.get('act')} · Vibe: {r['vibe_badge']}",
-            "clip_duration_sec": float(r.get("effective_dur") or 25.0),
-            "climax_in_clip_sec": None,
-        }
+        wdir = (self.server_var.get() if hasattr(self, "server_var") else "").strip()
+        yr = (self.mp_current.get("year") or "").strip()
+        highs = mp_mod.extract_discord_highlights(wdir, year=yr, max_items=80)
+        if not highs and yr:
+            highs = mp_mod.extract_discord_highlights(wdir, year="", max_items=80)
+        if not highs:
+            messagebox.showinfo(
+                APP_NAME,
+                "No Discord timeline archive found for the loaded server yet.\n\n"
+                "Import your Discord screenshots first via Extra / Niche -> Discord Timeline.",
+            )
+            return
 
-        def _on_pick(song_path: str, song_title: str, offset_s: float) -> None:
-            it["song_file"] = song_path
-            it["song_name"] = song_title
-            it["song_offset_sec"] = float(offset_s or 0.0)
+        win = tk.Toplevel(self.root)
+        win.title("Add Curated Discord Highlights to Master Plan")
+        win.transient(self.root)
+        win.geometry("820x500")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(frm)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(top, text="Target Act:").pack(side="left", padx=(0, 5))
+        acts = mp_mod.list_acts(self.mp_current) or ["Act II: Rising Action & Highlights"]
+        act_var = tk.StringVar(value=self._mp_selected_act() or acts[0])
+        ttk.Combobox(top, textvariable=act_var, width=36, values=acts).pack(side="left", padx=(0, 10))
+        ttk.Label(top, text="Select one or more Discord highlight days (Ctrl/Shift-click):").pack(side="left")
+
+        tw = ttk.Frame(frm)
+        tw.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
+        tw.columnconfigure(0, weight=1)
+        tw.rowconfigure(0, weight=1)
+        lt = ttk.Treeview(tw, columns=("day", "chan", "media", "vibe", "title"), show="headings", selectmode="extended")
+        for cid, hd, w, anc, st in (
+            ("day", "Date", 88, "center", False),
+            ("chan", "Channel", 125, "w", False),
+            ("media", "Media", 56, "center", False),
+            ("vibe", "Vibe", 86, "center", False),
+            ("title", "Top Caption / Highlight", 360, "w", True),
+        ):
+            lt.heading(cid, text=hd)
+            lt.column(cid, width=w, anchor=anc, stretch=st)
+        lt.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(tw, orient="vertical", command=lt.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        lt.configure(yscrollcommand=sb.set)
+
+        for i, h in enumerate(highs):
+            lt.insert("", "end", iid=str(i), values=(
+                h["day"], f"#{h['channel']}", h["media_count"],
+                mp_mod.VIBE_ENERGY.get(h["vibe"], (0.5, h["vibe"]))[1],
+                h["title"],
+            ))
+
+        def _add():
+            sel = lt.selection()
+            if not sel:
+                return
+            tgt_act = act_var.get().strip() or "Act II: Rising Action & Highlights"
+            for iid in sel:
+                h = highs[int(iid)]
+                self.mp_current["items"].append(mp_mod.new_item(
+                    title=f"Discord: {h['title']}",
+                    act=tgt_act,
+                    kind=mp_mod.KIND_DISCORD,
+                    vibe=h["vibe"],
+                    duration_sec=18.0,
+                    transition="Continue song",
+                    camera_notes=f"#{h['channel']} · {h['media_count']} screenshot(s)/clips on {h['day']} — use '🎬 Re-create…' for Ken Burns collage!",
+                    date=h["day"],
+                ))
             mp_mod.save_plan(self.mp_current)
+            win.destroy()
             self._mp_render()
-            self.mp_status_var.set(f"Assigned '{song_title}' to shot #{r['order']:02d}. (Click 'Apply Song to Act' to span the whole chapter!)")
+            self.mp_status_var.set(f"Added {len(sel)} Discord highlight(s) to '{tgt_act}'.")
+
+        foot = ttk.Frame(frm)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="Add Selected to Plan", command=_add).pack(side="left")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        add_button_tips(win)
+
+    def _mp_pick_song(self, *, target_act: str | None = None, replace_song_key: str | None = None, replace_song_name: str = "") -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Load or create a Master Plan first.")
+            return
+
+        sel_iids = list(self.mp_tree.selection())
+        shot_ids = [iid for iid in sel_iids if not iid.startswith("__act__::")]
+        act_hdr_selected = any(iid.startswith("__act__::") for iid in sel_iids)
+        if not replace_song_key and not target_act and act_hdr_selected and not shot_ids:
+            target_act = self._mp_selected_act()
+
+        rows_all = (self.mp_timeline or {}).get("rows") or []
+        if replace_song_key:
+            matching = [r for r in rows_all if r.get("song_key") == replace_song_key]
+            ref = matching[0] if matching else None
+            vibe = (ref["item"].get("vibe") if ref else "adventure") or "adventure"
+            tot_d = sum(float(r.get("effective_dur") or 25.0) for r in matching) or 60.0
+            scene = {
+                "primary": vibe,
+                "secondary": "emotional" if vibe == "chill" else "adventure",
+                "reason": f"Bulk replace '{replace_song_name or 'song'}' across {len(matching)} shot(s) in Master Plan",
+                "clip_duration_sec": tot_d,
+                "climax_in_clip_sec": None,
+            }
+            scene_title = f"Replace '{replace_song_name or 'song'}' ({len(matching)} shots)"
+
+            def _on_pick(song_path: str, song_title: str, _offset_s: float) -> None:
+                n = mp_mod.replace_song_in_plan(self.mp_current, replace_song_key, song_path, song_title)
+                self._mp_render()
+                self.mp_status_var.set(f"Replaced '{replace_song_name}' → '{song_title}' across all {n} shot(s)!")
+
+        elif target_act:
+            act_rows = [r for r in rows_all if (r["item"].get("act") or "").strip() == target_act.strip()]
+            ref = act_rows[0] if act_rows else None
+            is_outro = "outro" in target_act.lower() or "peaceful" in target_act.lower()
+            vibe = "chill" if is_outro else ((ref["item"].get("vibe") if ref else "adventure") or "adventure")
+            tot_d = sum(float(r.get("effective_dur") or 25.0) for r in act_rows) or 60.0
+            scene = {
+                "primary": vibe,
+                "secondary": "emotional" if is_outro else "adventure",
+                "reason": f"Entire Act: {target_act} ({len(act_rows)} shots)",
+                "clip_duration_sec": tot_d,
+                "climax_in_clip_sec": None,
+            }
+            scene_title = f"Act: {target_act} ({len(act_rows)} shots)"
+
+            def _on_pick(song_path: str, song_title: str, _offset_s: float) -> None:
+                n = mp_mod.set_song_for_act(self.mp_current, target_act, song_path, song_title)
+                self._mp_render()
+                self.mp_status_var.set(f"Assigned '{song_title}' to all {n} shot(s) in '{target_act}'!")
+
+        elif len(shot_ids) > 1:
+            sel_rows = [r for r in rows_all if r["item"]["id"] in set(shot_ids)]
+            ref = sel_rows[0] if sel_rows else None
+            vibe = (ref["item"].get("vibe") if ref else "adventure") or "adventure"
+            tot_d = sum(float(r.get("effective_dur") or 25.0) for r in sel_rows) or 60.0
+            scene = {
+                "primary": vibe,
+                "secondary": "emotional" if vibe == "chill" else "adventure",
+                "reason": f"Bulk assign to {len(shot_ids)} selected shots in Master Plan",
+                "clip_duration_sec": tot_d,
+                "climax_in_clip_sec": None,
+            }
+            scene_title = f"{len(shot_ids)} Selected Shots"
+
+            def _on_pick(song_path: str, song_title: str, _offset_s: float) -> None:
+                n = mp_mod.set_song_for_items(self.mp_current, shot_ids, song_path, song_title)
+                self._mp_render()
+                self.mp_status_var.set(f"Assigned '{song_title}' across {n} selected shot(s)!")
+
+        else:
+            idx, r = self._mp_selected_row()
+            if r is None:
+                messagebox.showinfo(APP_NAME, "Select one or more shots (or an Act header row) in the Master Plan first.")
+                return
+            it = r["item"]
+            scene = {
+                "primary": it.get("vibe") or "adventure",
+                "secondary": "emotional" if it.get("vibe") == "chill" else "adventure",
+                "reason": f"Master Plan #{r['order']:02d} · {it.get('act')} · Vibe: {r['vibe_badge']}",
+                "clip_duration_sec": float(r.get("effective_dur") or 25.0),
+                "climax_in_clip_sec": None,
+            }
+            scene_title = f"#{r['order']:02d} {it.get('title', '')}"
+
+            def _on_pick(song_path: str, song_title: str, offset_s: float) -> None:
+                it["song_file"] = song_path
+                it["song_name"] = song_title
+                it["song_offset_sec"] = float(offset_s or 0.0)
+                mp_mod.save_plan(self.mp_current)
+                self._mp_render()
+                self.mp_status_var.set(f"Assigned '{song_title}' to shot #{r['order']:02d}. (Click 'Apply Song to Act' to span the whole chapter!)")
 
         self._open_music_recommender(
             mode="masterplan",
             scene=scene,
-            scene_title=f"#{r['order']:02d} {it.get('title', '')}",
+            scene_title=scene_title,
             target={"on_pick": _on_pick},
         )
+
+    def _mp_clear_song(self, *, target_act: str | None = None) -> None:
+        from . import masterplan as mp_mod
+        if not self.mp_current:
+            return
+        if target_act:
+            n = mp_mod.set_song_for_act(self.mp_current, target_act, "", "")
+            self._mp_render()
+            self.mp_status_var.set(f"Cleared song from {n} shot(s) in '{target_act}'.")
+            return
+        shot_ids = [iid for iid in self.mp_tree.selection() if not iid.startswith("__act__::")]
+        if not shot_ids:
+            return
+        n = mp_mod.set_song_for_items(self.mp_current, shot_ids, "", "")
+        self._mp_render()
+        self.mp_status_var.set(f"Cleared song from {n} selected shot(s).")
+
+    def _mp_bulk_songs_dialog(self) -> None:
+        """Manage & bulk-swap every unique song used in the current Master Plan from one clean window."""
+        from . import copyright_test as cpy, masterplan as mp_mod, music_match as mm
+        if not self.mp_current:
+            messagebox.showinfo(APP_NAME, "Load or create a Master Plan first.")
+            return
+
+        bwin = tk.Toplevel(self.root)
+        bwin.title(f"Bulk Music Manager — {self.mp_current['name']}")
+        bwin.transient(self.root)
+        bwin.geometry("860x440")
+        bwin.minsize(720, 340)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        bwin.configure(bg=pal["bg"])
+
+        outer = ttk.Frame(bwin, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            outer,
+            text="Every unique song currently assigned in this Master Plan. Select any song to swap it everywhere in 1 click, "
+                 "auto-pick a different YouTube-Safe replacement, or clear it.",
+            wraplength=820,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        tw = ttk.Frame(outer)
+        tw.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        tw.columnconfigure(0, weight=1)
+        tw.rowconfigure(0, weight=1)
+
+        stree = ttk.Treeview(tw, columns=("song", "shots", "len", "yt", "acts"), show="headings", selectmode="browse")
+        for cid, hd, w, anc, st in (
+            ("song", "Song in Plan", 250, "w", True),
+            ("shots", "Shots", 54, "center", False),
+            ("len", "Span", 66, "center", False),
+            ("yt", "YouTube Verdict", 125, "center", False),
+            ("acts", "Used in Acts", 280, "w", True),
+        ):
+            stree.heading(cid, text=hd)
+            stree.column(cid, width=w, anchor=anc, stretch=st)
+        stree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(tw, orient="vertical", command=stree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        stree.configure(yscrollcommand=sb.set)
+
+        bstate: dict = {"songs": []}
+
+        def _reload():
+            stree.delete(*stree.get_children())
+            tl = mp_mod.compute_timeline(self.mp_current, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+            songs = mp_mod.list_plan_songs(self.mp_current, timeline=tl)
+            bstate["songs"] = songs
+            for i, s in enumerate(songs):
+                stree.insert("", "end", iid=str(i), values=(
+                    s["song_name"],
+                    s["shot_count"],
+                    mp_mod._fmt_mmss(s["total_sec"]),
+                    s["copyright_label"],
+                    ", ".join(s["acts"]),
+                ))
+
+        def _sel_song() -> dict | None:
+            sel = stree.selection()
+            if not sel:
+                return None
+            idx = int(sel[0])
+            return bstate["songs"][idx] if 0 <= idx < len(bstate["songs"]) else None
+
+        def _swap_sel(_e=None):
+            s = _sel_song()
+            if not s:
+                return
+            self._mp_pick_song(replace_song_key=s["song_key"], replace_song_name=s["song_name"])
+            bwin.after(400, lambda: _reload() if bwin.winfo_exists() else None)
+
+        def _auto_replace_safe():
+            s = _sel_song()
+            if not s:
+                return
+            # Exclude all songs currently used in this plan so we pick a genuinely fresh replacement!
+            used = {x["song_key"] for x in bstate["songs"]}
+            acts_txt = " ".join(s["acts"]).lower()
+            is_outro = "outro" in acts_txt or "peaceful" in acts_txt
+            vibe = "chill" if is_outro else "adventure"
+            for r in (self.mp_timeline or {}).get("rows") or []:
+                if r.get("song_key") == s["song_key"]:
+                    vibe = "chill" if is_outro else (r["item"].get("vibe") or "adventure")
+                    break
+            sf, sn = mp_mod._pick_best_song_for_vibe(
+                vibe, index=mm.load_index(), cpy_db=cpy.load_db(), exclude_keys=used, prefer_instrumental=is_outro,
+            )
+            if not sf:
+                messagebox.showinfo(APP_NAME, "No alternative non-blocked song found in your index.", parent=bwin)
+                return
+            n = mp_mod.replace_song_in_plan(self.mp_current, s["song_key"], sf, sn)
+            self._mp_render()
+            _reload()
+            self.mp_status_var.set(f"Auto-swapped '{s['song_name']}' → '{sn}' across {n} shot(s)!")
+
+        def _clear_sel():
+            s = _sel_song()
+            if not s:
+                return
+            n = mp_mod.replace_song_in_plan(self.mp_current, s["song_key"], "", "")
+            self._mp_render()
+            _reload()
+            self.mp_status_var.set(f"Cleared '{s['song_name']}' from {n} shot(s).")
+
+        stree.bind("<Double-1>", _swap_sel)
+
+        foot = ttk.Frame(outer)
+        foot.grid(row=2, column=0, sticky="ew")
+        ttk.Button(foot, text="🔄 Swap Song…", command=_swap_sel).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="✨ Auto-Pick Safe Replacement", command=_auto_replace_safe).pack(side="left", padx=(0, 5))
+        ttk.Button(foot, text="🗑 Clear Song", command=_clear_sel).pack(side="left", padx=(0, 8))
+        ttk.Button(foot, text="Refresh", command=_reload).pack(side="left")
+        ttk.Button(foot, text="Close", command=bwin.destroy).pack(side="right")
+
+        _reload()
+        add_button_tips(bwin)
 
     def _mp_apply_song_to_act(self) -> None:
         from . import masterplan as mp_mod
@@ -11080,23 +11400,38 @@ class App(ttk.Frame):
 
     def _mp_context_menu(self, ev) -> None:
         iid = self.mp_tree.identify_row(ev.y)
-        if iid:
+        if iid and iid not in self.mp_tree.selection():
             self.mp_tree.selection_set(iid)
             self._mp_on_select()
         menu = tk.Menu(self.root, tearoff=0)
         if iid and iid.startswith("__act__::"):
             act_nm = self._mp_selected_act()
-            menu.add_command(label=f"✏ Rename Act '{act_nm[:28]}'…", command=self._mp_rename_act_dialog)
+            menu.add_command(label=f"🎵 Pick / Suggest Song for Entire Act…", command=lambda: self._mp_pick_song(target_act=act_nm))
+            menu.add_command(label="🗑 Clear Song from Entire Act", command=lambda: self._mp_clear_song(target_act=act_nm))
             menu.add_separator()
+            menu.add_command(label=f"✏ Rename Act '{act_nm[:28]}'…", command=self._mp_rename_act_dialog)
             menu.add_command(label="▲ Move Entire Act Up", command=lambda: self._mp_move_act(-1))
             menu.add_command(label="▼ Move Entire Act Down", command=lambda: self._mp_move_act(1))
             menu.add_separator()
             menu.add_command(label="+ Custom Shot / Pan in This Act…", command=self._mp_add_custom_shot)
             menu.add_command(label="🗑 Remove All Shots in This Act…", command=self._mp_remove_act)
         else:
+            shot_ids = [x for x in self.mp_tree.selection() if not x.startswith("__act__::")]
+            _idx, r = self._mp_selected_row()
+            n_sel = len(shot_ids)
             menu.add_command(label="Edit Shot…", command=self._mp_edit_shot)
-            menu.add_command(label="🎵 Pick / Suggest Song…", command=self._mp_pick_song)
+            menu.add_command(
+                label=f"🎵 Pick / Suggest Song ({n_sel} Selected)…" if n_sel > 1 else "🎵 Pick / Suggest Song…",
+                command=self._mp_pick_song,
+            )
             menu.add_command(label="Apply Song to Whole Act", command=self._mp_apply_song_to_act)
+            if r is not None and r.get("song_key"):
+                sn_short = (r.get("song_name") or "song")[:26]
+                menu.add_command(
+                    label=f"🔄 Replace '{sn_short}' Everywhere in Plan…",
+                    command=lambda sk=r["song_key"], sn=r.get("song_name") or "": self._mp_pick_song(replace_song_key=sk, replace_song_name=sn),
+                )
+            menu.add_command(label="🗑 Clear Song from Selected Shot(s)", command=self._mp_clear_song)
             menu.add_separator()
             menu.add_command(label="📁 Move Shot to Act…", command=self._mp_move_shot_to_act)
             menu.add_command(label="✂ Split New Act Here…", command=self._mp_split_act_here)

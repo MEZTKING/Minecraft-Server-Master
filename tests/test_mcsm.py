@@ -9455,9 +9455,44 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                     app._mp_rename_plan()
                     app._mp_manage_plans_dialog()
                     app._mp_auto_build_dialog()
+                    app._mp_bulk_songs_dialog()
                     r_tk.update_idletasks()
                 finally:
                     r_tk.destroy()
+
+            # 5. Bulk song replacement & Discord highlights extraction into Master Plan
+            s_a = os.path.join(tmp, "Song A.mp3")
+            s_b = os.path.join(tmp, "Song B.mp3")
+            for fp in (s_a, s_b):
+                with open(fp, "wb") as fh:
+                    fh.write(b"ID3" + b"\x00" * 16)
+            self.assertEqual(mp_mod.set_song_for_act(p1, "Act III: Outro", s_a, "Song A"), 2)
+            songs_list = mp_mod.list_plan_songs(p1)
+            self.assertEqual(len(songs_list), 1)
+            self.assertEqual(songs_list[0]["shot_count"], 2)
+            self.assertEqual(mp_mod.replace_song_in_plan(p1, songs_list[0]["song_key"], s_b, "Song B"), 2)
+            self.assertEqual(mp_mod.list_plan_songs(p1)[0]["song_name"], "Song B")
+
+            # Discord highlights extraction + auto_build_plan integration
+            wdir = os.path.join(tmp, "World")
+            os.makedirs(os.path.join(wdir, "discord"), exist_ok=True)
+            with open(os.path.join(wdir, "discord", "messages.json"), "w", encoding="utf-8") as dfh:
+                json.dump({
+                    "messages": [
+                        {"timestamp": "2026-11-18T18:00:00Z", "channel": "block-and-highlights", "author": "Daragh",
+                         "content": "Trying to get the server to Day #6000!",
+                         "attachments": [{"filename": "day6000.png", "local_file": "day6000.png"}]},
+                    ]
+                }, dfh)
+            dh = mp_mod.extract_discord_highlights(wdir, year="2026", max_items=5)
+            self.assertEqual(len(dh), 1)
+            self.assertIn("Day #6000", dh[0]["title"])
+            p_disc = mp_mod.auto_build_plan(
+                name="Discord Integrated Draft", year="2026", world_dir=wdir,
+                include_existing=False, include_moments=False, include_discord=True, max_discord=5,
+                include_peaceful_outro=True, auto_pick_songs=False, panels=[], moments=[],
+            )
+            self.assertTrue(any(it["kind"] == mp_mod.KIND_DISCORD and "Day #6000" in it["title"] for it in p_disc["items"]))
         finally:
             if old_dir is None:
                 os.environ.pop("MCSM_MASTER_PLANS_DIR", None)
