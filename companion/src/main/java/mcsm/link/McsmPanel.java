@@ -1415,6 +1415,25 @@ public final class McsmPanel {
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.checkbox("Loop", m.loop)) { WorldCaptionManager.pushUndo("Toggle Loop"); m.loop = !m.loop; WorldCaptionManager.markDirty(); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Set Drop = Here")) {
+            double songNow = Math.max(0.0, m.offset + clipRelSec * Math.max(0.5, m.speed));
+            MusicLibrary.setCustomDrop(m.file, songNow);
+            timelineAudioMsg = "Saved custom Drop @ " + fmtSecDec(songNow) + " for '" + m.name + "' (synced to MCSM!)";
+        }
+        double knownDrop = MusicLibrary.getDropSec(m.file);
+        if (knownDrop > 2.0) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Start @ Drop (-5s)")) {
+                if (!audioRendering) {
+                    WorldCaptionManager.pushUndo("Start @ Drop (-5s)");
+                    m.offset = Math.max(0.0, Math.round((knownDrop - 5.0) * 10.0) / 10.0);
+                    WorldCaptionManager.markDirty();
+                    timelineAudioMsg = "Set Skip Intro to " + fmtSecDec(m.offset) + " (5s before Drop @ " + fmtSecDec(knownDrop) + ")!";
+                    renderAndPlaceOnTimeline(doc, m, primaryTick, true, onTimeline);
+                }
+            }
+        }
 
         // Non-destructive Add-Back & Re-Attach row (works from untouched full song!)
         boolean hasCutStart = m.offset > 0.05;
@@ -2490,6 +2509,15 @@ public final class McsmPanel {
                         }
                     }
                     ImGuiBridge.sameLine();
+                    if (tr.dropSec > 4.0) {
+                        if (ImGuiBridge.smallButton("+Drop")) {
+                            if (!audioRendering) {
+                                MusicLibrary.stopPreview();
+                                importSongFromPath(doc, java.nio.file.Path.of(tr.path), null, Math.max(0.0, tr.dropSec - 5.0));
+                            }
+                        }
+                        ImGuiBridge.sameLine();
+                    }
                     if (selectedSong != null) {
                         if (ImGuiBridge.smallButton("Rep")) {
                             if (!audioRendering) {
@@ -2552,7 +2580,7 @@ public final class McsmPanel {
                             + "\nCategory: " + tr.category + (tr.folder.isEmpty() ? "" : (" (" + tr.folder + ")"))
                             + String.format(Locale.ROOT, "\nVibe: %s (%.0f%% match) | %.0f BPM | %s%s",
                                     MusicLibrary.vibeDisplayName(tr.topVibe), tr.matchScore(effVibe), tr.bpm, fmtSec(tr.durationSec),
-                                    tr.dropSec > 4.0 ? (" | Drop @ " + fmtSec(tr.dropSec)) : "")
+                                    tr.dropSec > 2.0 ? (" | Drop @ " + (tr.customDrop ? "*" : "") + fmtSec(tr.dropSec)) : "")
                             + "\nYouTube: " + ytFull
                             + "\nClick row to preview · Click +Add to attach directly to Flashback timeline";
                     ImGuiBridge.tooltip(tip);
@@ -3364,6 +3392,15 @@ public final class McsmPanel {
         ImGuiBridge.textWrapped("• Continue song on Clip 2: click 'Split -> next clip' or 'Send rest -> next clip', then click '+ Continue' in your next recording! Full audio is never lost (use '+ Add back').");
         ImGuiBridge.textWrapped("• Audio waveform right-click: right-click any audio clip on Flashback's timeline for 1-click Cut, Split, Add Back, Volume, Fades & Duck!");
         ImGuiBridge.textWrapped("• Hover over ANY button in MCSM for a tooltip explaining what it does.");
+
+        // 2b) MUSIC CUTTING, CUSTOM DROPS & SMOOTH TRANSITIONS GUIDE
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.45f, 0.92f, 0.65f, 1.0f, "MUSIC CUTTING, CUSTOM DROPS & SMOOTH TRANSITIONS");
+        ImGuiBridge.textWrapped("• Partial songs beat full songs: use 30-90s per song (1 strong buildup + drop/chorus across 2-5 clips in the same Act), then switch songs cleanly at the next Act.");
+        ImGuiBridge.textWrapped("• Pick your OWN Drop: scrub to the exact beat drop on any song and click 'Set Drop = Here' (in Music & Beats here, or in Desktop Suggest Music / Copyright Test). Then click 'Start @ Drop (-5s)' or '+Drop' in Music Library to build straight into your drop!");
+        ImGuiBridge.textWrapped("• Cut on Bar lines (never mid-lyric): tick 'Beats' + 'Bars only', click 'Snap to beat', then click 'Cut AFTER playhead' right on a Bar line.");
+        ImGuiBridge.textWrapped("• Match exits to energy: Action -> Action = cut on a beat or SFX with 0.5-1.0s Smooth Fade Out; Climax -> Peaceful Outro = 2.5-3.5s Fade Out + 0.5-1s quiet ambience before fading in the peaceful track; Mid-song echo = 1.5-2.5s Fade Out + Reverb ~0.30.");
+        ImGuiBridge.textWrapped("• Equalise loudness: click 'Balanced -18dB' (or 'Loud -14dB' / 'BG -24dB') on every clip so song cuts never jump in volume.");
 
         // 3) UNCOMMON / ADVANCED CONTROLS (collapsible so the everyday guide stays clean!)
         ImGuiBridge.separator();

@@ -287,7 +287,13 @@ BUTTON_TIPS = {
     "▶ Play": "Play or resume the selected song from the current timeline slider position.",
     "⏸ Pause": "Pause playback at the current timestamp so you can resume right here.",
     "+10s ⏭": "Jump forward 10 seconds in the currently loaded song.",
-    "⚡ Drop": "Jump straight to this song's detected climax / beat drop timestamp.",
+    "⚡ Drop": "Jump straight to this song's climax / beat drop timestamp (uses your custom picked drop if you set one!).",
+    "⚡ Set Drop = Here": "Save the current music player timestamp as YOUR custom beat drop for this song (synced everywhere: Suggest Music, Copyright Test, Climax alignment, and Flashback's floating window!).",
+    "⚡ Pick Drop…": "Open a seekable audio scrubber to listen to this song and pick your own exact beat drop timestamp (synced with Flashback & Suggest Music!).",
+    "Reset Auto Drop": "Clear your custom picked drop for this song and go back to the automatically detected drop timestamp.",
+    "⏮ -5s": "Jump back 5 seconds while scrubbing to find the exact beat drop.",
+    "+5s ⏭": "Jump forward 5 seconds while scrubbing to find the exact beat drop.",
+    "⚡ Preview Drop": "Play starting 2 seconds before the saved drop timestamp to double-check how it hits.",
     "⚡ Smart Batch Test…": "Automatically pick your most useful untested montage songs (Master Plans + top picks across all 7 vibes, Game OSTs, Peaceful Outro, or Epic/Hype) and split them into ready-to-upload YouTube Copyright Test MP4 batches!",
     "✅ Mark Untested Safe": "Mark every remaining Untested song in the current Test Queue as ✅ Safe in 1 click (keeps any Claimed / Region-Blocked / Blocked verdicts untouched).",
     "Load Batch 1 → Queue": "Load Batch 01's songs into the Copyright Test Queue so you can preview or tweak them before rendering.",
@@ -919,7 +925,35 @@ class App(ttk.Frame):
                    "    = snap to block, Scroll = closer/further, Right-Click = finish & save.\n"
                    "  • Hover over ANY button in MCSM (desktop or in-game) for an instant tooltip!\n\n"),
 
-            ("h1", "4. UNCOMMON / ADVANCED CONTROLS (ONLY WHEN YOU NEED THEM)\n"),
+            ("h1", "4. MUSIC CUTTING, PICKING YOUR OWN DROP & SMOOTH TRANSITIONS\n"),
+            ("h2", "Do you need to play a full 3–6 minute song?\n"),
+            ("",   "  • No! Most great montages use 30–90 seconds per song (one strong buildup + chorus/drop across\n"
+                   "    2–5 clips in the same Act), then switch to a fresh song when the next Act changes energy.\n"),
+            ("h2", "How to pick YOUR OWN custom Beat Drop (synced everywhere!):\n"),
+            ("",   "  • In Desktop MCSM -> Suggest Music: select any song -> click '⚡ Pick Drop…' -> scrub to the\n"
+                   "    exact moment the beat drops -> click '⚡ Set Drop = Here' (or type mm:ss).\n"
+                   "  • In Desktop MCSM -> Copyright Test: scrub the full-track player bar -> click '⚡ Set Drop = Here'.\n"
+                   "  • Inside Flashback (mcsm-link -> Music & Beats): scrub to the drop -> click 'Set Drop = Here',\n"
+                   "    then click 'Start @ Drop (-5s)' (or '+Drop' in Music Library) to jump straight into a 5s buildup!\n"
+                   "  • Your picked drop (marked ★) syncs across Suggest Music, Climax Alignment, Copyright Test & Flashback.\n"),
+            ("h2", "5 Pro Tricks to Make Partial Song Cuts Sound Seamless:\n"),
+            ("",   "  1. Start 4–8s before the Drop: set Skip Intro (or click 'Start @ Drop (-5s)') so the buildup\n"
+                   "     lands right on the kill, death, or big reveal.\n"
+                   "  2. Cut on a Bar / Phrase Ending (never mid-word): in Flashback Music & Beats tick 'Beats' +\n"
+                   "     'Bars only', click 'Snap to beat', then click 'Cut AFTER playhead' on a Bar line.\n"
+                   "  3. Match the Exit Transition to the Energy:\n"
+                   "     • Action -> Action: cut cleanly on a beat drop or in-game SFX (explosion/death/portal) with\n"
+                   "       a short 0.5–1.0s Smooth Fade Out.\n"
+                   "     • Climax -> Peaceful Outro: use a 2.5–3.5s Smooth Fade Out, leave 0.5–1s of quiet Minecraft\n"
+                   "       ambience as the sunset pan begins, then gently fade the peaceful track in (1.5–2.5s Fade In).\n"
+                   "     • Mid-song 'Echo Out': add 1.5–2.5s Smooth Fade Out + subtle Reverb (0.25–0.40) so the cut\n"
+                   "       naturally echoes into silence.\n"
+                   "  4. Equalise Loudness Across Songs: click 'Balanced -18dB' (or 'Loud -14dB' / 'BG -24dB') in\n"
+                   "     Music & Beats — or use Extra / Niche -> Volume Equaliser — so cuts never jump in volume.\n"
+                   "  5. Bridge 3–5 Clips per Song: use 'Split -> next clip' -> '+ Continue' across clips in the same\n"
+                   "     Act (~60–100s total), then switch songs cleanly at the start of the next Act.\n\n"),
+
+            ("h1", "5. UNCOMMON / ADVANCED CONTROLS (ONLY WHEN YOU NEED THEM)\n"),
             ("h2", "Extra 1-Key Flashback Keyframes (ALL MC versions via MCSM — ignored while typing):\n"),
             ("key", "  R"), ("", "   Camera Orbit       "), ("key", "E"), ("", "   Track Entity       "), ("key", "H"), ("", "   Camera Shake\n"),
             ("key", "  V"), ("", "   FOV                "), ("key", "G"), ("", "   Speed              "), ("key", "L"), ("", "   Timelapse (1st = instant)\n"),
@@ -4432,6 +4466,7 @@ class App(ttk.Frame):
         play_status_var = tk.StringVar(value="Tip: Double-click any track to audition its Climax / Drop immediately!")
         ttk.Button(aud, text="▶ Play Start", command=lambda: _audition(False)).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="⚡ Play Drop", command=lambda: _audition(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(aud, text="⚡ Pick Drop…", command=lambda: _pick_drop_for_rec()).pack(side="left", padx=(0, 4))
         ttk.Button(aud, text="■ Stop", command=lambda: (mm.stop_preview(), play_status_var.set("Stopped."))).pack(side="left", padx=(0, 8))
         ttk.Label(aud, text="Vol:").pack(side="left", padx=(0, 3))
         rec_vol_var = tk.DoubleVar(value=mm.get_preview_volume_pct())
@@ -4563,6 +4598,8 @@ class App(ttk.Frame):
             for i, rec in enumerate(state["recs"]):
                 tr = rec["track"]
                 star = "★ " if rec["favorite"] else ""
+                drop_s = float(rec.get("drop_sec") or 0)
+                drop_disp = ("★" if rec.get("drop_is_custom") else "") + (_fmt_t(drop_s) if drop_s > 0.1 else "—")
                 tree.insert("", "end", iid=str(i), values=(
                     f"{int(round(rec['score']))}%",
                     rec.get("copyright_label") or "Untested",
@@ -4571,12 +4608,34 @@ class App(ttk.Frame):
                     tr.get("category") or "Other",
                     f"{int(round(float(tr.get('bpm', 0))))}",
                     _fmt_t(float(tr.get("duration_sec") or 0)),
-                    _fmt_t(float(rec.get("drop_sec") or 0)),
+                    drop_disp,
                     rec["reasons"],
                 ))
             if state["recs"]:
                 tree.selection_set("0")
                 _update_align_label()
+
+        def _pick_drop_for_rec() -> None:
+            rec = _selected_rec()
+            if not rec:
+                messagebox.showinfo(APP_NAME, "Select a song in the list first.", parent=win)
+                return
+            mm.stop_preview()
+            tr = rec["track"]
+            self._open_pick_drop_dialog(
+                tr["path"],
+                parent=win,
+                title=tr.get("title") or tr.get("name") or "",
+                duration_sec=float(tr.get("duration_sec") or 0.0),
+                on_saved=lambda d_val: (
+                    _refresh_list(),
+                    play_status_var.set(
+                        f"Saved custom Drop @ {_fmt_t(d_val)} for '{(tr.get('title') or '')[:30]}'!"
+                        if d_val is not None else
+                        f"Reset '{(tr.get('title') or '')[:30]}' back to auto-detected drop."
+                    ),
+                ),
+            )
 
         def _set_cpy(st: str) -> None:
             rec = _selected_rec()
@@ -4806,6 +4865,196 @@ class App(ttk.Frame):
         # Automatically trigger initial background scan if index is empty
         if not (state["index"].get("tracks") or {}):
             _run_scan(force=False)
+
+    def _open_pick_drop_dialog(self, track_path: str, *, parent=None, title: str = "", duration_sec: float = 0.0, on_saved=None) -> None:
+        """Seekable audio scrubber popup so the user can pick their own exact beat drop timestamp."""
+        import threading
+        from . import copyright_test as cpy, music_match as mm
+
+        if not track_path or not os.path.isfile(track_path):
+            messagebox.showinfo(APP_NAME, "Song file not found on disk.", parent=parent or self.root)
+            return
+        idx = mm.load_index()
+        nk = os.path.normcase(os.path.abspath(track_path))
+        tr = (idx.get("tracks") or {}).get(nk) if isinstance(idx.get("tracks"), dict) else None
+        song_title = title or (tr.get("title") if isinstance(tr, dict) else "") or cpy.clean_song_title(track_path)
+        dur_s = float(duration_sec or (tr.get("duration_sec") if isinstance(tr, dict) else 0.0) or cpy.probe_duration_sec(track_path) or 180.0)
+        cur_drop, is_custom = mm.effective_drop_sec(track_path, tr if isinstance(tr, dict) else None)
+
+        par = parent if (parent is not None and parent.winfo_exists()) else self.root
+        dwin = tk.Toplevel(par)
+        dwin.title(f"Pick Song Drop — {song_title[:48]}")
+        dwin.transient(par)
+        dwin.geometry("680x270")
+        dwin.minsize(580, 240)
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        dwin.configure(bg=pal["bg"])
+
+        player = mm.AudioPlayer()
+        player.load(track_path, title=song_title, duration_sec=dur_s, drop_sec=cur_drop)
+        st_d = {"dragging": False, "tick": None, "drop_sec": cur_drop, "is_custom": is_custom}
+
+        def _close() -> None:
+            if st_d.get("tick"):
+                try:
+                    dwin.after_cancel(st_d["tick"])
+                except Exception:
+                    pass
+            try:
+                player.stop()
+            except Exception:
+                pass
+            if dwin.winfo_exists():
+                dwin.destroy()
+
+        dwin.protocol("WM_DELETE_WINDOW", _close)
+
+        frm = ttk.Frame(dwin, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+
+        ttk.Label(frm, text=f"♪ {song_title}", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        drop_info_var = tk.StringVar(
+            value=f"Current Drop: {'★ Custom ' if is_custom else 'Auto '}{cpy.format_yt_timestamp(cur_drop)}  — scrub the slider below and click '⚡ Set Drop = Here' right when the drop hits!"
+        )
+        ttk.Label(frm, textvariable=drop_info_var, foreground=pal.get("muted", "#5b687c"), wraplength=640).grid(row=1, column=0, sticky="w", pady=(0, 8))
+
+        # Seek bar
+        srow = ttk.Frame(frm)
+        srow.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        srow.columnconfigure(1, weight=1)
+        pos_v = tk.StringVar(value="00:00")
+        dur_v = tk.StringVar(value=cpy.format_yt_timestamp(dur_s))
+        seek_v = tk.DoubleVar(value=max(0.0, cur_drop - 3.0) if cur_drop > 3.0 else 0.0)
+        ttk.Label(srow, textvariable=pos_v, font=("Consolas", 9), width=6).grid(row=0, column=0, padx=(0, 6))
+        sc = ttk.Scale(srow, from_=0.0, to=max(1.0, dur_s), variable=seek_v)
+        sc.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        ttk.Label(srow, textvariable=dur_v, font=("Consolas", 9), width=6).grid(row=0, column=2)
+
+        # Transport + Volume
+        trow = ttk.Frame(frm)
+        trow.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        play_btn = ttk.Button(trow, text="▶ Play", width=9)
+
+        def _sync() -> None:
+            if not dwin.winfo_exists():
+                return
+            pos = player.current_position()
+            if not st_d["dragging"]:
+                seek_v.set(min(max(1.0, dur_s), pos))
+                pos_v.set(cpy.format_yt_timestamp(pos))
+            play_btn.configure(text="⏸ Pause" if player.playing else "▶ Play")
+
+        def _tick() -> None:
+            if st_d.get("tick"):
+                try:
+                    dwin.after_cancel(st_d["tick"])
+                except Exception:
+                    pass
+                st_d["tick"] = None
+            if dwin.winfo_exists() and player.playing:
+                _sync()
+                st_d["tick"] = dwin.after(150, _tick)
+            elif dwin.winfo_exists():
+                _sync()
+
+        def _play_at(sec: float | None) -> None:
+            player.volume_pct = mm.set_preview_volume_pct(vol_v.get())
+            def _bg():
+                try:
+                    player.play(start_sec=sec)
+                    self.root.after(0, _tick)
+                except Exception:
+                    self.root.after(0, _sync)
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _toggle() -> None:
+            if player.playing:
+                player.pause()
+                _sync()
+            else:
+                _play_at(float(seek_v.get()))
+
+        def _skip(delta: float) -> None:
+            tgt = max(0.0, min(dur_s - 0.5, player.current_position() + delta))
+            if player.playing:
+                _play_at(tgt)
+            else:
+                player.seek(tgt)
+                seek_v.set(tgt)
+                pos_v.set(cpy.format_yt_timestamp(tgt))
+
+        play_btn.configure(command=_toggle)
+        ttk.Button(trow, text="⏮ -5s", width=7, command=lambda: _skip(-5.0)).pack(side="left", padx=(0, 3))
+        play_btn.pack(side="left", padx=(0, 3))
+        ttk.Button(trow, text="■ Stop", width=7, command=lambda: (player.stop(), _sync())).pack(side="left", padx=(0, 3))
+        ttk.Button(trow, text="+5s ⏭", width=7, command=lambda: _skip(5.0)).pack(side="left", padx=(0, 6))
+        ttk.Button(trow, text="⚡ Preview Drop", command=lambda: _play_at(max(0.0, st_d["drop_sec"] - 2.0))).pack(side="left", padx=(0, 12))
+
+        ttk.Label(trow, text="Vol:").pack(side="left", padx=(0, 3))
+        vol_v = tk.DoubleVar(value=mm.get_preview_volume_pct())
+        vsc = ttk.Scale(trow, from_=0.0, to=100.0, length=120, variable=vol_v)
+        vsc.pack(side="left")
+        vsc.bind("<ButtonRelease-1>", lambda _e: (mm.set_preview_volume_pct(vol_v.get()), _play_at(player.current_position()) if player.playing else None))
+
+        sc.bind("<ButtonPress-1>", lambda _e: st_d.__setitem__("dragging", True))
+        sc.configure(command=lambda _v=None: pos_v.set(cpy.format_yt_timestamp(float(seek_v.get()))) if st_d["dragging"] else None)
+
+        def _on_rel(_e=None) -> None:
+            st_d["dragging"] = False
+            tgt = float(seek_v.get())
+            if player.playing:
+                _play_at(tgt)
+            else:
+                player.seek(tgt)
+                pos_v.set(cpy.format_yt_timestamp(tgt))
+
+        sc.bind("<ButtonRelease-1>", _on_rel)
+
+        # Pick / Manual Save row
+        brow = ttk.Frame(frm)
+        brow.grid(row=4, column=0, sticky="ew")
+        manual_v = tk.StringVar(value=cpy.format_yt_timestamp(cur_drop))
+
+        def _save_drop(val_sec: float | None) -> None:
+            saved = mm.set_custom_drop(track_path, val_sec)
+            eff, is_c = mm.effective_drop_sec(track_path, tr if isinstance(tr, dict) else None)
+            st_d["drop_sec"] = eff
+            st_d["is_custom"] = is_c
+            player.drop_sec = eff
+            manual_v.set(cpy.format_yt_timestamp(eff))
+            drop_info_var.set(
+                f"Saved Custom Drop: ★{cpy.format_yt_timestamp(eff)}! (Synced to Suggest Music, Copyright Test & Flashback.)"
+                if is_c else
+                f"Reset to Auto-detected Drop: {cpy.format_yt_timestamp(eff)}."
+            )
+            if on_saved:
+                try:
+                    on_saved(saved)
+                except Exception:
+                    pass
+
+        def _set_here() -> None:
+            pos = player.current_position() if player.playing else float(seek_v.get())
+            _save_drop(pos)
+
+        def _save_manual() -> None:
+            parsed = mm.parse_time_to_sec(manual_v.get())
+            if parsed is None:
+                messagebox.showinfo(APP_NAME, "Enter a timestamp like 1:24 or 84.5.", parent=dwin)
+                return
+            _save_drop(min(dur_s, parsed))
+
+        ttk.Button(brow, text="⚡ Set Drop = Here", command=_set_here).pack(side="left", padx=(0, 8))
+        ttk.Label(brow, text="or mm:ss:").pack(side="left", padx=(0, 4))
+        ttk.Entry(brow, textvariable=manual_v, width=9).pack(side="left", padx=(0, 4))
+        ttk.Button(brow, text="Save", command=_save_manual).pack(side="left", padx=(0, 8))
+        ttk.Button(brow, text="Reset Auto Drop", command=lambda: _save_drop(None)).pack(side="left")
+        ttk.Button(brow, text="Close", command=_close).pack(side="right")
+
+        player.seek(float(seek_v.get()))
+        pos_v.set(cpy.format_yt_timestamp(float(seek_v.get())))
+        add_button_tips(dwin)
 
     def _open_copyright_test_dialog(self, *, source: str = "queue", on_status_change=None) -> None:
         """Native Copyright Test Video Maker & Sorted Music Library Browser (integrated with MEZTKING/copyright-test-video)."""
@@ -5056,7 +5305,8 @@ class App(ttk.Frame):
         play_btn.pack(side="left", padx=(0, 3))
         ttk.Button(p_top, text="■ Stop", width=7, command=lambda: _player_stop()).pack(side="left", padx=(0, 3))
         ttk.Button(p_top, text="+10s ⏭", width=7, command=lambda: _player_skip(10.0)).pack(side="left", padx=(0, 3))
-        ttk.Button(p_top, text="⚡ Drop", width=7, command=lambda: _player_jump_drop()).pack(side="left", padx=(0, 10))
+        ttk.Button(p_top, text="⚡ Drop", width=7, command=lambda: _player_jump_drop()).pack(side="left", padx=(0, 3))
+        ttk.Button(p_top, text="⚡ Set Drop = Here", command=lambda: _player_set_drop_here()).pack(side="left", padx=(0, 10))
         now_lbl_var = tk.StringVar(value="Select a song and press ▶ Play (or Space) — drag the slider below to scrub anywhere.")
         ttk.Label(p_top, textvariable=now_lbl_var, font=("Segoe UI", 9, "bold")).pack(side="left", fill="x", expand=True, padx=(0, 10))
 
@@ -5256,12 +5506,12 @@ class App(ttk.Frame):
             ap = os.path.abspath(path)
             nk = os.path.normcase(ap)
             tr = (q_state["index"].get("tracks") or {}).get(nk)
+            drop, _is_c = mm.effective_drop_sec(ap, tr if isinstance(tr, dict) else None)
             if isinstance(tr, dict):
                 title = str(tr.get("title") or cpy.clean_song_title(ap))
                 dur = float(tr.get("duration_sec") or 0.0) or float(q_state["durs"].get(ap) or 0.0)
-                drop = float(tr.get("drop_sec") or 0.0)
                 return title, dur, drop
-            return cpy.clean_song_title(ap), float(q_state["durs"].get(ap) or 0.0), 0.0
+            return cpy.clean_song_title(ap), float(q_state["durs"].get(ap) or 0.0), drop
 
         def _active_selected_path() -> str:
             sels = _selected_q_paths() if q_state["last_focus"] == "q" else _selected_lib_paths()
@@ -5370,6 +5620,16 @@ class App(ttk.Frame):
             start_d = max(0.0, drop - 2.0) if drop > 2.0 else max(0.0, (dur or 60.0) * 0.35)
             _play_path(sel_p, start_sec=start_d)
 
+        def _player_set_drop_here() -> None:
+            target_p = player.track_path or _active_selected_path()
+            if not target_p or not os.path.isfile(target_p):
+                status_var.set("Load or play a song first, scrub to the beat drop, then click '⚡ Set Drop = Here'.")
+                return
+            pos = player.current_position() if player.track_path else float(seek_var.get() or 0.0)
+            saved = mm.set_custom_drop(target_p, pos)
+            player.drop_sec = saved or 0.0
+            status_var.set(f"Saved custom Drop @ ★{cpy.format_yt_timestamp(saved or 0.0)} for '{cpy.clean_song_title(target_p)[:34]}'!")
+
         def _on_seek_press(_e=None) -> None:
             q_state["dragging_seek"] = True
 
@@ -5462,6 +5722,18 @@ class App(ttk.Frame):
             menu = tk.Menu(win, tearoff=0)
             menu.add_command(label="▶ Play from Start", command=lambda: _play_path(first, start_sec=0.0))
             menu.add_command(label="⚡ Play from Drop", command=lambda: _player_jump_drop())
+            menu.add_command(
+                label="⚡ Pick / Set Custom Drop…",
+                command=lambda p=first: (
+                    _player_stop(),
+                    self._open_pick_drop_dialog(
+                        p, parent=win,
+                        on_saved=lambda d_val: status_var.set(
+                            f"Saved custom Drop @ ★{cpy.format_yt_timestamp(d_val)}!" if d_val is not None else "Reset to auto-detected drop."
+                        ),
+                    ),
+                ),
+            )
             menu.add_separator()
             if which == "lib":
                 if in_q:

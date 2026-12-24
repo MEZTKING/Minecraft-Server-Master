@@ -9499,3 +9499,70 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["MCSM_MASTER_PLANS_DIR"] = old_dir
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_custom_drop_picker_and_music_cutting_guide(self):
+        import tkinter as tk
+        from mcsm import gui, music_match as mm
+
+        tmp = tempfile.mkdtemp()
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = tmp
+        try:
+            self.assertAlmostEqual(mm.parse_time_to_sec("1:24.5"), 84.5)
+            self.assertAlmostEqual(mm.parse_time_to_sec("0:01:30"), 90.0)
+            self.assertAlmostEqual(mm.parse_time_to_sec("42"), 42.0)
+
+            song_p = os.path.join(tmp, "Boss Theme.mp3")
+            with open(song_p, "wb") as fh:
+                fh.write(b"ID3" + b"\x00" * 64)
+            idx = {
+                "version": mm._INDEX_VERSION,
+                "tracks": {
+                    os.path.normcase(song_p): {
+                        "path": song_p, "name": "Boss Theme.mp3", "title": "Boss Theme", "artist": "Composer",
+                        "category": "Game", "duration_sec": 210.0, "bpm": 140.0, "drop_sec": 30.0,
+                        "drop_strength": 0.6, "instrumental": 0.8, "top_vibe": "epic", "vibes": {"epic": 92.0},
+                    }
+                },
+            }
+            mm.save_index(idx)
+
+            # Default auto drop -> custom picked drop -> climax alignment -> reset to auto
+            d0, c0 = mm.effective_drop_sec(song_p, idx["tracks"][os.path.normcase(song_p)])
+            self.assertEqual((d0, c0), (30.0, False))
+
+            mm.set_custom_drop(song_p, 84.5)
+            d1, c1 = mm.effective_drop_sec(song_p, idx["tracks"][os.path.normcase(song_p)])
+            self.assertEqual((d1, c1), (84.5, True))
+
+            rec = mm.recommend_music(
+                {"primary": "epic", "climax_in_clip_sec": 14.5, "clip_duration_sec": 40.0},
+                index=idx, hide_blocked=False,
+            )["recommendations"][0]
+            self.assertTrue(rec["drop_is_custom"])
+            self.assertAlmostEqual(rec["drop_sec"], 84.5)
+            self.assertAlmostEqual(rec["align_offset_sec"], 70.0)
+
+            mm.set_custom_drop(song_p, None)
+            d2, c2 = mm.effective_drop_sec(song_p, idx["tracks"][os.path.normcase(song_p)])
+            self.assertEqual((d2, c2), (30.0, False))
+
+            # Light & Dark Mode UI smoke test for Pick Drop dialog + updated Guide
+            for dark in (False, True):
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    if dark:
+                        app._toggle_dark_mode()
+                    app._open_pick_drop_dialog(song_p, title="Boss Theme", duration_sec=210.0)
+                    app._show_guide()
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
+            shutil.rmtree(tmp, ignore_errors=True)

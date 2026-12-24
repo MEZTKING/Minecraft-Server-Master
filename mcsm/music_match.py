@@ -141,9 +141,79 @@ def load_prefs() -> dict:
         "ignored_folders": [],
         "favorites": [],
         "custom_vibes": {},
+        "custom_drops": {},
         "disliked": {},
         "picked_history": {},
     }
+
+
+def parse_time_to_sec(text: str) -> float | None:
+    """Parse ``mm:ss``, ``h:mm:ss``, or plain seconds (e.g. ``1:24.5`` or ``84.5``) into seconds."""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            if len(parts) == 2:
+                m_, sc = int(parts[0]), float(parts[1])
+                return max(0.0, m_ * 60.0 + sc)
+            if len(parts) == 3:
+                h_, m_, sc = int(parts[0]), int(parts[1]), float(parts[2])
+                return max(0.0, h_ * 3600.0 + m_ * 60.0 + sc)
+        except ValueError:
+            return None
+        return None
+    try:
+        return max(0.0, float(s))
+    except ValueError:
+        return None
+
+
+def get_custom_drop(path: str, prefs: dict | None = None) -> float | None:
+    """Return user-picked custom drop timestamp (seconds) for *path*, or ``None`` if auto."""
+    if not path:
+        return None
+    p = prefs if prefs is not None else load_prefs()
+    cd = p.get("custom_drops") or {}
+    nk = os.path.normcase(os.path.abspath(path))
+    val = cd.get(nk)
+    if val is None:
+        val = cd.get(os.path.basename(path).lower())
+    if val is None:
+        return None
+    try:
+        return max(0.0, float(val))
+    except (TypeError, ValueError):
+        return None
+
+
+def set_custom_drop(path: str, drop_sec: float | None) -> float | None:
+    """Persist (or clear when *drop_sec* is ``None``) a user-picked drop timestamp for *path*."""
+    if not path:
+        return None
+    prefs = load_prefs()
+    cd = prefs.setdefault("custom_drops", {})
+    nk = os.path.normcase(os.path.abspath(path))
+    bk = os.path.basename(path).lower()
+    if drop_sec is None or float(drop_sec) < 0.0:
+        cd.pop(nk, None)
+        cd.pop(bk, None)
+        save_prefs(prefs)
+        return None
+    val = round(max(0.0, float(drop_sec)), 2)
+    cd[nk] = val
+    save_prefs(prefs)
+    return val
+
+
+def effective_drop_sec(path: str, track: dict | None = None, prefs: dict | None = None) -> tuple[float, bool]:
+    """Return ``(drop_sec, is_custom)`` preferring any user-picked drop over auto-detected drop."""
+    custom = get_custom_drop(path, prefs=prefs)
+    if custom is not None:
+        return custom, True
+    auto_d = float((track or {}).get("drop_sec") or 0.0)
+    return auto_d, False
 
 
 def _norm_dir(path: str) -> str:
@@ -993,17 +1063,19 @@ def recommend_music(
 
         final_score = round(max(1.0, min(99.0, base + bonus)), 1)
 
-        # Climax / Drop alignment suggestion
-        drop_sec = float(tr.get("drop_sec") or 0.0)
+        # Climax / Drop alignment suggestion (prefer user's custom picked drop when set!)
+        drop_sec, is_custom_drop = effective_drop_sec(fp, tr, prefs)
         align_offset = 0.0
-        if climax_in_clip is not None and climax_in_clip > 2.0 and drop_sec > 5.0:
+        if climax_in_clip is not None and climax_in_clip > 2.0 and drop_sec > 2.0:
             align_offset = max(0.0, round(drop_sec - float(climax_in_clip), 1))
 
         chips: list[str] = []
         if c_st:
             chips.append(c_info["label"])
         chips.append(f"{int(round(float(tr.get('bpm', 0))))} BPM")
-        if float(tr.get("drop_strength", 0.0)) >= 0.35 and drop_sec > 5.0:
+        if is_custom_drop:
+            chips.append(f"Drop @ ★{_fmt_mmss(drop_sec)}")
+        elif float(tr.get("drop_strength", 0.0)) >= 0.35 and drop_sec > 5.0:
             chips.append(f"Drop @ {_fmt_mmss(drop_sec)}")
         if float(tr.get("instrumental", 0.0)) >= 0.58:
             chips.append("Instrumental")
@@ -1025,7 +1097,8 @@ def recommend_music(
             "copyright_status": c_st,
             "copyright_label": c_info["label"],
             "used_in": used_in,
-            "drop_sec": drop_sec,
+            "drop_sec": round(drop_sec, 2),
+            "drop_is_custom": is_custom_drop,
             "align_offset_sec": align_offset,
             "reasons": " · ".join(chips),
         })

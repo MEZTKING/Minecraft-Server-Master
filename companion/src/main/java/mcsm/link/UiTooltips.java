@@ -29,6 +29,9 @@ public final class UiTooltips {
         EXACT.put("Clr", "Clear the music library search box.");
         EXACT.put("Stop Prev", "Stop the currently playing song audition preview.");
         EXACT.put("+Add", "Attach this song directly onto its own Flashback timeline audio track (and auto-fetch synced 3D lyrics!).");
+        EXACT.put("+Drop", "Attach this song starting 5 seconds BEFORE its beat drop (uses your custom picked drop if you set one!).");
+        EXACT.put("Set Drop = Here", "Save the current song timestamp at the playhead as YOUR custom beat drop (synced to Music Library, Suggest Music & Copyright Test!).");
+        EXACT.put("Start @ Drop (-5s)", "Set Skip Intro to 5 seconds before this song's drop and update Flashback's timeline so the buildup lands cleanly on the drop!");
         EXACT.put("Rep", "Replace the currently selected song track in this replay with this song.");
         EXACT.put("Play", "Audition an 18-second preview from the start of this song right inside Flashback.");
         EXACT.put("Drop", "Audition an 18-second preview starting right at this song's detected beat drop / climax!");

@@ -65,6 +65,7 @@ public final class MusicLibrary {
         public double durationSec = 0.0;
         public double bpm = 0.0;
         public double dropSec = 0.0;
+        public boolean customDrop = false;
         public double instrumental = 0.0;
         public String topVibe = "adventure";
         public Map<String, Double> vibes = new HashMap<>();
@@ -194,9 +195,10 @@ public final class MusicLibrary {
             return;
         }
 
-        // 1. Load preferences (favorites, ignored_folders, preview_volume_pct)
+        // 1. Load preferences (favorites, ignored_folders, custom_drops, preview_volume_pct)
         Set<String> favKeys = new HashSet<>();
         List<String> ignoredFolders = new ArrayList<>();
+        Map<String, Double> customDrops = new HashMap<>();
         Path prefsPath = dir.resolve("music_prefs.json");
         if (Files.isRegularFile(prefsPath)) {
             try {
@@ -211,6 +213,15 @@ public final class MusicLibrary {
                         if (el.isJsonPrimitive()) {
                             String nf = normPathKey(el.getAsString());
                             if (!nf.isEmpty()) ignoredFolders.add(nf);
+                        }
+                    }
+                }
+                if (po.has("custom_drops") && po.get("custom_drops").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> ce : po.getAsJsonObject("custom_drops").entrySet()) {
+                        if (ce.getValue().isJsonPrimitive()) {
+                            try {
+                                customDrops.put(normPathKey(ce.getKey()), Math.max(0.0, ce.getValue().getAsDouble()));
+                            } catch (Throwable ignored) {}
                         }
                     }
                 }
@@ -281,7 +292,15 @@ public final class MusicLibrary {
             if (tr.category.isEmpty()) tr.category = tr.folder.isEmpty() ? "Other" : tr.folder;
             tr.durationSec = dbl(o, "duration_sec", 0.0);
             tr.bpm = dbl(o, "bpm", 0.0);
-            tr.dropSec = dbl(o, "drop_sec", 0.0);
+            Double cdVal = customDrops.get(np);
+            if (cdVal == null) cdVal = customDrops.get(tr.baseLower);
+            if (cdVal != null) {
+                tr.dropSec = cdVal;
+                tr.customDrop = true;
+            } else {
+                tr.dropSec = dbl(o, "drop_sec", 0.0);
+                tr.customDrop = false;
+            }
             tr.instrumental = dbl(o, "instrumental", 0.0);
             tr.topVibe = str(o, "top_vibe").toLowerCase(Locale.ROOT);
             if (tr.topVibe.isEmpty()) tr.topVibe = "adventure";
@@ -424,6 +443,48 @@ public final class MusicLibrary {
         }
         out.sort(cmp);
         return out;
+    }
+
+    /** Look up effective drop timestamp (custom or auto-detected) for any local track path. */
+    public static double getDropSec(String trackPath) {
+        if (trackPath == null || trackPath.isBlank()) return 0.0;
+        String np = normPathKey(trackPath);
+        String base = new File(trackPath).getName().toLowerCase(Locale.ROOT);
+        for (Track t : allTracks) {
+            if (np.equals(t.normPath) || base.equals(t.baseLower)) return t.dropSec;
+        }
+        return 0.0;
+    }
+
+    /** Save a user-picked custom drop timestamp (seconds) into {@code %APPDATA%\mcsm\music_prefs.json}. */
+    public static void setCustomDrop(String trackPath, double dropSec) {
+        if (trackPath == null || trackPath.isBlank()) return;
+        final String key = normPathKey(trackPath);
+        final String base = new File(trackPath).getName().toLowerCase(Locale.ROOT);
+        final double val = Math.round(Math.max(0.0, dropSec) * 100.0) / 100.0;
+        for (Track t : allTracks) {
+            if (key.equals(t.normPath) || base.equals(t.baseLower)) {
+                t.dropSec = val;
+                t.customDrop = true;
+            }
+        }
+        revision++;
+        WORKER.submit(() -> {
+            try {
+                Path prefsPath = appDataMcsmDir().resolve("music_prefs.json");
+                Files.createDirectories(prefsPath.getParent());
+                JsonObject root = Files.isRegularFile(prefsPath)
+                        ? JsonParser.parseString(Files.readString(prefsPath, StandardCharsets.UTF_8)).getAsJsonObject()
+                        : new JsonObject();
+                JsonObject cd = root.has("custom_drops") && root.get("custom_drops").isJsonObject()
+                        ? root.getAsJsonObject("custom_drops") : new JsonObject();
+                cd.addProperty(key, val);
+                root.add("custom_drops", cd);
+                Path tmp = prefsPath.resolveSibling("music_prefs.json.part");
+                Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8);
+                Files.move(tmp, prefsPath, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) {}
+        });
     }
 
     /** Toggle favorite star on a track and persist to {@code %APPDATA%\mcsm\music_prefs.json}. */
