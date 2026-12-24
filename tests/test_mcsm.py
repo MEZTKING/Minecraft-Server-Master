@@ -9526,6 +9526,32 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             )
             self.assertEqual([it["title"] for it in p_rec_only["items"]], ["Recorded Moment"])
             self.assertTrue(all(it["kind"] not in (mp_mod.KIND_DISCORD, mp_mod.KIND_CUSTOM) for it in p_rec_only["items"]))
+
+            # Live Flashback music cut (e.g. 0:00 -> 2:02.4) overrides suggested 45s & cascades downstream splits!
+            p_live = mp_mod.create_plan("Live Sync Test", year="2025", group="Draft")
+            s_fh = os.path.join(tmp, "Far Horizons.mp3")
+            with open(s_fh, "wb") as fh:
+                fh.write(b"ID3" + b"\x00" * 16)
+            p_live["items"] = [
+                mp_mod.new_item(title="Snowy Slopes", act="Act I", duration_sec=45.0, song_file=s_fh, song_name="Far Horizons", replay_uuid="u-snowy"),
+                mp_mod.new_item(title="Next Shot", act="Act I", duration_sec=22.0, song_file=s_fh, song_name="Far Horizons", transition="Continue song"),
+            ]
+            mp_mod.save_plan(p_live)
+            fake_panels = [{
+                "uuid": "u-snowy", "flashback": tmp, "name": "Snowy Slopes", "has_music": True,
+                "music_name": "Far Horizons.mp3", "song_list": [{"file": s_fh}],
+                "song_start_sec": 0.0, "song_end_sec": 122.4, "song_dur_sec": 331.5,
+                "song_last_split_sec": 122.4, "export_sec": None, "keyframes_total": 35,
+            }]
+            tl_live = mp_mod.compute_timeline(p_live, panels=fake_panels)
+            self.assertAlmostEqual(tl_live["rows"][0]["effective_dur"], 122.4, places=1)
+            self.assertTrue(tl_live["rows"][0]["live_music_from_fb"])
+            self.assertIn("0:00→2:02", tl_live["rows"][0]["song_part_label"])
+            self.assertAlmostEqual(tl_live["rows"][1]["song_start_sec"], 122.4, places=1)
+            self.assertIn("2:02→2:24", tl_live["rows"][1]["song_part_label"])
+            sync_res = mp_mod.sync_from_flashback(p_live, panels=fake_panels)
+            self.assertEqual(sync_res["updated_shots"], 1)
+            self.assertAlmostEqual(mp_mod.load_plan(p_live["id"])["items"][0]["duration_sec"], 122.4, places=1)
         finally:
             if old_dir is None:
                 os.environ.pop("MCSM_MASTER_PLANS_DIR", None)

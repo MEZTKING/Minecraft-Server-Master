@@ -899,6 +899,80 @@ def _track_duration_map(index: dict | None = None) -> dict[str, float]:
     return out
 
 
+def _match_panel_for_item(
+    item: dict,
+    p_rows: list[dict],
+    by_uid: dict[str, dict],
+    by_name: dict[str, dict],
+) -> dict | None:
+    """Resolve the live Flashback panel for a Master Plan shot (UUID -> exact title -> date+fuzzy title)."""
+    uid = str(item.get("replay_uuid") or "").strip()
+    if uid and uid in by_uid:
+        return by_uid[uid]
+    title = (item.get("title") or "").strip()
+    tlow = title.lower()
+    if tlow and tlow in by_name:
+        return by_name[tlow]
+    if not title or not p_rows:
+        return None
+    item_day = str(item.get("date") or "").strip()[:10]
+    cands: list[tuple[tuple, dict]] = []
+    for r in p_rows:
+        rname = (r.get("name") or "").strip()
+        if not rname:
+            continue
+        rday = str(r.get("date_label") or "").strip()[:10]
+        if item_day and len(item_day) == 10 and rday and len(rday) == 10 and item_day != rday:
+            continue
+        if _similar_title(title, rname):
+            rank = (
+                1 if r.get("has_music") else 0,
+                1 if float(r.get("export_sec") or 0.0) >= 2.0 else 0,
+                int(r.get("keyframes_total") or 0),
+                1 if r.get("copy") else 0,
+                str(r.get("updated_at") or ""),
+            )
+            cands.append((rank, r))
+    if not cands:
+        return None
+    cands.sort(key=lambda x: x[0], reverse=True)
+    return cands[0][1]
+
+
+def _panel_live_music_range(panel: dict | None) -> tuple[str, str, float, float, float, bool]:
+    """Return ``(song_file, song_name, start_sec, end_sec, dur_sec, has_real_cut)`` from a live Flashback panel."""
+    if not panel or not panel.get("has_music"):
+        return "", "", 0.0, 0.0, 0.0, False
+    fb_sf, fb_sn = _panel_song_info(panel)
+    st = max(0.0, float(panel.get("song_start_sec") or 0.0))
+    en = max(0.0, float(panel.get("song_end_sec") or 0.0))
+    dur = max(0.0, float(panel.get("song_dur_sec") or 0.0))
+    last_sp = max(0.0, float(panel.get("song_last_split_sec") or 0.0))
+    span = max(0.0, en - st) if en > st else 0.0
+    # Treat as a deliberate Flashback cut/edit when trimmed shorter than the full song, split, offset, or continued
+    has_real_cut = bool(
+        span >= 2.0
+        and (
+            dur <= 0.0
+            or span < dur - 1.0
+            or last_sp > 0.0
+            or st > 0.0
+            or bool(panel.get("is_continued"))
+        )
+    )
+    return fb_sf, fb_sn, st, en, dur, has_real_cut
+
+
+def _same_song(sf_a: str, sn_a: str, sf_b: str, sn_b: str) -> bool:
+    ka = _norm_song_key(sf_a, sn_a)
+    kb = _norm_song_key(sf_b, sn_b)
+    if ka and kb and ka == kb:
+        return True
+    ca = cpy.clean_song_title(sf_a or sn_a).lower() if (sf_a or sn_a) else ""
+    cb = cpy.clean_song_title(sf_b or sn_b).lower() if (sf_b or sn_b) else ""
+    return bool(ca and cb and (ca == cb or ca in cb or cb in ca))
+
+
 def compute_timeline(
     plan: dict,
     *,
@@ -925,18 +999,25 @@ def compute_timeline(
     seen_song_keys: set[str] = set()
 
     for idx_i, item in enumerate(plan.get("items") or [], 1):
-        panel = by_uid.get(item.get("replay_uuid") or "") or by_name.get((item.get("title") or "").strip().lower())
+        panel = _match_panel_for_item(item, p_rows, by_uid, by_name)
+        fb_sf, fb_sn, fb_s_start, fb_s_end, fb_s_dur, fb_has_cut = _panel_live_music_range(panel)
+        fb_exp_sec = float(panel.get("export_sec") or 0.0) if panel else 0.0
 
-        # Effective duration: prefer live Flashback export_sec when linked and > 0
+        # Effective duration: prefer live Flashback export_sec (I..O), else real Flashback music cut length, else plan estimate
         eff_dur = float(item.get("duration_sec") or 25.0)
-        if panel and float(panel.get("export_sec") or 0.0) >= 2.0:
-            eff_dur = float(panel["export_sec"])
+        dur_from_fb = False
+        if fb_exp_sec >= 2.0:
+            eff_dur = fb_exp_sec
+            dur_from_fb = True
+        elif fb_has_cut and (fb_s_end - fb_s_start) >= 2.0:
+            eff_dur = fb_s_end - fb_s_start
+            dur_from_fb = True
 
         # Song resolution: prefer plan's explicit song, else fall back to live Flashback song
         song_file = item.get("song_file") or ""
         song_name = item.get("song_name") or ""
-        if not song_file and not song_name and panel:
-            song_file, song_name = _panel_song_info(panel)
+        if not song_file and not song_name and (fb_sf or fb_sn):
+            song_file, song_name = fb_sf, fb_sn
         if song_file and not song_name:
             song_name = cpy.clean_song_title(song_file)
 
@@ -946,20 +1027,34 @@ def compute_timeline(
         song_end_s = 0.0
         song_part_label = "—"
         song_dur_s = 0.0
+        live_music_from_fb = False
         if skey:
             if skey not in seen_song_keys:
                 seen_song_keys.add(skey)
                 unique_songs.append(song_file or song_name)
-            song_dur_s = dur_map.get(skey) or (dur_map.get(os.path.basename(song_file).lower()) if song_file else 0.0) or 0.0
-            if skey == prev_song_key and (item.get("transition") or "") != "Crossfade song":
+            song_dur_s = dur_map.get(skey) or (dur_map.get(os.path.basename(song_file).lower()) if song_file else 0.0) or fb_s_dur or 0.0
+            fb_matches_song = bool((fb_sf or fb_sn) and _same_song(song_file, song_name, fb_sf, fb_sn))
+            if fb_matches_song and (fb_has_cut or (fb_exp_sec >= 2.0 and fb_s_end > fb_s_start)):
+                # Pull exact edited song start -> end live from Flashback and cascade downstream splits from it!
+                live_music_from_fb = True
+                is_cont = bool(
+                    (panel and panel.get("is_continued"))
+                    or (skey == prev_song_key and (item.get("transition") or "") != "Crossfade song" and fb_s_start > 0.0)
+                )
+                song_start_s = fb_s_start
+                song_end_s = fb_s_end if fb_has_cut else min(fb_s_end, fb_s_start + eff_dur)
+                if not is_cont:
+                    song_start_slot = idx_i
+            elif skey == prev_song_key and (item.get("transition") or "") != "Crossfade song":
                 is_cont = True
                 song_start_s = song_cursor
+                song_end_s = song_start_s + eff_dur
             else:
                 song_start_s = float(item.get("song_offset_sec") or 0.0)
                 song_start_slot = idx_i
-            song_end_s = song_start_s + eff_dur
+                song_end_s = song_start_s + eff_dur
             song_cursor = song_end_s
-            prefix = "↪ " if is_cont else ""
+            prefix = ("⚡ " if live_music_from_fb else "") + ("↪ " if is_cont else "")
             song_part_label = f"{prefix}{_fmt_mmss(song_start_s)}→{_fmt_mmss(song_end_s)}"
             prev_song_key = skey
         else:
@@ -1033,6 +1128,8 @@ def compute_timeline(
             "song_dur_sec": round(song_dur_s, 1),
             "song_part_label": song_part_label,
             "is_continued": is_cont,
+            "live_music_from_fb": live_music_from_fb,
+            "dur_from_fb": dur_from_fb,
             "song_start_slot": song_start_slot if skey else 0,
             "copyright_status": c_status,
             "copyright_label": c_label,
@@ -1554,7 +1651,7 @@ def apply_order_to_flashback(plan: dict, *, panels: list[dict] | None = None) ->
     updated = 0
     skipped = 0
     for idx_i, it in enumerate(plan.get("items") or [], 1):
-        panel = by_uid.get(it.get("replay_uuid") or "") or by_name.get((it.get("title") or "").strip().lower())
+        panel = _match_panel_for_item(it, p_rows, by_uid, by_name)
         if not panel or not panel.get("flashback") or not panel.get("uuid"):
             skipped += 1
             continue
@@ -1573,6 +1670,65 @@ def apply_order_to_flashback(plan: dict, *, panels: list[dict] | None = None) ->
     if updated:
         save_plan(plan)
     return {"updated": updated, "skipped": skipped, "total": len(plan.get("items") or [])}
+
+
+def sync_from_flashback(
+    plan: dict,
+    *,
+    panels: list[dict] | None = None,
+    pull_songs: bool = True,
+) -> dict:
+    """Pull real edited clip lengths, cut song ranges, songs, links, and export status from Flashback into *plan*."""
+    p_rows = list(panels) if panels is not None else fbpanel.list_panels()
+    by_uid = {str(r.get("uuid") or ""): r for r in p_rows if r.get("uuid")}
+    by_name = {(r.get("name") or "").strip().lower(): r for r in p_rows if r.get("name")}
+    updated_shots = 0
+    linked_replays = 0
+    synced_songs = 0
+    for it in plan.get("items") or []:
+        panel = _match_panel_for_item(it, p_rows, by_uid, by_name)
+        if not panel:
+            continue
+        changed = False
+        if panel.get("uuid") and it.get("replay_uuid") != panel["uuid"]:
+            it["replay_uuid"] = panel["uuid"]
+            it["flashback_dir"] = panel.get("flashback") or it.get("flashback_dir") or ""
+            linked_replays += 1
+            changed = True
+        fb_sf, fb_sn, fb_s_start, fb_s_end, _fb_dur, fb_has_cut = _panel_live_music_range(panel)
+        fb_exp = float(panel.get("export_sec") or 0.0)
+        new_dur = fb_exp if fb_exp >= 2.0 else ((fb_s_end - fb_s_start) if fb_has_cut else 0.0)
+        if new_dur >= 2.0 and abs(float(it.get("duration_sec") or 0.0) - new_dur) >= 0.5:
+            it["duration_sec"] = round(new_dur, 1)
+            changed = True
+        if pull_songs and (fb_sf or fb_sn):
+            if fb_sf and it.get("song_file") != fb_sf:
+                it["song_file"] = fb_sf
+                it["song_name"] = fb_sn or cpy.clean_song_title(fb_sf)
+                synced_songs += 1
+                changed = True
+            elif fb_sn and not it.get("song_name"):
+                it["song_name"] = fb_sn
+                synced_songs += 1
+                changed = True
+            if (fb_has_cut or fb_s_start > 0.0) and abs(float(it.get("song_offset_sec") or 0.0) - fb_s_start) >= 0.5:
+                it["song_offset_sec"] = round(fb_s_start, 1)
+                changed = True
+        fb_st = str(panel.get("status") or "").strip().lower()
+        exp_f = str(panel.get("exported_file") or "").strip()
+        if (fb_st == "exported" or (exp_f and os.path.isfile(exp_f))) and not it.get("done"):
+            it["done"] = True
+            changed = True
+        if changed:
+            updated_shots += 1
+    if updated_shots:
+        save_plan(plan)
+    return {
+        "updated_shots": updated_shots,
+        "linked_replays": linked_replays,
+        "synced_songs": synced_songs,
+        "total": len(plan.get("items") or []),
+    }
 
 
 def sync_plan_to_montage(plan: dict, proj: dict, *, panels: list[dict] | None = None) -> dict:

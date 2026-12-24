@@ -26,6 +26,9 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Live Flashback → Master Plan Music Range & Duration Sync (`mcsm/masterplan.py`, `mcsm/gui.py`)**:
+    - `compute_timeline` now automatically resolves linked Flashback edits (by UUID, exact title, or date + fuzzy title for newly opened Moments) and pulls real Flashback cut durations (`export_sec` or actual Flashback audio cut `song_end_sec - song_start_sec`) and exact edited song ranges (`⚡ 0:00→2:02`), automatically cascading all downstream song splits (`↪ 2:02→2:24`, …) across the Act.
+    - Added **`🔄 Sync from Flashback`** on the Master Plan footer to persist real Flashback durations, cut ranges, songs, links, and export status back into the plan JSON, and upgraded **`Refresh`** and switching onto the Master Plan tab to live-rescan Flashback Studio from disk automatically.
   - **Flashback Spectate Slot-9 Crash Fix (`mcsm-link 0.8.20` — `FlashbackInventoryCrashFixMixin`)**:
     - Fixed an off-by-one `ArrayIndexOutOfBoundsException: Index 9 out of bounds for length 9` crash inside Flashback's `ReplayGamePacketHandler` (`handleSetPlayerInventory` checked `slot > 9` instead of `slot >= 9`, and `handleContainerSetSlot` lacked a `slot >= 9` guard for `containerId == 0`) that crashed Flashback whenever spectating a player who picked up/moved an item into inventory slot 9. Patched universally across MC `1.21.5`, `1.21.10`, `1.21.11`, and `26.1+` (`26.2`/`26.3`).
   - **Master Plan `🎥 Real recordings only` Auto-Build Mode (`mcsm/masterplan.py`, `mcsm/gui.py`)**:

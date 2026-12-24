@@ -280,6 +280,7 @@ BUTTON_TIPS = {
     "Toggle Done": "Mark or unmark the selected shot as Done.",
     "Remove Shot": "Remove the selected shot from this Master Plan (never deletes any recordings or files).",
     "📌 Apply Order → Flashback": "Stamp the exact #01, #02, #03… Master Plan order onto every linked Flashback Studio clip so Flashback and in-game mcsm-link match 1-to-1.",
+    "🔄 Sync from Flashback": "Pull your latest edited clip lengths, cut song ranges, songs & export status straight from Flashback into this Master Plan (and cascade downstream song splits).",
     "🎞 Sync → Montage": "Push this exact Master Plan shot order AND continuous chapter song spans into your Montage project.",
     "🛡 Copyright Test Plan": "Send every unique song in this Master Plan straight into the Copyright Test Video Maker.",
     "📄 Export Shot Sheet…": "Export a clean, printable Production Shot Sheet (.html or .md) with timestamps, song splits, camera directions, and YouTube status.",
@@ -1411,7 +1412,16 @@ class App(ttk.Frame):
         nb.add(self._tab_extra_niche(nb), text="Extra / Niche")
         self._apply_workspace_context()
         self._ctx_loading = False
-        nb.bind("<<NotebookTabChanged>>", lambda _e: self._save_workspace_context())
+        nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _on_tab_changed(self, _ev=None) -> None:
+        self._save_workspace_context()
+        try:
+            nb = getattr(self, "notebook", None)
+            if nb is not None and nb.tab(nb.select(), "text") == "Master Plan":
+                self._mp_refresh_live(quiet=True)
+        except Exception:
+            pass
 
     def _apply_workspace_context(self) -> None:
         """Restore remembered year, filters, sort order, and active tab from settings.json (if enabled)."""
@@ -10373,11 +10383,12 @@ class App(ttk.Frame):
         bot = ttk.Frame(f)
         bot.grid(row=5, column=0, sticky="ew")
         ttk.Button(bot, text="📌 Apply Order → Flashback", command=self._mp_apply_to_flashback).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="🔄 Sync from Flashback", command=self._mp_sync_from_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="🎞 Sync → Montage", command=self._mp_sync_to_montage).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="🛡 Copyright Test Plan", command=lambda: self._open_copyright_test_dialog(source="masterplan")).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="▶ Open in Flashback", command=self._mp_open_in_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📄 Export Shot Sheet…", command=self._mp_export_sheet).pack(side="left", padx=(0, 5))
-        ttk.Button(bot, text="Refresh", command=self._mp_render).pack(side="left", padx=(0, 10))
+        ttk.Button(bot, text="Refresh", command=self._mp_refresh_live).pack(side="left", padx=(0, 10))
         self.mp_status_var = tk.StringVar(value="")
         ttk.Label(bot, textvariable=self.mp_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -10730,7 +10741,8 @@ class App(ttk.Frame):
             f"Movie @ {r['movie_range_label']} ({r['effective_dur']:.0f}s) · {r['vibe_badge']} · Transition: {it.get('transition') or '—'}",
         ]
         if r["song_name"]:
-            parts.append(f"Song: {r['song_name']}  ({r['song_part_label']}, YouTube: {r['copyright_label']})")
+            live_tag = " · ⚡ Live from Flashback" if r.get("live_music_from_fb") else ""
+            parts.append(f"Song: {r['song_name']}  ({r['song_part_label']}{live_tag}, YouTube: {r['copyright_label']})")
         else:
             parts.append("Song: None assigned yet — click '🎵 Pick / Suggest Song…'")
         if it.get("camera_notes"):
@@ -12380,6 +12392,34 @@ class App(ttk.Frame):
             menu.add_command(label=f"Set Order #{pl}…", command=self._mp_set_position)
             menu.add_command(label=f"Remove Shot(s){pl}", command=self._mp_remove_shot)
         menu.tk_popup(ev.x_root, ev.y_root)
+
+    def _mp_refresh_live(self, *, quiet: bool = False) -> None:
+        """Re-scan Flashback Studio replays from disk so Master Plan immediately reflects live Flashback edits."""
+        from . import fbpanel
+        try:
+            self.fb_panel_rows = fbpanel.list_panels()
+        except Exception:
+            pass
+        self._mp_render()
+        if not quiet and hasattr(self, "mp_status_var"):
+            self.mp_status_var.set("Refreshed live durations, song splits & status from Flashback!")
+
+    def _mp_sync_from_flashback(self) -> None:
+        from . import fbpanel, masterplan as mp_mod
+        if not self.mp_current:
+            return
+        try:
+            self.fb_panel_rows = fbpanel.list_panels()
+        except Exception:
+            pass
+        res = mp_mod.sync_from_flashback(self.mp_current, panels=self.fb_panel_rows if self.fb_panel_rows else None)
+        self._mp_render()
+        msg = (
+            f"Synced {res['updated_shots']} shot(s) from Flashback "
+            f"({res['linked_replays']} newly linked, {res['synced_songs']} song(s) updated) — downstream splits updated!"
+        )
+        self.mp_status_var.set(msg)
+        self.log(msg + "\n")
 
     def _mp_apply_to_flashback(self) -> None:
         from . import masterplan as mp_mod
