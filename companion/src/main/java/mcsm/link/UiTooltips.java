@@ -33,8 +33,10 @@ public final class UiTooltips {
         EXACT.put("Set Drop = Here", "Save the current song timestamp at the playhead as YOUR custom beat drop (synced to Music Library, Suggest Music & Copyright Test!).");
         EXACT.put("Start @ Drop (-5s)", "Set Skip Intro to 5 seconds before this song's drop and update Flashback's timeline so the buildup lands cleanly on the drop!");
         EXACT.put("Rep", "Replace the currently selected song track in this replay with this song.");
-        EXACT.put("Play", "Audition an 18-second preview from the start of this song right inside Flashback.");
-        EXACT.put("Drop", "Audition an 18-second preview starting right at this song's detected beat drop / climax!");
+        EXACT.put("Play", "Play the full song right inside Flashback (instant streaming with live seek & volume!).");
+        EXACT.put("Drop", "Play the full song starting right at its detected/custom beat drop inside Flashback!");
+        EXACT.put("-15s", "Jump the song preview back 15 seconds.");
+        EXACT.put("+15s", "Jump the song preview forward 15 seconds.");
         EXACT.put("*", "Unstar this song (synced with MCSM Desktop favorites).");
         EXACT.put(".", "Star this song as a Favorite (boosts it in Best Match & syncs with MCSM Desktop).");
         EXACT.put("Hide Blocked", "Hide songs marked Blocked worldwide on YouTube (recommended).");

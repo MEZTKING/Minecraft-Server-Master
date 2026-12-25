@@ -8,10 +8,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.Clip;
+import javax.sound.sampled.DataLine;
 import javax.sound.sampled.FloatControl;
+import javax.sound.sampled.SourceDataLine;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -122,13 +122,18 @@ public final class MusicLibrary {
     private static volatile List<String> categories = Collections.singletonList("All");
     private static volatile int revision = 0;
 
-    // Preview audition state
+    // Full-song streaming audition preview state (zero-latency SourceDataLine + seek)
     private static final AtomicInteger PREVIEW_GEN = new AtomicInteger(0);
-    private static volatile Clip previewClip = null;
+    private static volatile SourceDataLine previewLine = null;
     private static volatile Process previewProc = null;
+    private static volatile Track previewCurrentTrack = null;
     private static volatile String previewTrackPath = "";
     private static volatile String previewStatus = "";
     private static volatile boolean previewBusy = false;
+    private static volatile boolean previewPlaying = false;
+    private static volatile double previewStartSec = 0.0;
+    private static volatile double previewDurationSec = 0.0;
+    private static volatile long previewBytesWritten = 0L;
     private static volatile float previewVolumePct = 30.0f;
 
     private MusicLibrary() {}
@@ -520,34 +525,41 @@ public final class MusicLibrary {
     }
 
     // -----------------------------------------------------------------------
-    // Lightweight In-Game Audition Preview Player (Start or Drop, gentle dB)
+    // Full-Song Streaming In-Game Audition Preview Player (Start, Drop & Seek)
     // -----------------------------------------------------------------------
 
     public static float getPreviewVolumePct() { return previewVolumePct; }
 
     public static void setPreviewVolumePct(float pct) {
         previewVolumePct = Math.max(0.0f, Math.min(100.0f, pct));
-        applyPreviewGain(previewClip, previewVolumePct);
+        applyPreviewGain(previewLine, previewVolumePct);
     }
 
     public static boolean isPreviewPlaying() {
-        Clip c = previewClip;
-        return previewBusy || (c != null && c.isRunning());
+        return previewBusy || previewPlaying;
     }
 
+    public static Track getPreviewCurrentTrack() { return previewCurrentTrack; }
     public static String getPreviewTrackPath() { return previewTrackPath; }
     public static String getPreviewStatus() { return previewStatus; }
+    public static double getPreviewDurationSec() { return previewDurationSec; }
+
+    public static double getPreviewPositionSec() {
+        double pos = previewStartSec + (previewBytesWritten / (44100.0 * 4.0));
+        if (previewDurationSec > 0.5) return Math.min(previewDurationSec, Math.max(0.0, pos));
+        return Math.max(0.0, pos);
+    }
 
     private static float pctToDb(float pct) {
         if (pct <= 0.5f) return -80.0f;
         return -42.0f + (pct / 100.0f) * 42.0f; // matches Desktop MCSM perceptual curve (-42 dB -> 0 dB)
     }
 
-    private static void applyPreviewGain(Clip c, float pct) {
-        if (c == null) return;
+    private static void applyPreviewGain(SourceDataLine line, float pct) {
+        if (line == null) return;
         try {
-            if (c.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
-                FloatControl g = (FloatControl) c.getControl(FloatControl.Type.MASTER_GAIN);
+            if (line.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
+                FloatControl g = (FloatControl) line.getControl(FloatControl.Type.MASTER_GAIN);
                 float db = pct <= 0.5f ? g.getMinimum() : Math.max(g.getMinimum(), Math.min(g.getMaximum(), pctToDb(pct)));
                 g.setValue(db);
             }
@@ -557,45 +569,72 @@ public final class MusicLibrary {
     public static void stopPreview() {
         PREVIEW_GEN.incrementAndGet();
         previewBusy = false;
+        previewPlaying = false;
+        previewCurrentTrack = null;
         previewTrackPath = "";
         previewStatus = "";
+        previewStartSec = 0.0;
+        previewDurationSec = 0.0;
+        previewBytesWritten = 0L;
         Process p = previewProc;
         previewProc = null;
         if (p != null) {
             try { p.destroyForcibly(); } catch (Throwable ignored) {}
         }
-        Clip c = previewClip;
-        previewClip = null;
-        if (c != null) {
-            try { c.stop(); c.flush(); c.close(); } catch (Throwable ignored) {}
+        SourceDataLine line = previewLine;
+        previewLine = null;
+        if (line != null) {
+            try { line.stop(); line.flush(); line.close(); } catch (Throwable ignored) {}
         }
     }
 
     public static void previewTrack(Track tr, boolean fromDrop) {
         if (tr == null || tr.path.isEmpty()) return;
+        double startSec = (fromDrop && tr.dropSec > 4.0) ? Math.max(0.0, tr.dropSec - 2.0) : 0.0;
+        previewTrackAt(tr, startSec, fromDrop && startSec > 0.0 ? " (Drop)" : "");
+    }
+
+    public static void seekPreview(double targetSec) {
+        Track tr = previewCurrentTrack;
+        if (tr == null || tr.path.isEmpty()) return;
+        double clamped = Math.max(0.0, tr.durationSec > 1.0 ? Math.min(tr.durationSec - 0.5, targetSec) : targetSec);
+        previewTrackAt(tr, clamped, "");
+    }
+
+    public static void previewTrackAt(Track tr, double startSec, String tag) {
+        if (tr == null || tr.path.isEmpty()) return;
         stopPreview();
         final int gen = PREVIEW_GEN.incrementAndGet();
-        final double startSec = (fromDrop && tr.dropSec > 4.0) ? Math.max(0.0, tr.dropSec - 2.0) : 0.0;
+        final double ss = Math.max(0.0, startSec);
         previewBusy = true;
+        previewPlaying = false;
+        previewCurrentTrack = tr;
         previewTrackPath = tr.path;
-        previewStatus = "Previewing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "") + "...";
+        previewStartSec = ss;
+        previewDurationSec = Math.max(0.0, tr.durationSec);
+        previewBytesWritten = 0L;
+        previewStatus = "Starting: " + tr.title + (tag == null ? "" : tag) + "...";
+
         PREVIEW_WORKER.submit(() -> {
+            SourceDataLine line = null;
+            Process proc = null;
             try {
                 String ffmpeg = AudioProcessor.findFfmpeg();
                 if (ffmpeg == null) {
-                    previewStatus = "ffmpeg not found for preview";
-                    previewBusy = false;
+                    if (gen == PREVIEW_GEN.get()) {
+                        previewStatus = "ffmpeg not found for preview";
+                        previewBusy = false;
+                    }
                     return;
                 }
                 List<String> cmd = new ArrayList<>();
                 cmd.add(ffmpeg);
                 cmd.add("-hide_banner");
                 cmd.add("-loglevel"); cmd.add("error");
-                if (startSec > 0.1) {
-                    cmd.add("-ss"); cmd.add(String.format(Locale.ROOT, "%.2f", startSec));
+                if (ss > 0.05) {
+                    cmd.add("-ss"); cmd.add(String.format(Locale.ROOT, "%.2f", ss));
                 }
                 cmd.add("-i"); cmd.add(tr.path);
-                cmd.add("-t"); cmd.add("18");
                 cmd.add("-vn");
                 cmd.add("-ac"); cmd.add("2");
                 cmd.add("-ar"); cmd.add("44100");
@@ -605,41 +644,66 @@ public final class MusicLibrary {
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-                Process proc = pb.start();
+                proc = pb.start();
                 previewProc = proc;
-                byte[] pcmBytes = proc.getInputStream().readAllBytes();
-                proc.waitFor();
-                previewProc = null;
-                if (gen != PREVIEW_GEN.get()) return;
-                int alignedLen = (pcmBytes.length / 4) * 4;
-                if (alignedLen < 4096) {
-                    previewStatus = "Could not decode preview";
-                    previewBusy = false;
+
+                AudioFormat pcm = new AudioFormat(44100.0f, 16, 2, true, false);
+                DataLine.Info info = new DataLine.Info(SourceDataLine.class, pcm);
+                line = (SourceDataLine) AudioSystem.getLine(info);
+                line.open(pcm, 32768);
+                if (gen != PREVIEW_GEN.get()) {
+                    line.close();
+                    proc.destroyForcibly();
                     return;
                 }
-                AudioFormat pcm = new AudioFormat(44100.0f, 16, 2, true, false);
-                Clip clip = AudioSystem.getClip();
-                clip.open(pcm, pcmBytes, 0, alignedLen);
-                if (gen != PREVIEW_GEN.get()) { clip.close(); return; }
-                applyPreviewGain(clip, previewVolumePct);
-                clip.addLineListener(ev -> {
-                    if (ev.getType() == javax.sound.sampled.LineEvent.Type.STOP) {
-                        if (previewClip == clip) {
-                            previewClip = null;
-                            previewStatus = "";
-                            previewTrackPath = "";
-                        }
-                        try { clip.close(); } catch (Throwable ignored) {}
-                    }
-                });
-                previewClip = clip;
+                applyPreviewGain(line, previewVolumePct);
+                line.start();
+                previewLine = line;
                 previewBusy = false;
-                previewStatus = "Playing: " + tr.title + (fromDrop && startSec > 0 ? " (Drop)" : "");
-                clip.start();
+                previewPlaying = true;
+                previewStatus = "Playing: " + tr.title + (tag == null ? "" : tag);
+
+                byte[] buf = new byte[8192];
+                int carry = 0;
+                var in = proc.getInputStream();
+                while (gen == PREVIEW_GEN.get()) {
+                    int n = in.read(buf, carry, buf.length - carry);
+                    if (n < 0) break;
+                    int total = carry + n;
+                    int aligned = (total / 4) * 4;
+                    if (aligned > 0) {
+                        int written = line.write(buf, 0, aligned);
+                        previewBytesWritten += written;
+                    }
+                    carry = total - aligned;
+                    if (carry > 0 && aligned > 0) {
+                        System.arraycopy(buf, aligned, buf, 0, carry);
+                    }
+                }
+                if (gen == PREVIEW_GEN.get()) {
+                    line.drain();
+                }
             } catch (Throwable t) {
                 if (gen == PREVIEW_GEN.get()) {
                     previewStatus = "Preview failed: " + t.getMessage();
+                }
+            } finally {
+                if (proc != null) {
+                    try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+                }
+                if (line != null) {
+                    try { line.stop(); line.flush(); line.close(); } catch (Throwable ignored) {}
+                }
+                if (gen == PREVIEW_GEN.get()) {
+                    previewProc = null;
+                    previewLine = null;
                     previewBusy = false;
+                    previewPlaying = false;
+                    previewCurrentTrack = null;
+                    previewTrackPath = "";
+                    if (previewStatus.startsWith("Playing:") || previewStatus.startsWith("Starting:")) {
+                        previewStatus = "";
+                    }
                 }
             }
         });

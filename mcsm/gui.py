@@ -4860,7 +4860,7 @@ class App(ttk.Frame):
             if mm.is_preview_playing() and state.get("last_aud"):
                 tr_p, st_s = state["last_aud"]
                 threading.Thread(
-                    target=lambda: mm.preview_track(tr_p, start_sec=st_s, duration_sec=15.0, volume_pct=p),
+                    target=lambda: mm.preview_track(tr_p, start_sec=st_s, duration_sec=None, volume_pct=p),
                     daemon=True,
                 ).start()
 
@@ -5058,7 +5058,7 @@ class App(ttk.Frame):
 
             def _bg():
                 try:
-                    mm.preview_track(tr["path"], start_sec=st, duration_sec=15.0, volume_pct=pvol)
+                    mm.preview_track(tr["path"], start_sec=st, duration_sec=None, volume_pct=pvol)
                     win.after(0, lambda: play_status_var.set(f"Playing '{tr['title'][:36]}' @ {_fmt_t(st)} ({_fmt_pvol(pvol)})"))
                 except Exception as exc:
                     win.after(0, lambda e=str(exc): play_status_var.set(f"Preview failed: {e}"))
@@ -7322,7 +7322,7 @@ class App(ttk.Frame):
             menu.add_command(label=f"⬇ Download Selected ({len(sels)}) + Add to Copyright Test", command=lambda: _download_sel(add_to_cpy=True))
             if first.get("already_local") and first.get("local_path"):
                 menu.add_separator()
-                menu.add_command(label="▶ Play Local Copy (15s)", command=lambda: mm.preview_track(first["local_path"], start_sec=0.0, duration_sec=15.0))
+                menu.add_command(label="▶ Play Local Copy (Full)", command=lambda: mm.preview_track(first["local_path"], start_sec=0.0, duration_sec=None))
                 menu.add_command(label="➕ Add Local Copy to Copyright Queue", command=lambda: (cpy.add_to_queue([first["local_path"]]), on_imported and on_imported({})))
             try:
                 menu.tk_popup(ev.x_root, ev.y_root)

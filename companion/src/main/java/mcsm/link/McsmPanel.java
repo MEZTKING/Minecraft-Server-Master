@@ -2800,6 +2800,31 @@ public final class McsmPanel {
             ImGuiBridge.sameLine();
             ImGuiBridge.textColored(0.45f, 0.92f, 0.62f, 1.0f, "| " + pStat);
         }
+        if (MusicLibrary.isPreviewPlaying()) {
+            double pPos = MusicLibrary.getPreviewPositionSec();
+            double pDur = MusicLibrary.getPreviewDurationSec();
+            if (ImGuiBridge.smallButton("-15s##lib_sk_m")) {
+                MusicLibrary.seekPreview(Math.max(0.0, pPos - 15.0));
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+15s##lib_sk_p")) {
+                MusicLibrary.seekPreview(pPos + 15.0);
+            }
+            if (pDur > 1.0) {
+                ImGuiBridge.sameLine();
+                float[] seekArr = {(float) pPos};
+                ImGuiBridge.setNextItemWidth(160f);
+                if (ImGuiBridge.sliderFloat(
+                        String.format(Locale.ROOT, "%s / %s##lib_seek", fmtSecDec(pPos), fmtSecDec(pDur)),
+                        seekArr, 0.0f, (float) pDur)
+                        && Math.abs(seekArr[0] - pPos) >= 0.75) {
+                    MusicLibrary.seekPreview(seekArr[0]);
+                }
+            } else {
+                ImGuiBridge.sameLine();
+                ImGuiBridge.text(fmtSecDec(pPos));
+            }
+        }
 
         // Scrollable song list
         float listH = expandedHeight ? 320f : 230f;

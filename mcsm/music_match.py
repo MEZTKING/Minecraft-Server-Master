@@ -1244,10 +1244,10 @@ def preview_track(
     track_path: str,
     *,
     start_sec: float = 0.0,
-    duration_sec: float | None = 15.0,
+    duration_sec: float | None = None,
     volume_pct: float | None = None,
 ) -> str:
-    """Render a WAV snippet (or full remaining track if ``duration_sec is None``) via ``ffmpeg`` and play via ``winsound``."""
+    """Render a WAV (full remaining track by default, or *duration_sec* if given) via ``ffmpeg`` and play via ``winsound``."""
     stop_preview()
     if not os.path.isfile(track_path):
         raise FileNotFoundError(f"Audio file not found: {track_path}")
@@ -1263,12 +1263,12 @@ def preview_track(
     ss = max(0.0, float(start_sec))
     cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ss:.2f}"]
     if duration_sec is not None:
-        dur = max(1.0, min(600.0, float(duration_sec)))
+        dur = max(1.0, min(1800.0, float(duration_sec)))
         cmd += ["-t", f"{dur:.2f}"]
         af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.15,afade=t=out:st={max(0.3, dur - 0.6):.2f}:d=0.55"
     else:
-        dur = 600.0
-        cmd += ["-t", "600"]
+        dur = 1800.0
+        cmd += ["-t", "1800"]
         af_chain = f"volume={gain:.6f},afade=t=in:st=0:d=0.12"
     cmd += [
         "-i", track_path,
