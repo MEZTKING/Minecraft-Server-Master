@@ -2922,6 +2922,87 @@ public final class FlashbackBridge {
         return 0xFFFFCC33;
     }
 
+    public static final class MinecraftDayInfo {
+        public final long rawDayTime;
+        public final long day;
+        public final int timeOfDayTicks;
+        public final int hour;
+        public final int minute;
+        public final String phase;
+        public final boolean isNight;
+        public final boolean isDawnOrDusk;
+
+        public MinecraftDayInfo(long rawDayTime) {
+            this.rawDayTime = Math.max(0L, rawDayTime);
+            this.day = Math.floorDiv(this.rawDayTime, 24000L);
+            this.timeOfDayTicks = (int) Math.floorMod(this.rawDayTime, 24000L);
+            this.hour = (int) (((this.timeOfDayTicks / 1000L) + 6L) % 24L);
+            this.minute = (int) ((this.timeOfDayTicks % 1000L) * 60L / 1000L);
+            if (timeOfDayTicks < 1000) {
+                this.phase = "Sunrise";
+                this.isNight = false;
+                this.isDawnOrDusk = true;
+            } else if (timeOfDayTicks < 6000) {
+                this.phase = "Morning";
+                this.isNight = false;
+                this.isDawnOrDusk = false;
+            } else if (timeOfDayTicks < 11500) {
+                this.phase = "Afternoon";
+                this.isNight = false;
+                this.isDawnOrDusk = false;
+            } else if (timeOfDayTicks < 13500) {
+                this.phase = "Sunset";
+                this.isNight = false;
+                this.isDawnOrDusk = true;
+            } else if (timeOfDayTicks < 22500) {
+                this.phase = "Night";
+                this.isNight = true;
+                this.isDawnOrDusk = false;
+            } else {
+                this.phase = "Dawn";
+                this.isNight = false;
+                this.isDawnOrDusk = true;
+            }
+        }
+    }
+
+    private static volatile boolean dayTimeReflInit = false;
+    private static Method mLevelDayTime = null;
+
+    /**
+     * Reads the active replay world's current Minecraft Day &amp; time-of-day across all MC versions
+     * (1.21.5–1.21.11 {@code Level.getDayTime / method_8532} and 26.1+ {@code getOverworldClockTime}).
+     */
+    public static MinecraftDayInfo currentMinecraftDayInfo() {
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc == null || mc.level == null) return null;
+            Object lvl = mc.level;
+            if (!dayTimeReflInit) {
+                synchronized (FlashbackBridge.class) {
+                    if (!dayTimeReflInit) {
+                        Class<?> cls = lvl.getClass();
+                        for (String name : new String[]{"getOverworldClockTime", "getDefaultClockTime", "getDayTime", "method_8532"}) {
+                            try {
+                                Method m = cls.getMethod(name);
+                                if (m.getReturnType() == long.class) {
+                                    mLevelDayTime = m;
+                                    break;
+                                }
+                            } catch (NoSuchMethodException ignored) {}
+                        }
+                        dayTimeReflInit = true;
+                    }
+                }
+            }
+            if (mLevelDayTime != null) {
+                long raw = (Long) mLevelDayTime.invoke(lvl);
+                return new MinecraftDayInfo(raw);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public static String capabilitiesSummary() {
         ensureResolved();
         return "UI: " + (ImGuiBridge.isReady() ? "ok" : "off")

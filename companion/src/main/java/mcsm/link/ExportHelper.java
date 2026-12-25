@@ -35,7 +35,7 @@ public final class ExportHelper {
         public int width = 1920;
         public int height = 1080;
         public int fps = 60;
-        public int bitrate_mbps = 30;
+        public int bitrate_mbps = 45;
         public boolean record_audio = true;
         public boolean stereo_audio = true;
         public boolean no_gui = false;
@@ -62,7 +62,7 @@ public final class ExportHelper {
             if (width < 320 || width > 7680) width = 1920;
             if (height < 240 || height > 4320) height = 1080;
             if (fps < 15 || fps > 240) fps = 60;
-            if (bitrate_mbps < 5 || bitrate_mbps > 200) bitrate_mbps = 30;
+            if (bitrate_mbps < 5 || bitrate_mbps > 250) bitrate_mbps = 45;
             if (christmas_chests == null) christmas_chests = "off";
             String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);
             if (!"off".equals(xc) && !"auto".equals(xc) && !"on".equals(xc)) xc = "off";

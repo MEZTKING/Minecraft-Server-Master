@@ -7823,7 +7823,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             mo.save_export_config({"active_folder": clips_dir, "active_project": "2025 Montage Clips"})
             cfg = mo.load_export_config()
             self.assertEqual(cfg["active_folder"], clips_dir)
-            self.assertEqual(cfg["bitrate_mbps"], 30)
+            self.assertEqual(cfg["bitrate_mbps"], 45)
             self.assertTrue(cfg["record_audio"])
             self.assertFalse(cfg["no_gui"])
 

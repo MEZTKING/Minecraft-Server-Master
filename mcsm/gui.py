@@ -1204,7 +1204,7 @@ class App(ttk.Frame):
                    "    organized folder (e.g. Videos\\2025 Montage Clips), and exports in 1 click.\n"
                    "  • Manual settings (if using File -> Export to video): ALWAYS tick 'Record Audio'\n"
                    "    and LEAVE 'No GUI' UNCHECKED (so Now Playing & 2D texts render!).\n"
-                   "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 30m  |  Stereo AAC  |  SSAA off\n"),
+                   "      1920 x 1080  |  60 FPS  |  MP4  |  H264 (AVC)  |  Bitrate 45m  |  Stereo AAC  |  SSAA off\n"),
             ("h2", "Why are there TWO Undo / Redo shortcuts?\n"),
             ("key", "  Desktop App Ctrl+Z / Ctrl+Y"), ("", "  Undoes/redoes MCSM edits (Master Plan, Acts, Montage, Triage, Sequence & Notes!)\n"),
             ("key", "  Flashback Ctrl+Z / Ctrl+Y  "), ("", "  Undoes/redoes FLASHBACK keyframes (Camera, FOV, Speed, etc.)\n"),
@@ -8188,7 +8188,7 @@ class App(ttk.Frame):
         width_var = tk.StringVar(value=str(cfg.get("width", 1920)))
         height_var = tk.StringVar(value=str(cfg.get("height", 1080)))
         fps_var = tk.StringVar(value=str(cfg.get("fps", 60)))
-        br_var = tk.StringVar(value=str(cfg.get("bitrate_mbps", 30)))
+        br_var = tk.StringVar(value=str(cfg.get("bitrate_mbps", 45)))
         max_br_var = tk.BooleanVar(value=False)
         cont_var = tk.StringVar(value=str(cfg.get("container", "MP4")))
         vcodec_var = tk.StringVar(value=str(cfg.get("codec", "H264")))
@@ -8209,9 +8209,9 @@ class App(ttk.Frame):
             max_br_var.set(False); cont_var.set("MP4"); vcodec_var.set("H264"); ssaa_var.set(False)
             _refresh_preview()
 
-        ttk.Button(qrow, text="1080p60 (30m) ★", command=lambda: _apply_preset(1920, 1080, 60, 30)).pack(side="left", padx=(0, 4))
-        ttk.Button(qrow, text="1440p60 (45m)", command=lambda: _apply_preset(2560, 1440, 60, 45)).pack(side="left", padx=(0, 4))
-        ttk.Button(qrow, text="4K60 (60m)", command=lambda: _apply_preset(3840, 2160, 60, 60)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="1080p60 (45m) ★", command=lambda: _apply_preset(1920, 1080, 60, 45)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="1440p60 (65m)", command=lambda: _apply_preset(2560, 1440, 60, 65)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="4K60 (90m)", command=lambda: _apply_preset(3840, 2160, 60, 90)).pack(side="left", padx=(0, 4))
 
         # Resolution / FPS / Bitrate row
         vrow1 = ttk.Frame(set_box)
@@ -8223,7 +8223,7 @@ class App(ttk.Frame):
         ttk.Label(vrow1, text="FPS:").pack(side="left", padx=(0, 4))
         ttk.Combobox(vrow1, textvariable=fps_var, values=["30", "60", "120"], width=5).pack(side="left", padx=(0, 10))
         ttk.Label(vrow1, text="Bitrate (Mbps):").pack(side="left", padx=(0, 4))
-        ttk.Combobox(vrow1, textvariable=br_var, values=["20", "30", "45", "60", "80"], width=5).pack(side="left", padx=(0, 8))
+        ttk.Combobox(vrow1, textvariable=br_var, values=["30", "45", "65", "90", "120"], width=5).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(vrow1, text="Max bitrate", variable=max_br_var).pack(side="left")
 
         # Container / Codecs row

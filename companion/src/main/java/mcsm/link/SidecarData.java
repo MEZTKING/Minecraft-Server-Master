@@ -41,6 +41,7 @@ public final class SidecarData {
         public List<String> groups = new ArrayList<>();
         public List<CaptionItem> captions = new ArrayList<>();
         public NowPlayingConfig now_playing = new NowPlayingConfig();
+        public DayCounterConfig day_counter = new DayCounterConfig();
 
         public void normalize() {
             if (status == null) status = "";
@@ -50,6 +51,8 @@ public final class SidecarData {
             if (exported_file == null) exported_file = "";
             if (now_playing == null) now_playing = new NowPlayingConfig();
             now_playing.normalize();
+            if (day_counter == null) day_counter = new DayCounterConfig();
+            day_counter.normalize();
             if (events == null) events = new ArrayList<>();
             if (moments == null) moments = new ArrayList<>();
             if (markers == null) markers = new ArrayList<>();
@@ -179,6 +182,48 @@ public final class SidecarData {
             this.anim_style = "slide";
             this.anim_in_sec = 0.55;
             this.anim_out_sec = 0.65;
+            this.enabled = wasEnabled;
+        }
+    }
+
+    public static final class DayCounterConfig {
+        public boolean enabled = false;
+        public String position = "top-left";  // top-left, top-right, top-center, bottom-left, bottom-right
+        public String style = "card";         // card, minimal, cinematic
+        public boolean show_time = true;      // show 07:30 · Morning alongside Day N
+        public boolean show_icon = true;      // draw pixel sun / sunset / moon badge
+        public boolean preview_only = false;  // if true, visible while editing but hidden in exported MP4
+        public String prefix = "DAY ";        // e.g. "DAY ", "Day ", "SERVER DAY "
+        public int day_offset = 0;            // e.g. +1 if you want Day 0 to show as Day 1
+        public double scale = 1.0;            // 0.5 .. 2.5
+        public int offset_x = 0;
+        public int offset_y = 0;
+        public String accent_colour = "#FFCC44";
+        public double bg_opacity = 0.74;
+
+        public void normalize() {
+            if (position == null || position.isBlank()) position = "top-left";
+            if (style == null || style.isBlank()) style = "card";
+            if (prefix == null) prefix = "DAY ";
+            if (accent_colour == null || accent_colour.isBlank()) accent_colour = "#FFCC44";
+            if (scale < 0.5 || scale > 2.5) scale = 1.0;
+            if (bg_opacity < 0.0 || bg_opacity > 1.0) bg_opacity = 0.74;
+        }
+
+        public void resetDefaults() {
+            boolean wasEnabled = this.enabled;
+            this.position = "top-left";
+            this.style = "card";
+            this.show_time = true;
+            this.show_icon = true;
+            this.preview_only = false;
+            this.prefix = "DAY ";
+            this.day_offset = 0;
+            this.scale = 1.0;
+            this.offset_x = 0;
+            this.offset_y = 0;
+            this.accent_colour = "#FFCC44";
+            this.bg_opacity = 0.74;
             this.enabled = wasEnabled;
         }
     }

@@ -60,7 +60,7 @@ def load_export_config() -> dict:
         "width": 1920,
         "height": 1080,
         "fps": 60,
-        "bitrate_mbps": 30,
+        "bitrate_mbps": 45,
         "record_audio": True,
         "stereo_audio": True,
         "no_gui": False,

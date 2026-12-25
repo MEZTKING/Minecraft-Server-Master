@@ -34,6 +34,9 @@ public final class NowPlayingOverlay {
             // 1) Render any On-Screen (2D) captions (always visible in preview & export, never clipped by blocks!)
             renderScreenCaptions(guiGraphics, doc);
 
+            // 1b) Render optional Minecraft Day Counter HUD (live preview & optionally export!)
+            renderDayCounterOverlay(guiGraphics, doc);
+
             // 2) Render optional Now Playing music overlay
             if (doc.now_playing == null || !doc.now_playing.enabled) return;
 
@@ -501,6 +504,121 @@ public final class NowPlayingOverlay {
         try {
             mDrawString.invoke(gg, font, text, x, y, color, shadow);
         } catch (Throwable ignored) {}
+    }
+
+    /** Renders a sleek visual Minecraft Day Counter HUD in live Flashback preview (and export unless preview_only). */
+    private static void renderDayCounterOverlay(Object guiGraphics, SidecarData.PanelDoc doc) {
+        if (doc == null || doc.day_counter == null || !doc.day_counter.enabled) return;
+        SidecarData.DayCounterConfig cfg = doc.day_counter;
+        cfg.normalize();
+        if (cfg.preview_only && FlashbackBridge.isExporting()) return;
+
+        FlashbackBridge.MinecraftDayInfo info = FlashbackBridge.currentMinecraftDayInfo();
+        if (info == null) return;
+
+        resolveMethods(guiGraphics.getClass());
+        if (mFill == null || mDrawString == null) return;
+
+        Minecraft mc = Minecraft.getInstance();
+        Font font = mc.font;
+        if (font == null) return;
+        int screenW = mc.getWindow().getGuiScaledWidth();
+        int screenH = mc.getWindow().getGuiScaledHeight();
+        if (screenW <= 0 || screenH <= 0) return;
+
+        long shownDay = Math.max(0L, info.day + cfg.day_offset);
+        String mainTxt = "\u00A7l" + (cfg.prefix == null ? "DAY " : cfg.prefix) + shownDay;
+        String subTxt = cfg.show_time
+                ? String.format(java.util.Locale.ROOT, "%02d:%02d  \u00B7  %s", info.hour, info.minute, info.phase)
+                : "";
+
+        float scale = (float) Math.max(0.5, Math.min(2.5, cfg.scale));
+        int iconW = cfg.show_icon ? 15 : 0;
+        int padX = "cinematic".equals(cfg.style) ? 6 : 9;
+        int padY = "cinematic".equals(cfg.style) ? 4 : 6;
+        int accentW = "card".equals(cfg.style) ? 3 : 0;
+        int textW = Math.max(font.width(mainTxt), subTxt.isEmpty() ? 0 : font.width(subTxt));
+        int lineH = 11;
+        int lines = subTxt.isEmpty() ? 1 : 2;
+        int cardW = accentW + padX + iconW + textW + padX;
+        int cardH = padY * 2 + lines * lineH;
+
+        int scaledW = Math.round(cardW * scale);
+        int scaledH = Math.round(cardH * scale);
+        int marginX = 14;
+        int marginY = 14;
+
+        int drawX;
+        if ("top-center".equals(cfg.position)) {
+            drawX = (screenW - scaledW) / 2;
+        } else if (cfg.position.contains("right")) {
+            drawX = screenW - scaledW - marginX;
+        } else {
+            drawX = marginX;
+        }
+        int drawY = cfg.position.startsWith("bottom") ? (screenH - scaledH - marginY) : marginY;
+        drawX += cfg.offset_x;
+        drawY += cfg.offset_y;
+
+        int accentRgb = parseHexRgb(cfg.accent_colour, 0xFFCC44);
+        int phaseRgb = info.isNight ? 0x88BBFF : (info.isDawnOrDusk ? 0xFF8855 : accentRgb);
+        int bgAlpha = "cinematic".equals(cfg.style) ? 0
+                : clampByte((int) Math.round(("minimal".equals(cfg.style) ? cfg.bg_opacity * 0.55 : cfg.bg_opacity) * 255.0));
+        int bgCol = (bgAlpha << 24) | 0x10131A;
+        int accentCol = 0xFF000000 | phaseRgb;
+
+        Object poseObj = pushPoseScaled(guiGraphics, drawX, drawY, scale);
+        int ox = (poseObj != null) ? 0 : drawX;
+        int oy = (poseObj != null) ? 0 : drawY;
+        try {
+            if (bgAlpha > 2) {
+                fill(guiGraphics, ox, oy, ox + cardW, oy + cardH, bgCol);
+                if ("card".equals(cfg.style)) {
+                    fill(guiGraphics, ox, oy, ox + cardW, oy + 1, 0x55FFFFFF);
+                    fill(guiGraphics, ox, oy + cardH - 1, ox + cardW, oy + cardH, 0x55FFFFFF);
+                }
+            }
+            if (accentW > 0) {
+                if (cfg.position.contains("right")) {
+                    fill(guiGraphics, ox + cardW - accentW, oy, ox + cardW, oy + cardH, accentCol);
+                } else {
+                    fill(guiGraphics, ox, oy, ox + accentW, oy + cardH, accentCol);
+                }
+            }
+
+            int cx = ox + (cfg.position.contains("right") ? padX : (accentW + padX));
+            if (cfg.show_icon) {
+                int iy = oy + (cardH - 9) / 2;
+                if (info.isNight) {
+                    // Crisp pixel crescent moon
+                    fill(guiGraphics, cx + 2, iy + 1, cx + 9, iy + 8, 0xFF99CCFF);
+                    fill(guiGraphics, cx + 5, iy + 2, cx + 9, iy + 6, bgAlpha > 10 ? bgCol : 0xCC10131A);
+                    fill(guiGraphics, cx + 1, iy + 2, cx + 3, iy + 7, 0xFFCCE6FF);
+                } else if (info.isDawnOrDusk) {
+                    // Warm horizon sunset icon
+                    fill(guiGraphics, cx + 2, iy + 2, cx + 9, iy + 6, 0xFFFF8844);
+                    fill(guiGraphics, cx + 4, iy + 1, cx + 7, iy + 2, 0xFFFFBB55);
+                    fill(guiGraphics, cx + 0, iy + 6, cx + 11, iy + 8, 0xFFFFCC66);
+                } else {
+                    // Crisp golden sun icon
+                    fill(guiGraphics, cx + 2, iy + 2, cx + 9, iy + 8, 0xFFFFDD44);
+                    fill(guiGraphics, cx + 4, iy + 0, cx + 7, iy + 2, 0xFFFFEE88);
+                    fill(guiGraphics, cx + 4, iy + 8, cx + 7, iy + 10, 0xFFFFEE88);
+                    fill(guiGraphics, cx + 0, iy + 4, cx + 2, iy + 6, 0xFFFFEE88);
+                    fill(guiGraphics, cx + 9, iy + 4, cx + 11, iy + 6, 0xFFFFEE88);
+                }
+                cx += iconW;
+            }
+
+            int ty = oy + padY;
+            drawText(guiGraphics, font, mainTxt, cx, ty, 0xFFFFFFFF, true);
+            if (!subTxt.isEmpty()) {
+                ty += lineH;
+                drawText(guiGraphics, font, subTxt, cx, ty, 0xFFD0DAE8, true);
+            }
+        } finally {
+            if (poseObj != null) popPose(poseObj);
+        }
     }
 
     private static int parseHexRgb(String hex, int def) {

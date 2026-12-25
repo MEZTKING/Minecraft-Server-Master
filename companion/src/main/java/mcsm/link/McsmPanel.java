@@ -125,6 +125,8 @@ public final class McsmPanel {
 
     // Timeline Markers state (synced live to Flashback's timeline ruler + organized in MCSM Desktop!)
     private static boolean showQuickMarkerBar = false;
+    private static boolean showDayHudOpts = false;
+    private static Object dayPrefixImStr = null;
     private static int quickMarkerTick = -1;
     private static Object quickMarkerTitleImStr = null;
     private static Object quickMarkerNoteImStr = null;
@@ -384,8 +386,15 @@ public final class McsmPanel {
             }
         }
 
-        ImGuiBridge.text(String.format(Locale.ROOT, "Tick %d / %d  |  Video %.2fs",
-                (int) Math.round(tick), FlashbackBridge.totalTicks(), videoSec));
+        FlashbackBridge.MinecraftDayInfo dayInfo = FlashbackBridge.currentMinecraftDayInfo();
+        String dayInline = "";
+        if (dayInfo != null) {
+            long shownDay = Math.max(0L, dayInfo.day + (doc.day_counter != null ? doc.day_counter.day_offset : 0));
+            dayInline = String.format(Locale.ROOT, "  |  MC Day %d (%02d:%02d %s)",
+                    shownDay, dayInfo.hour, dayInfo.minute, dayInfo.phase);
+        }
+        ImGuiBridge.text(String.format(Locale.ROOT, "Tick %d / %d  |  Video %.2fs%s",
+                (int) Math.round(tick), FlashbackBridge.totalTicks(), videoSec, dayInline));
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton(WorldCaptionManager.canUndo() ? ("Undo (" + WorldCaptionManager.undoCount() + ")") : "Undo")) {
             triggerMcsmUndo();
@@ -421,6 +430,35 @@ public final class McsmPanel {
                 default -> "Christmas Chests: AUTO (vanilla Dec 24-26)";
             };
             camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+        // Visual Minecraft Day HUD & Timeline Real-Music Bar toggles
+        boolean dayHudOn = doc.day_counter != null && doc.day_counter.enabled;
+        if (ImGuiBridge.smallButton((dayHudOn ? "[Day HUD: ON]" : "Day HUD: OFF") + "##hdr_day_hud")) {
+            if (doc.day_counter == null) doc.day_counter = new SidecarData.DayCounterConfig();
+            WorldCaptionManager.pushUndo("Toggle Minecraft Day HUD");
+            doc.day_counter.enabled = !doc.day_counter.enabled;
+            if (doc.day_counter.enabled) showDayHudOpts = true;
+            WorldCaptionManager.markDirty();
+            camKeyToast = doc.day_counter.enabled
+                    ? "Minecraft Day HUD ON (visible in preview" + (doc.day_counter.preview_only ? " only)" : " & export!)")
+                    : "Minecraft Day HUD OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((showDayHudOpts ? "[Day Opts]" : "Day Opts") + "##hdr_day_opts")) {
+            showDayHudOpts = !showDayHudOpts;
+        }
+        ImGuiBridge.sameLine();
+        boolean tlBarOn = TimelineMusicOverlay.isEnabled();
+        if (ImGuiBridge.smallButton((tlBarOn ? "[TL Music: ON]" : "TL Music: OFF") + "##hdr_tl_mus")) {
+            TimelineMusicOverlay.setEnabled(!tlBarOn);
+            camKeyToast = TimelineMusicOverlay.isEnabled()
+                    ? "Timeline Real-Music Bar ON (shows exact 1.0x song span & drop on timeline)"
+                    : "Timeline Real-Music Bar OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+        if (showDayHudOpts) {
+            drawDayHudOptions(doc);
         }
         if (showQuickMarkerBar) {
             drawQuickMarkerBar(doc);
@@ -3708,6 +3746,11 @@ public final class McsmPanel {
                 String pathStr = wav.toAbsolutePath().toString();
                 net.minecraft.client.Minecraft.getInstance().execute(() -> {
                     m.timeline_file = pathStr;
+                    TimelineMusicOverlay.invalidateDurationCache(pathStr);
+                    if (live1xPreviewOn) {
+                        MusicPlayer.stopAndUnload();
+                        MusicPlayer.preload(pathStr);
+                    }
                     WorldCaptionManager.saveNow();
                     String err = keepExistingTicks
                             ? FlashbackBridge.updateAudioPathOnTrack(track, pathStr)
@@ -4515,19 +4558,20 @@ public final class McsmPanel {
 
         // Check 4: HUD / 2D screen captions vs No GUI
         boolean hasNowPlaying = doc.now_playing != null && doc.now_playing.enabled;
+        boolean hasDayHud = doc.day_counter != null && doc.day_counter.enabled && !doc.day_counter.preview_only;
         int screen2dCount = 0;
         if (doc.captions != null) {
             for (SidecarData.CaptionItem c : doc.captions) {
                 if (c != null && c.screen_mode) screen2dCount++;
             }
         }
-        boolean needsGui = hasNowPlaying || screen2dCount > 0;
+        boolean needsGui = hasNowPlaying || hasDayHud || screen2dCount > 0;
         boolean mcHideGui = net.minecraft.client.Minecraft.getInstance() != null
                 && net.minecraft.client.Minecraft.getInstance().options != null
                 && net.minecraft.client.Minecraft.getInstance().options.hideGui;
         if (cfg.no_gui && needsGui) {
             ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
-                    "[FIX] No GUI is ON — this HIDES Now Playing HUD & 2D texts!");
+                    "[FIX] No GUI is ON — this HIDES Day HUD / Now Playing / 2D texts!");
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Turn No GUI OFF")) {
                 cfg.no_gui = false;
@@ -4535,14 +4579,18 @@ public final class McsmPanel {
             }
         } else if (mcHideGui && needsGui) {
             ImGuiBridge.textColored(1.0f, 0.40f, 0.35f, 1.0f,
-                    "[FIX] Hide HUD (F1) is ON — this HIDES Now Playing HUD & 2D texts!");
+                    "[FIX] Hide HUD (F1) is ON — this HIDES Day HUD / Now Playing / 2D texts!");
             ImGuiBridge.sameLine();
             if (ImGuiBridge.smallButton("Unhide HUD (F1)")) {
                 net.minecraft.client.Minecraft.getInstance().options.hideGui = false;
             }
         } else {
+            StringBuilder ov = new StringBuilder();
+            if (hasNowPlaying) ov.append("Now Playing");
+            if (hasDayHud) { if (ov.length() > 0) ov.append(" + "); ov.append("Day HUD"); }
+            if (screen2dCount > 0) { if (ov.length() > 0) ov.append(" + "); ov.append(screen2dCount).append(" 2D text(s)"); }
             String overlayDesc = needsGui
-                    ? ("Now Playing" + (screen2dCount > 0 ? (" + " + screen2dCount + " 2D text(s)") : "") + " will render")
+                    ? (ov + " will render")
                     : "No GUI = " + (cfg.no_gui ? "ON" : "OFF");
             ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f, "[OK] Overlays: " + overlayDesc);
         }
@@ -4552,18 +4600,18 @@ public final class McsmPanel {
                 String.format(Locale.ROOT, "[OK] Video: %dx%d · %d FPS · MP4 · H264 · %dm · SSAA %s",
                         cfg.width, cfg.height, cfg.fps, cfg.bitrate_mbps, cfg.ssaa ? "ON" : "OFF"));
 
-        if (ImGuiBridge.smallButton(cfg.width == 1920 && cfg.height == 1080 ? "[1080p60 (30m)]" : "1080p60 (30m)")) {
-            cfg.width = 1920; cfg.height = 1080; cfg.fps = 60; cfg.bitrate_mbps = 30; cfg.ssaa = false;
+        if (ImGuiBridge.smallButton(cfg.width == 1920 && cfg.height == 1080 ? "[1080p60 (45m)]" : "1080p60 (45m)")) {
+            cfg.width = 1920; cfg.height = 1080; cfg.fps = 60; cfg.bitrate_mbps = 45; cfg.ssaa = false;
             ExportHelper.saveConfig(cfg);
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton(cfg.width == 2560 && cfg.height == 1440 ? "[1440p60 (45m)]" : "1440p60 (45m)")) {
-            cfg.width = 2560; cfg.height = 1440; cfg.fps = 60; cfg.bitrate_mbps = 45; cfg.ssaa = false;
+        if (ImGuiBridge.smallButton(cfg.width == 2560 && cfg.height == 1440 ? "[1440p60 (65m)]" : "1440p60 (65m)")) {
+            cfg.width = 2560; cfg.height = 1440; cfg.fps = 60; cfg.bitrate_mbps = 65; cfg.ssaa = false;
             ExportHelper.saveConfig(cfg);
         }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.smallButton(cfg.width == 3840 && cfg.height == 2160 ? "[4K60 (60m)]" : "4K60 (60m)")) {
-            cfg.width = 3840; cfg.height = 2160; cfg.fps = 60; cfg.bitrate_mbps = 60; cfg.ssaa = false;
+        if (ImGuiBridge.smallButton(cfg.width == 3840 && cfg.height == 2160 ? "[4K60 (90m)]" : "4K60 (90m)")) {
+            cfg.width = 3840; cfg.height = 2160; cfg.fps = 60; cfg.bitrate_mbps = 90; cfg.ssaa = false;
             ExportHelper.saveConfig(cfg);
         }
 
@@ -4572,7 +4620,7 @@ public final class McsmPanel {
         }
         if (showExportAdvanced) {
             ImGuiBridge.text("Bitrate:");
-            int[] brOpts = {20, 30, 45, 60};
+            int[] brOpts = {30, 45, 65, 90, 120};
             for (int b : brOpts) {
                 ImGuiBridge.sameLine();
                 String bl = (cfg.bitrate_mbps == b ? "[" + b + "m]" : (b + "m")) + "##exp_br_" + b;
@@ -4750,6 +4798,104 @@ public final class McsmPanel {
         live1xLastModCount = FlashbackBridge.editorModCount();
     }
 
+    public static boolean isLive1xPreviewOn() {
+        return live1xPreviewOn;
+    }
+
+    private static void drawDayHudOptions(SidecarData.PanelDoc doc) {
+        if (doc == null) return;
+        if (doc.day_counter == null) doc.day_counter = new SidecarData.DayCounterConfig();
+        SidecarData.DayCounterConfig dc = doc.day_counter;
+        dc.normalize();
+
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(1.0f, 0.86f, 0.35f, 1.0f, "MINECRAFT DAY HUD OPTIONS");
+
+        if (ImGuiBridge.checkbox("Show Day HUD on screen##day_ena", dc.enabled)) {
+            WorldCaptionManager.pushUndo("Toggle Day HUD");
+            dc.enabled = !dc.enabled;
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Show Time & Phase##day_time", dc.show_time)) {
+            WorldCaptionManager.pushUndo("Toggle Day HUD time");
+            dc.show_time = !dc.show_time;
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Sun/Moon Icon##day_ico", dc.show_icon)) {
+            WorldCaptionManager.pushUndo("Toggle Day HUD icon");
+            dc.show_icon = !dc.show_icon;
+            WorldCaptionManager.markDirty();
+        }
+        if (ImGuiBridge.checkbox("Preview only (hide in exported MP4)##day_pvonly", dc.preview_only)) {
+            WorldCaptionManager.pushUndo("Toggle Day HUD preview-only");
+            dc.preview_only = !dc.preview_only;
+            WorldCaptionManager.markDirty();
+        }
+
+        ImGuiBridge.text("Pos:");
+        String[] posIds = {"top-left", "top-center", "top-right", "bottom-left", "bottom-right"};
+        String[] posLbls = {"Top-L", "Top-C", "Top-R", "Bot-L", "Bot-R"};
+        for (int i = 0; i < posIds.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = posIds[i].equals(dc.position);
+            if (ImGuiBridge.smallButton((sel ? "[" + posLbls[i] + "]" : posLbls[i]) + "##day_pos_" + i)) {
+                WorldCaptionManager.pushUndo("Move Day HUD");
+                dc.position = posIds[i];
+                WorldCaptionManager.markDirty();
+            }
+        }
+
+        ImGuiBridge.text("Style:");
+        String[] stIds = {"card", "minimal", "cinematic"};
+        String[] stLbls = {"Card", "Minimal", "Cinematic"};
+        for (int i = 0; i < stIds.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = stIds[i].equals(dc.style);
+            if (ImGuiBridge.smallButton((sel ? "[" + stLbls[i] + "]" : stLbls[i]) + "##day_st_" + i)) {
+                WorldCaptionManager.pushUndo("Style Day HUD");
+                dc.style = stIds[i];
+                WorldCaptionManager.markDirty();
+            }
+        }
+        ImGuiBridge.sameLine();
+        ImGuiBridge.text("  Day #:");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((dc.day_offset == 0 ? "[Day 0=First]" : "Day 0=First") + "##day_off0")) {
+            dc.day_offset = 0; WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((dc.day_offset == 1 ? "[Day 1=First]" : "Day 1=First") + "##day_off1")) {
+            dc.day_offset = 1; WorldCaptionManager.markDirty();
+        }
+
+        float[] scArr = {(float) dc.scale};
+        ImGuiBridge.setNextItemWidth(140f);
+        if (ImGuiBridge.sliderFloat("Scale##day_sc", scArr, 0.5f, 2.2f)) {
+            dc.scale = Math.round(scArr[0] * 20.0) / 20.0;
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (dayPrefixImStr == null) dayPrefixImStr = ImGuiBridge.newImString(32, dc.prefix);
+        if (!dc.prefix.equals(ImGuiBridge.getImString(dayPrefixImStr))) {
+            ImGuiBridge.setImString(dayPrefixImStr, dc.prefix);
+        }
+        ImGuiBridge.setNextItemWidth(95f);
+        if (ImGuiBridge.inputText("Prefix##day_pfx", dayPrefixImStr)) {
+            dc.prefix = ImGuiBridge.getImString(dayPrefixImStr);
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Reset##day_rst")) {
+            WorldCaptionManager.pushUndo("Reset Day HUD");
+            dc.resetDefaults();
+            ImGuiBridge.setImString(dayPrefixImStr, dc.prefix);
+            WorldCaptionManager.markDirty();
+        }
+        ImGuiBridge.separator();
+    }
+
     private static void startLive1xPreview(SidecarData.PanelDoc doc) {
         if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
         java.util.List<String> trackNames = new java.util.ArrayList<>();
@@ -4764,6 +4910,13 @@ public final class McsmPanel {
         live1xReplayUuid = FlashbackBridge.currentReplayUuid() != null ? FlashbackBridge.currentReplayUuid() : "";
         live1xPreviewOn = true;
         live1xLastModCount = FlashbackBridge.editorModCount();
+        // Immediately preload & prime the audio device BEFORE the user presses Play so the intro is never clipped!
+        SidecarData.MusicConfig first = doc.songs.get(0);
+        if (first != null) {
+            String wav = (first.timeline_file != null && !first.timeline_file.isBlank()) ? first.timeline_file
+                    : ((first.wav != null && !first.wav.isBlank()) ? first.wav : first.file);
+            MusicPlayer.preload(wav);
+        }
         tlStatusIsError = false;
         tlStatusMsg = "1x Export Preview ON — press P to hear your exact 1.0x exported music through all timelapses & normal gaps!";
         camKeyToast = "1x Export Music Preview ON — press P to play!";

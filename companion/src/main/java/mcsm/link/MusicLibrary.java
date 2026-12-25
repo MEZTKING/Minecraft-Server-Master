@@ -525,6 +525,17 @@ public final class MusicLibrary {
         return 0.0;
     }
 
+    /** Look up cached track duration (seconds) for any local track path. */
+    public static double getDurationSec(String trackPath) {
+        if (trackPath == null || trackPath.isBlank()) return 0.0;
+        String np = normPathKey(trackPath);
+        String base = new File(trackPath).getName().toLowerCase(Locale.ROOT);
+        for (Track t : allTracks) {
+            if (np.equals(t.normPath) || base.equals(t.baseLower)) return t.durationSec;
+        }
+        return 0.0;
+    }
+
     /** Save a user-picked custom drop timestamp (seconds) into {@code %APPDATA%\mcsm\music_prefs.json}. */
     public static void setCustomDrop(String trackPath, double dropSec) {
         if (trackPath == null || trackPath.isBlank()) return;

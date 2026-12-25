@@ -16,6 +16,7 @@
     "FlashbackExportAudioMixin",
     "FlashbackInventoryCrashFixMixin",
     "FlashbackRealTimeMappingFixMixin",
+    "FlashbackTimelineOverlayMixin",
     "LocalTimeChristmasMixin",
     "ReplaySummaryMixin",
     "SelectReplayScreenMixin"
