@@ -8602,6 +8602,95 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_mcpr_to_flashback_multi_chunk_splitting(self):
+        from mcsm import mcpr_to_flashback as m2f
+
+        tmp = tempfile.mkdtemp()
+        try:
+            def pkt_rec(ts_ms: int, pid: int, body: bytes = b"") -> bytes:
+                payload = m2f._encode_varint(pid) + body
+                return struct.pack(">ii", ts_ms, len(payload)) + payload
+
+            tmcpr = bytearray()
+            tmcpr += pkt_rec(10, 0x02, b"\x00" * 16 + b"\x05Steve")
+            tmcpr += pkt_rec(20, 0x01, b"brand")
+            tmcpr += pkt_rec(30, 0x03, b"")
+            tmcpr += pkt_rec(50, 0x2B, b"login-game")
+            # PlayerInfoUpdate with ADD_PLAYER bit (0x01) + SetTime
+            tmcpr += pkt_rec(100, 0x3F, b"\x01PLAYER_ADD_PAYLOAD")
+            tmcpr += pkt_rec(100, 0x6A, struct.pack(">qq?", 12000, 6000, True))
+            # Load chunk (1, 2) and chunk (3, 4), then forget chunk (1, 2)
+            chunk_1_2 = struct.pack(">ii", 1, 2) + b"FORGOTTEN_CHUNK_12" + b"\x11" * 260
+            chunk_3_4 = struct.pack(">ii", 3, 4) + b"ACTIVE_CHUNK_34___" + b"\x22" * 260
+            tmcpr += pkt_rec(150, 0x27, chunk_1_2)
+            tmcpr += pkt_rec(200, 0x27, chunk_3_4)
+            # ChunkPos long = (z << 32) | (x & 0xffffffff) -> big-endian (cz=2, cx=1)
+            tmcpr += pkt_rec(250, 0x21, struct.pack(">ii", 2, 1))
+            # Spawn entity 7 and move it
+            add_body = m2f._encode_varint(7) + b"\x00" * 16 + m2f._encode_varint(148) + struct.pack(">dddbbb", 10.0, 64.0, -5.0, 0, 0, 0)
+            tmcpr += pkt_rec(300, 0x01, add_body)
+            tmcpr += pkt_rec(350, 0x2E, m2f._encode_varint(7) + struct.pack(">hhh?", 4096, 0, 0, True))
+            tmcpr += pkt_rec(350, 0x5C, m2f._encode_varint(7) + b"ENT_META_7")
+            # Emit several more big chunks across ticks to force >= 3 Flashback chunks
+            for i in range(5):
+                tmcpr += pkt_rec(1000 + i * 500, 0x27, struct.pack(">ii", 10 + i, 20) + (b"B" * 350))
+
+            src_mcpr = os.path.join(tmp, "long_session.mcpr")
+            with zipfile.ZipFile(src_mcpr, "w") as z:
+                z.writestr("metaData.json", json.dumps({
+                    "serverName": "Main_World", "duration": 4000, "date": 1745571680000,
+                    "mcversion": "1.21.5", "fileFormat": "MCPR", "fileFormatVersion": 14, "protocol": 770,
+                }))
+                z.writestr("recording.tmcpr", bytes(tmcpr))
+
+            dst_zip = os.path.join(tmp, "multi.zip")
+            res = m2f.convert_mcpr_to_flashback(src_mcpr, dst_zip, max_chunk_bytes=900)
+            self.assertGreaterEqual(res["chunk_count"], 3)
+
+            with zipfile.ZipFile(dst_zip, "r") as zf:
+                meta = json.loads(zf.read("metadata.json"))
+                chunks = meta["chunks"]
+                self.assertEqual(len(chunks), res["chunk_count"])
+                self.assertEqual(sum(c["duration"] for c in chunks.values()), meta["total_ticks"])
+
+                for idx, (cname, cinfo) in enumerate(chunks.items()):
+                    raw = zf.read(cname)
+                    self.assertEqual(struct.unpack_from(">i", raw, 0)[0], m2f.FLASHBACK_MAGIC)
+                    pos = 4
+                    n_act, pos = m2f._read_varint_pos(raw, pos)
+                    for _ in range(n_act):
+                        _s, pos = m2f._read_mc_string(raw, pos)
+                    snap_len = struct.unpack_from(">I", raw, pos)[0]
+                    pos += 4
+                    snap_bytes = raw[pos:pos + snap_len]
+                    snap_end = pos + snap_len
+                    while pos < snap_end:
+                        aid, pos = m2f._read_varint_pos(raw, pos)
+                        self.assertTrue(0 <= aid < n_act)
+                        alen = struct.unpack_from(">I", raw, pos)[0]
+                        pos += 4 + alen
+                    self.assertEqual(pos, snap_end)
+
+                    if idx >= 1:
+                        # Continuation chunk snapshot must include active state and omit forgotten chunk (1, 2)
+                        self.assertIn(b"PLAYER_ADD_PAYLOAD", snap_bytes)
+                        self.assertIn(b"ACTIVE_CHUNK_34___", snap_bytes)
+                        self.assertNotIn(b"FORGOTTEN_CHUNK_12", snap_bytes)
+                        self.assertIn(b"ENT_META_7", snap_bytes)
+
+                    next_ticks = 0
+                    while pos < len(raw):
+                        aid, pos = m2f._read_varint_pos(raw, pos)
+                        self.assertTrue(0 <= aid < n_act)
+                        alen = struct.unpack_from(">I", raw, pos)[0]
+                        pos += 4 + alen
+                        if aid == m2f._ACT_NEXT_TICK:
+                            next_ticks += 1
+                    self.assertEqual(pos, len(raw))
+                    self.assertEqual(next_ticks, cinfo["duration"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_music_match_scene_vibes_and_recommendations(self):
         import math as _math
         from mcsm import fbpanel, music_match as mm
