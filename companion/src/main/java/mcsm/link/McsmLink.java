@@ -946,6 +946,28 @@ public class McsmLink implements ClientModInitializer {
         return err;
     }
 
+    public static void switchReplayInGame(Path replayPath, int seekTick) {
+        if (replayPath == null || !Files.exists(replayPath)) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getCurrentServer() != null) return;
+        mc.execute(() -> {
+            try {
+                WorldCaptionManager.saveNow();
+                MusicPlayer.stopAndUnload();
+                if (seekTick >= 0) {
+                    pendingOpenSeekTick = seekTick;
+                    pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
+                } else {
+                    pendingOpenSeekTick = -1;
+                    pendingOpenSeekUntilMs = 0L;
+                }
+                openReplayPathOnClient(replayPath);
+            } catch (Throwable t) {
+                System.err.println("[mcsm-link] In-game replay switch failed: " + t);
+            }
+        });
+    }
+
     private static void openReplayPathOnClient(Path replayPath) throws Exception {
         Class<?> fbClass = Class.forName("com.moulberry.flashback.Flashback");
         Method openMethod = fbClass.getMethod("openReplayWorld", Path.class);

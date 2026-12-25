@@ -133,6 +133,7 @@ BUTTON_TIPS = {
     "Sync events": "Write server events & moments sidecars for every replay in your Flashback folders (preserves existing captions and music).",
     "Install add-on…": "Install or update the mcsm-link companion add-on into your Flashback Minecraft instances.",
     "Make safe copy": "Duplicate the selected Flashback replay into a safe copy with a new UUID (originals stay untouched).",
+    "🔗 Combine…": "Merge 2 or more recordings (Flashback .zip and/or ReplayMod .mcpr of the same MC version) into ONE uninterrupted continuous Flashback replay with automatic seam markers.",
     "Make Safe Copy": "Create a safe editable Flashback copy for the selected clip (originals stay untouched).",
     "Attach / change song…": "Attach or replace a song on the selected Flashback replay (offers to make a safe copy first).",
     "Remove song": "Remove the attached song from the selected replay or montage chapter list.",
@@ -2378,6 +2379,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Export…", command=self._vid_export_dialog).pack(side="left", padx=(0, 6))
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Split / Trim…", command=self._vid_split_trim_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="🔗 Combine…", command=self._vid_combine_replays_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Convert .mcpr…", command=self._vid_convert_mcpr_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
@@ -3951,6 +3953,7 @@ class App(ttk.Frame):
         menu.add_separator()
         menu.add_command(label="Make safe copy", command=self._vid_make_copy)
         menu.add_command(label="Split / Trim into parts…", command=self._vid_split_trim_dialog)
+        menu.add_command(label="🔗 Combine / Stitch recordings into 1 replay…", command=self._vid_combine_replays_dialog)
         menu.add_command(label="Convert .mcpr → Flashback 1.21.5…", command=self._vid_convert_mcpr_dialog)
         menu.add_command(label="Make next Part copy (Part 2 / Part 3…)", command=self._niche_make_part_copy)
         menu.add_command(label="Attach / change song…", command=self._vid_panel_music)
@@ -4450,6 +4453,269 @@ class App(ttk.Frame):
 
         ttk.Button(brow, text="Create Split Parts", command=_do_split).pack(side="left")
         ttk.Button(brow, text="Close", command=win.destroy).pack(side="right")
+
+    def _vid_combine_replays_dialog(self) -> None:
+        """Merge 2+ consecutive Flashback .zip and/or ReplayMod .mcpr recordings into ONE uninterrupted replay."""
+        import zipfile as _zf
+        from . import flashback as fbm, mcpr_to_flashback as m2f
+
+        fb_folders = fbm.flashback_folders()
+        if not fb_folders:
+            messagebox.showwarning(APP_NAME, "No Flashback Minecraft instances were found on this PC.")
+            return
+
+        items: list[dict] = []
+
+        def _inspect_source(path: str) -> dict | None:
+            if not path or not os.path.isfile(path):
+                return None
+            low = path.lower()
+            base = os.path.basename(path)
+            if low.endswith(".mcpr"):
+                ok, why, md = m2f.can_convert_mcpr(path)
+                if not ok:
+                    messagebox.showwarning(APP_NAME, f"Cannot add {base}:\n{why}")
+                    return None
+                dur_s = round(float(md.get("duration") or 0) / 1000.0, 1)
+                return {
+                    "path": os.path.abspath(path),
+                    "label": os.path.splitext(base)[0],
+                    "mc": str(md.get("mcversion") or "1.21.5"),
+                    "dur_s": dur_s,
+                    "kind": "ReplayMod .mcpr",
+                }
+            try:
+                with _zf.ZipFile(path, "r") as z:
+                    md = json.loads(z.read("metadata.json").decode("utf-8", "replace"))
+                dur_s = round(float(md.get("total_ticks") or 0) / 20.0, 1)
+                return {
+                    "path": os.path.abspath(path),
+                    "label": str(md.get("name") or os.path.splitext(base)[0]),
+                    "mc": str(md.get("version_string") or ""),
+                    "dur_s": dur_s,
+                    "kind": "Flashback .zip",
+                }
+            except Exception as exc:
+                messagebox.showwarning(APP_NAME, f"Could not read {base}:\n{exc}")
+                return None
+
+        sel_iids = list(self.vid_tree.selection()) if hasattr(self, "vid_tree") else []
+        by_iid = getattr(self, "vid_panel_by_iid", {}) or {}
+        for iid in sel_iids:
+            p = by_iid.get(iid)
+            if not p:
+                continue
+            zpath = os.path.join(p.get("flashback") or "", "replays", p.get("file") or "")
+            info = _inspect_source(zpath)
+            if info:
+                items.append(info)
+
+        win = tk.Toplevel(self)
+        win.title("🔗 Combine Recordings into One Uninterrupted Flashback Replay")
+        win.geometry("820x520")
+        win.transient(self.winfo_toplevel())
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            frm,
+            text="Combine consecutive Flashback .zip and/or ReplayMod .mcpr recordings (same MC version) into ONE seamless timeline.\n"
+                 "Originals stay 100% untouched. Flashback cleanly resets world/entities at each join via forcePlaySnapshot.",
+            foreground="gray",
+            justify="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        add_bar = ttk.Frame(frm)
+        add_bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        wrap = ttk.Frame(frm)
+        wrap.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(0, weight=1)
+
+        tree = ttk.Treeview(wrap, columns=("ord", "name", "kind", "mc", "dur"), show="headings", selectmode="extended")
+        for cid, hd, w in (
+            ("ord", "#", 36),
+            ("name", "Recording", 370),
+            ("kind", "Format", 115),
+            ("mc", "MC Ver", 70),
+            ("dur", "Length", 75),
+        ):
+            tree.heading(cid, text=hd)
+            tree.column(cid, width=w, stretch=(cid == "name"))
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        name_var = tk.StringVar(value="")
+        inst_labels = [f"{fb['name']} ({fb.get('mc') or '?'})" for fb in fb_folders]
+        inst_var = tk.StringVar(value=inst_labels[0])
+        seam_var = tk.BooleanVar(value=True)
+        summary_var = tk.StringVar(value="")
+
+        def _fmt_dur(sec: float) -> str:
+            s = max(0, int(round(sec)))
+            h, rem = divmod(s, 3600)
+            m_, ss = divmod(rem, 60)
+            return f"{h}:{m_:02d}:{ss:02d}" if h else f"{m_}:{ss:02d}"
+
+        def _render():
+            tree.delete(*tree.get_children())
+            tot_s = 0.0
+            for idx, it in enumerate(items, 1):
+                tot_s += it["dur_s"]
+                tree.insert("", "end", iid=str(idx - 1), values=(
+                    f"#{idx}", it["label"], it["kind"], it["mc"] or "?", _fmt_dur(it["dur_s"]),
+                ))
+            summary_var.set(f"{len(items)} recording(s) · {_fmt_dur(tot_s)} total combined length")
+            if items and not name_var.get().strip():
+                name_var.set(f"Combined ({len(items)} parts) — {items[0]['label'][:50]}")
+            if items and items[0].get("mc"):
+                mc0 = items[0]["mc"]
+                for i_fb, fb in enumerate(fb_folders):
+                    if str(fb.get("mc") or "") == mc0:
+                        inst_var.set(inst_labels[i_fb])
+                        break
+
+        def _add_files(is_mcpr: bool):
+            init_dir = ""
+            if is_mcpr and self.data is not None and getattr(self.data, "root", None):
+                cand = os.path.join(self.data.root, "recordings")
+                if os.path.isdir(cand):
+                    init_dir = cand
+            elif not is_mcpr and fb_folders:
+                cand = os.path.join(fb_folders[0]["path"], "replays")
+                if os.path.isdir(cand):
+                    init_dir = cand
+            paths = filedialog.askopenfilenames(
+                title="Select ReplayMod .mcpr files to combine" if is_mcpr else "Select Flashback .zip replays to combine",
+                initialdir=init_dir or None,
+                filetypes=(
+                    [("ReplayMod Recordings", "*.mcpr"), ("All files", "*.*")]
+                    if is_mcpr
+                    else [("Flashback Replays", "*.zip"), ("ReplayMod Recordings", "*.mcpr"), ("All files", "*.*")]
+                ),
+                parent=win,
+            )
+            seen = {os.path.normcase(x["path"]) for x in items}
+            for p in sorted(paths):
+                if os.path.normcase(os.path.abspath(p)) in seen:
+                    continue
+                info = _inspect_source(p)
+                if info:
+                    items.append(info)
+                    seen.add(os.path.normcase(info["path"]))
+            _render()
+
+        def _move(delta: int):
+            sel = sorted(int(x) for x in tree.selection())
+            if not sel:
+                return
+            if delta < 0 and sel[0] > 0:
+                for i in sel:
+                    items[i - 1], items[i] = items[i], items[i - 1]
+                new_sel = [str(i - 1) for i in sel]
+            elif delta > 0 and sel[-1] < len(items) - 1:
+                for i in reversed(sel):
+                    items[i + 1], items[i] = items[i], items[i + 1]
+                new_sel = [str(i + 1) for i in sel]
+            else:
+                return
+            _render()
+            tree.selection_set(new_sel)
+
+        def _remove():
+            sel = sorted((int(x) for x in tree.selection()), reverse=True)
+            for i in sel:
+                items.pop(i)
+            _render()
+
+        def _sort_chrono():
+            items.sort(key=lambda x: os.path.basename(x["path"]).lower())
+            _render()
+
+        ttk.Button(add_bar, text="+ Add Flashback .zip(s)…", command=lambda: _add_files(False)).pack(side="left", padx=(0, 5))
+        ttk.Button(add_bar, text="+ Add ReplayMod .mcpr(s)…", command=lambda: _add_files(True)).pack(side="left", padx=(0, 8))
+        ttk.Button(add_bar, text="▲ Up", command=lambda: _move(-1)).pack(side="left", padx=(0, 3))
+        ttk.Button(add_bar, text="▼ Down", command=lambda: _move(1)).pack(side="left", padx=(0, 5))
+        ttk.Button(add_bar, text="Sort by Name/Time", command=_sort_chrono).pack(side="left", padx=(0, 5))
+        ttk.Button(add_bar, text="Remove", command=_remove).pack(side="left")
+        ttk.Label(add_bar, textvariable=summary_var, foreground="gray").pack(side="right")
+
+        opt = ttk.Frame(frm)
+        opt.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        opt.columnconfigure(1, weight=1)
+        ttk.Label(opt, text="Combined Name:").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
+        ttk.Entry(opt, textvariable=name_var).grid(row=0, column=1, sticky="ew", pady=3)
+        ttk.Label(opt, text="Target Instance:").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
+        ttk.Combobox(opt, textvariable=inst_var, values=inst_labels, state="readonly", width=36).grid(row=1, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(opt, text="Drop timeline markers at every recording join seam", variable=seam_var).grid(row=2, column=1, sticky="w", pady=(3, 0))
+
+        bot = ttk.Frame(frm)
+        bot.grid(row=4, column=0, sticky="ew")
+
+        def _go():
+            if len(items) < 2:
+                messagebox.showinfo(APP_NAME, "Add at least 2 recordings to combine.", parent=win)
+                return
+            mcs = {x["mc"] for x in items if x.get("mc")}
+            if len(mcs) > 1:
+                messagebox.showerror(
+                    APP_NAME,
+                    f"Minecraft version mismatch ({', '.join(sorted(mcs))}).\n\n"
+                    "Only recordings from the same Minecraft version can be combined into one Flashback replay.",
+                    parent=win,
+                )
+                return
+            idx_fb = inst_labels.index(inst_var.get()) if inst_var.get() in inst_labels else 0
+            target_fb = fb_folders[idx_fb]["path"]
+            disp = name_var.get().strip() or f"Combined ({len(items)} parts)"
+            safe_fn = re.sub(r'[<>:"/\\|?*]+', "_", disp).strip(" .")[:110] + ".zip"
+            dst_zip = os.path.join(target_fb, "replays", safe_fn)
+            if os.path.exists(dst_zip):
+                stem, ext = os.path.splitext(dst_zip)
+                k = 2
+                while os.path.exists(f"{stem} ({k}){ext}"):
+                    k += 1
+                dst_zip = f"{stem} ({k}){ext}"
+            src_paths = [x["path"] for x in items]
+            add_seams = bool(seam_var.get())
+            win.destroy()
+
+            def job(_data):
+                return m2f.merge_replays_to_flashback(
+                    src_paths,
+                    dst_zip,
+                    display_name=disp,
+                    add_seam_markers=add_seams,
+                    register_copy=True,
+                )
+
+            def done(res):
+                self._vid_refresh_panels()
+                self.log(
+                    f"Combined {res['parts']} recordings -> {os.path.basename(res['file'])} "
+                    f"({res['chunk_count']} chunks, {_fmt_dur(res['duration_sec'])})\n"
+                )
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Combined {res['parts']} recordings into one uninterrupted Flashback replay!\n\n"
+                    f"Name: {res['name']}\n"
+                    f"Chunks: {res['chunk_count']}  ·  Total Length: {_fmt_dur(res['duration_sec'])}\n\n"
+                    "You can now select it in Flashback Studio and click '▶ Open in Flashback'.",
+                )
+
+            self._run(f"Combining {len(src_paths)} recordings…", job, done)
+
+        ttk.Button(bot, text="🔗 Combine into 1 Continuous Replay", command=_go).pack(side="left", padx=(0, 8))
+        ttk.Button(bot, text="Cancel", command=win.destroy).pack(side="right")
+
+        self._style_toplevel(win)
+        _render()
 
     def _vid_convert_mcpr_dialog(self) -> None:
         """Convert (and optionally trim or split) any 1.21.5 ReplayMod .mcpr into native Flashback 1.21.5 Safe Copies."""

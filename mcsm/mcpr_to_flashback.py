@@ -729,6 +729,11 @@ def convert_mcpr_to_flashback(
         }
         if source_player:
             fb_meta["mcsm_source_player"] = source_player
+        if mcpr_meta.get("date"):
+            try:
+                fb_meta["mcsm_start_epoch_ms"] = int(mcpr_meta["date"])
+            except (TypeError, ValueError):
+                pass
         if trimmed and max_end_sec is not None:
             fb_meta["mcsm_trimmed_end_sec"] = round(float(max_end_sec), 2)
 
@@ -771,3 +776,228 @@ def convert_mcpr_to_flashback(
         }
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _chunk_sort_key(cname: str) -> tuple[int, str]:
+    base = os.path.splitext(os.path.basename(cname))[0]
+    if base.startswith("c") and base[1:].isdigit():
+        return (int(base[1:]), cname)
+    return (10**9, cname)
+
+
+def merge_replays_to_flashback(
+    sources: list[str],
+    dst_zip: str,
+    *,
+    display_name: str = "",
+    new_uuid: str | None = None,
+    add_seam_markers: bool = True,
+    register_copy: bool = True,
+    max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
+    progress: Callable[[int, int], None] | None = None,
+) -> dict:
+    """Combine 2+ consecutive Flashback ``.zip`` and/or ReplayMod ``.mcpr`` recordings into ONE
+    seamless, uninterrupted multi-chunk Flashback ``.zip`` replay.
+
+    How uninterrupted playback works
+    --------------------------------
+    Each source recording's chunks (``c0.flashback``, ``c1.flashback``, …) are appended in order
+    as ``c0.flashback``, ``c1.flashback``, …, ``cN.flashback``. On the first chunk of every
+    subsequent recording (``src_idx >= 1``), Flashback's ``"forcePlaySnapshot": true`` flag is set
+    so ``ReplayServer`` cleanly resets world/entity state to the next recording's snapshot at that
+    exact tick with zero glitches, allowing uninterrupted scrubbing across every stitched recording
+    on a single timeline!
+
+    All original recordings are strictly read-only and never modified.
+    """
+    clean_sources = [os.path.abspath(s) for s in (sources or []) if s and os.path.isfile(s)]
+    if len(clean_sources) < 2:
+        raise ValueError("Select at least 2 existing recordings (.zip or .mcpr) to combine.")
+    dst_abs = os.path.abspath(dst_zip)
+    for s in clean_sources:
+        if os.path.normcase(s) == os.path.normcase(dst_abs):
+            raise ValueError("Refusing to overwrite one of the input recordings.")
+
+    stage = tempfile.mkdtemp(prefix="mcsm-merge-fb-")
+    conv_tmp = tempfile.mkdtemp(prefix="mcsm-merge-conv-")
+    try:
+        replay_uuid = new_uuid or str(uuid_mod.uuid4())
+        chunks_meta: dict[str, dict] = {}
+        markers_dict: dict[str, dict] = {}
+        taken_ticks: set[int] = set()
+        seams: list[dict] = []
+
+        def _add_marker(tick: int, desc: str, colour: int) -> None:
+            t = max(0, int(tick))
+            while t in taken_ticks:
+                t += 1
+            taken_ticks.add(t)
+            markers_dict[str(t)] = {
+                "colour": int(colour) & 0xFFFFFF,
+                "description": str(desc)[:200],
+            }
+
+        out_chunk_idx = 0
+        total_ticks = 0
+        base_proto: int | None = None
+        base_ver: str = ""
+        base_data_ver: int = 0
+        base_world: str = "Main_World"
+        first_start_ms: int | None = None
+        source_names: list[str] = []
+
+        n_src = len(clean_sources)
+        for si, src_path in enumerate(clean_sources):
+            prog_mod.check()
+            if progress:
+                try:
+                    progress(si, n_src)
+                except Exception:
+                    pass
+
+            # Convert .mcpr inputs on the fly into a temporary multi-chunk Flashback zip
+            work_zip = src_path
+            if src_path.lower().endswith(".mcpr"):
+                work_zip = os.path.join(conv_tmp, f"src_{si}.zip")
+                convert_mcpr_to_flashback(
+                    src_path,
+                    work_zip,
+                    display_name=os.path.splitext(os.path.basename(src_path))[0],
+                    max_chunk_bytes=max_chunk_bytes,
+                )
+
+            with zipfile.ZipFile(work_zip, "r") as zin:
+                if "metadata.json" not in zin.namelist():
+                    raise ValueError(f"Not a valid Flashback replay (missing metadata.json): {os.path.basename(src_path)}")
+                meta = json.loads(zin.read("metadata.json").decode("utf-8", "replace"))
+                proto = int(meta.get("protocol_version") or 0)
+                ver_s = str(meta.get("version_string") or "")
+                dver = int(meta.get("data_version") or 0)
+
+                if base_proto is None:
+                    base_proto = proto
+                    base_ver = ver_s
+                    base_data_ver = dver
+                    base_world = str(meta.get("world_name") or "Main_World")
+                    if meta.get("mcsm_start_epoch_ms"):
+                        try:
+                            first_start_ms = int(meta["mcsm_start_epoch_ms"])
+                        except (TypeError, ValueError):
+                            pass
+                elif proto and base_proto and proto != base_proto:
+                    raise ValueError(
+                        f"Minecraft version mismatch: '{os.path.basename(src_path)}' is {ver_s} (protocol {proto}), "
+                        f"but the first recording is {base_ver} (protocol {base_proto}). "
+                        "Only recordings from the same Minecraft version can be merged into one Flashback replay."
+                    )
+
+                part_title = str(meta.get("name") or os.path.splitext(os.path.basename(src_path))[0]).strip()
+                source_names.append(part_title)
+                src_chunks = meta.get("chunks") or {}
+                ordered_cnames = sorted(
+                    [c for c in src_chunks.keys() if c in zin.namelist()],
+                    key=_chunk_sort_key,
+                )
+                if not ordered_cnames:
+                    raise ValueError(f"No .flashback chunks found inside {os.path.basename(src_path)}")
+
+                part_start_tick = total_ticks
+                if add_seam_markers:
+                    _add_marker(part_start_tick, f"▶ Part {si + 1}: {part_title[:140]}", 0x55FFFF if si > 0 else 0x55FF55)
+
+                # Copy every existing marker offset by part_start_tick
+                for mt_str, mval in sorted((meta.get("markers") or {}).items(), key=lambda kv: int(kv[0]) if str(kv[0]).lstrip("-").isdigit() else 0):
+                    try:
+                        mt = int(mt_str)
+                    except ValueError:
+                        continue
+                    if isinstance(mval, dict):
+                        _add_marker(
+                            part_start_tick + max(0, mt),
+                            str(mval.get("description") or ""),
+                            int(mval.get("colour") or 0xFFCC33),
+                        )
+
+                part_ticks = 0
+                for ci_local, cname in enumerate(ordered_cnames):
+                    cmeta = src_chunks.get(cname) or {}
+                    dur = max(1, int(cmeta.get("duration") or 1))
+                    force_snap = bool(cmeta.get("forcePlaySnapshot", False)) or (si > 0 and ci_local == 0)
+                    out_cname = f"c{out_chunk_idx}.flashback"
+                    out_cpath = os.path.join(stage, out_cname)
+                    with zin.open(cname, "r") as rfh, open(out_cpath, "wb", buffering=1024 * 1024) as wfh:
+                        shutil.copyfileobj(rfh, wfh, 1024 * 1024)
+                    chunks_meta[out_cname] = {
+                        "duration": dur,
+                        "forcePlaySnapshot": force_snap,
+                    }
+                    out_chunk_idx += 1
+                    part_ticks += dur
+
+                seams.append({
+                    "part": si + 1,
+                    "name": part_title,
+                    "source": os.path.basename(src_path),
+                    "start_tick": part_start_tick,
+                    "end_tick": part_start_tick + part_ticks,
+                    "duration_ticks": part_ticks,
+                    "chunks": len(ordered_cnames),
+                })
+                total_ticks += part_ticks
+
+        final_name = (display_name or f"Combined ({n_src} parts) — {source_names[0]}").strip()
+        fb_meta = {
+            "uuid": replay_uuid,
+            "name": final_name[:160],
+            "version_string": base_ver or "1.21.5",
+            "world_name": base_world,
+            "data_version": base_data_ver,
+            "protocol_version": base_proto or 0,
+            "total_ticks": max(1, total_ticks),
+            "markers": dict(sorted(markers_dict.items(), key=lambda kv: int(kv[0]))),
+            "chunks": chunks_meta,
+            "mcsm_combined_parts": seams,
+        }
+        if first_start_ms is not None:
+            fb_meta["mcsm_start_epoch_ms"] = first_start_ms
+
+        with open(os.path.join(stage, "metadata.json"), "w", encoding="utf-8") as fh:
+            json.dump(fb_meta, fh, indent=2)
+
+        os.makedirs(os.path.dirname(dst_abs) or ".", exist_ok=True)
+        part_zip = dst_abs + ".part"
+        if os.path.exists(part_zip):
+            try:
+                os.remove(part_zip)
+            except OSError:
+                pass
+        engine = ziputil.create_zip(stage, part_zip)
+        os.replace(part_zip, dst_abs)
+
+        if register_copy:
+            try:
+                fbm.register_copy(dst_abs, replay_uuid, None, "combined", fb_meta["name"])
+            except Exception:
+                pass
+
+        if progress:
+            try:
+                progress(n_src, n_src)
+            except Exception:
+                pass
+
+        return {
+            "file": dst_abs,
+            "uuid": replay_uuid,
+            "name": fb_meta["name"],
+            "meta": fb_meta,
+            "parts": len(seams),
+            "seams": seams,
+            "chunk_count": len(chunks_meta),
+            "total_ticks": fb_meta["total_ticks"],
+            "duration_sec": round(fb_meta["total_ticks"] / 20.0, 2),
+            "engine": engine,
+        }
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(conv_tmp, ignore_errors=True)

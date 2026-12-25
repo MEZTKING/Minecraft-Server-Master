@@ -126,6 +126,7 @@ public final class McsmPanel {
     // Timeline Markers state (synced live to Flashback's timeline ruler + organized in MCSM Desktop!)
     private static boolean showQuickMarkerBar = false;
     private static boolean showDayHudOpts = false;
+    private static boolean showReplaySwitcher = false;
     private static Object dayPrefixImStr = null;
     private static int quickMarkerTick = -1;
     private static Object quickMarkerTitleImStr = null;
@@ -469,6 +470,7 @@ public final class McsmPanel {
                     : "Timeline Real-Music Bar OFF";
             camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
         }
+        drawReplaySwitcherRow();
         if (showDayHudOpts) {
             drawDayHudOptions(doc);
         }
@@ -1500,6 +1502,69 @@ public final class McsmPanel {
             showQuickMarkerBar = false;
         }
         ImGuiBridge.separator();
+    }
+
+    private static void drawReplaySwitcherRow() {
+        List<ReplaySwitcher.ReplayEntry> all = ReplaySwitcher.all();
+        if (all.size() < 2) return;
+        ReplaySwitcher.ReplayEntry prev = ReplaySwitcher.adjacent(-1);
+        ReplaySwitcher.ReplayEntry next = ReplaySwitcher.adjacent(+1);
+        int curTick = Math.max(0, FlashbackBridge.currentTick());
+        List<ReplaySwitcher.PovMatch> povs = ReplaySwitcher.overlappingPovs(curTick);
+
+        if (prev != null) {
+            if (ImGuiBridge.smallButton("< Prev Rec##hdr_prev_rec")) {
+                camKeyToast = "Switching to previous recording: " + ReplaySwitcher.shortLabel(prev.name, 42);
+                camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                ReplaySwitcher.switchTo(prev, -1);
+            }
+            ImGuiBridge.sameLine();
+        }
+        if (next != null) {
+            if (ImGuiBridge.smallButton("Next Rec >##hdr_next_rec")) {
+                camKeyToast = "Switching to next recording: " + ReplaySwitcher.shortLabel(next.name, 42);
+                camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                ReplaySwitcher.switchTo(next, -1);
+            }
+            ImGuiBridge.sameLine();
+        }
+        if (ImGuiBridge.smallButton((showReplaySwitcher ? "[Switch Rec (" + all.size() + ")]" : "Switch Rec (" + all.size() + ")") + "##hdr_sw_rec")) {
+            showReplaySwitcher = !showReplaySwitcher;
+            if (showReplaySwitcher) ReplaySwitcher.ensureIndexed(true);
+        }
+        for (int pi = 0; pi < Math.min(3, povs.size()); pi++) {
+            ReplaySwitcher.PovMatch pm = povs.get(pi);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("POV: " + pm.label + " @ " + fmtTick(pm.targetTick) + "##hdr_pov_" + pi)) {
+                camKeyToast = "Switching to " + pm.label + "'s POV @ " + fmtTick(pm.targetTick) + "!";
+                camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                ReplaySwitcher.switchTo(pm.entry, pm.targetTick);
+            }
+        }
+        if (showReplaySwitcher) {
+            ImGuiBridge.separator();
+            ImGuiBridge.textColored(0.55f, 0.85f, 1.0f, 1.0f, "SWITCH RECORDING IN THIS INSTANCE (saves current edits automatically):");
+            ImGuiBridge.beginChild("mcsm_sw_rec_list", 0f, 115f, true);
+            ReplaySwitcher.ReplayEntry cur = ReplaySwitcher.currentEntry();
+            for (int i = 0; i < all.size(); i++) {
+                ReplaySwitcher.ReplayEntry e = all.get(i);
+                boolean isCur = cur != null && cur.path.equals(e.path);
+                ImGuiBridge.pushID(42000 + i);
+                if (isCur) {
+                    ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, "[OPEN] " + e.name + " (" + fmtTick(e.totalTicks) + ")");
+                } else {
+                    if (ImGuiBridge.smallButton("Open##sw_o")) {
+                        showReplaySwitcher = false;
+                        ReplaySwitcher.switchTo(e, -1);
+                    }
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.text(ReplaySwitcher.shortLabel(e.name, 56) + "  (" + fmtTick(e.totalTicks) + ")");
+                }
+                ImGuiBridge.popID();
+            }
+            ImGuiBridge.endChild();
+            ImGuiBridge.separator();
+        }
     }
 
     private static void drawEventsTab(SidecarData.PanelDoc doc) {

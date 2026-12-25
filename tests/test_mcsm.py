@@ -8716,6 +8716,37 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                             next_ticks += 1
                     self.assertEqual(pos, len(raw))
                     self.assertEqual(next_ticks, cinfo["duration"])
+
+            # Verify merging 2 converted replays + 1 raw .mcpr into ONE uninterrupted replay with forcePlaySnapshot seams
+            dst_zip2 = os.path.join(tmp, "multi2.zip")
+            m2f.convert_mcpr_to_flashback(src_mcpr, dst_zip2, display_name="Session Part 2", max_chunk_bytes=900)
+            merged_zip = os.path.join(tmp, "merged.zip")
+            mres = m2f.merge_replays_to_flashback(
+                [dst_zip, dst_zip2, src_mcpr],
+                merged_zip,
+                display_name="Full Night Combined",
+                add_seam_markers=True,
+                register_copy=False,
+                max_chunk_bytes=900,
+            )
+            self.assertEqual(mres["parts"], 3)
+            with zipfile.ZipFile(merged_zip, "r") as zf:
+                mmeta = json.loads(zf.read("metadata.json"))
+                mchunks = mmeta["chunks"]
+                self.assertEqual(sum(c["duration"] for c in mchunks.values()), mmeta["total_ticks"])
+                self.assertEqual(mmeta["total_ticks"], res["total_ticks"] * 3)
+                # First chunk of Part 1 has forcePlaySnapshot=False; first chunks of Part 2 and Part 3 MUST have True!
+                cnames = list(mchunks.keys())
+                self.assertFalse(mchunks[cnames[0]]["forcePlaySnapshot"])
+                seam2_idx = res["chunk_count"]
+                seam3_idx = res["chunk_count"] * 2
+                self.assertTrue(mchunks[cnames[seam2_idx]]["forcePlaySnapshot"])
+                self.assertTrue(mchunks[cnames[seam3_idx]]["forcePlaySnapshot"])
+                # Verify seam markers exist at Part 1, Part 2, Part 3
+                descs = [v["description"] for v in mmeta["markers"].values()]
+                self.assertTrue(any("Part 1:" in d for d in descs))
+                self.assertTrue(any("Part 2:" in d for d in descs))
+                self.assertTrue(any("Part 3:" in d for d in descs))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
