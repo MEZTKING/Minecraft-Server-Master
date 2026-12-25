@@ -93,9 +93,12 @@ class Link:
     def pause(self) -> dict:
         return self.json("POST", "/pause", {})
 
-    def open_replay(self, replay_path: str) -> dict:
-        """Ask the running game to open *replay_path* directly in Flashback."""
-        return self.json("POST", "/open-replay", {"path": os.path.abspath(replay_path)}, timeout=8.0)
+    def open_replay(self, replay_path: str, tick: int | None = None) -> dict:
+        """Ask the running game to open *replay_path* directly in Flashback (optionally jumping to *tick*)."""
+        body: dict = {"path": os.path.abspath(replay_path)}
+        if tick is not None and int(tick) >= 0:
+            body["tick"] = int(tick)
+        return self.json("POST", "/open-replay", body, timeout=8.0)
 
     def export_replay(self, payload: dict) -> dict:
         """Ask the running game (mcsm-link 0.8.9+) to export one or more replays directly in Flashback."""

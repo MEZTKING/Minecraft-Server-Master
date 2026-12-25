@@ -35,6 +35,7 @@ public final class SidecarData {
         public String exported_file = "";
         public List<EventItem> events = new ArrayList<>();
         public List<MomentItem> moments = new ArrayList<>();
+        public List<MarkerItem> markers = new ArrayList<>();
         public MusicConfig music = null;
         public List<MusicConfig> songs = new ArrayList<>();
         public List<String> groups = new ArrayList<>();
@@ -51,6 +52,12 @@ public final class SidecarData {
             now_playing.normalize();
             if (events == null) events = new ArrayList<>();
             if (moments == null) moments = new ArrayList<>();
+            if (markers == null) markers = new ArrayList<>();
+            for (MarkerItem mk : markers) {
+                if (mk != null) mk.normalize();
+            }
+            markers.removeIf(mk -> mk == null);
+            markers.sort(java.util.Comparator.comparingInt(mk -> mk.tick));
             if (captions == null) captions = new ArrayList<>();
             if (songs == null) songs = new ArrayList<>();
             if (groups == null) groups = new ArrayList<>();
@@ -173,6 +180,48 @@ public final class SidecarData {
             this.anim_in_sec = 0.55;
             this.anim_out_sec = 0.65;
             this.enabled = wasEnabled;
+        }
+    }
+
+    public static final String[] MARKER_CATEGORIES = {
+            "Highlight", "Funny", "Build", "Fight", "Story", "Music", "Cut / Skip", "Note"
+    };
+    public static final String[] MARKER_COLOURS = {
+            "#FFCC33", "#55EE66", "#33CCFF", "#FF4444", "#BB66FF", "#FF8833", "#99A3B2", "#F0F4FF"
+    };
+
+    public static String markerColourForCategory(String cat) {
+        if (cat != null) {
+            for (int i = 0; i < MARKER_CATEGORIES.length; i++) {
+                if (MARKER_CATEGORIES[i].equalsIgnoreCase(cat.trim())) {
+                    return MARKER_COLOURS[i];
+                }
+            }
+        }
+        return MARKER_COLOURS[0];
+    }
+
+    public static final class MarkerItem {
+        public String id = "";
+        public int tick = 0;
+        public String title = "";
+        public String category = "Highlight";
+        public String colour = "#FFCC33";
+        public String note = "";
+        public double x = 0.0;
+        public double y = 0.0;
+        public double z = 0.0;
+        public boolean has_pos = false;
+        public String created = "";
+
+        public void normalize() {
+            if (id == null || id.isBlank()) id = UUID.randomUUID().toString().substring(0, 8);
+            if (tick < 0) tick = 0;
+            if (title == null) title = "";
+            if (category == null || category.isBlank()) category = "Highlight";
+            if (colour == null || colour.isBlank()) colour = markerColourForCategory(category);
+            if (note == null) note = "";
+            if (created == null) created = "";
         }
     }
 

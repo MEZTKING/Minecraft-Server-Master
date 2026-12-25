@@ -293,6 +293,14 @@ BUTTON_TIPS = {
     "Clear Song": "Remove the background song (renders with a clean silent audio track).",
     "🎬 Render Re-creation Clip (.mp4)": "Render a ready-to-edit 1080p H.264 MP4 re-creation clip with smooth Ken Burns motion, Minecraft event/chat overlay, and optional music.",
     "Copy /tp Command": "Copy the exact Minecraft teleport command (extracted from the closest backup's playerdata) to your clipboard.",
+    "📍 View Markers": "Switch to the Markers tab pre-filtered to all timeline markers for the selected Flashback recording.",
+    "▶ Open in Flashback @ Marker": "Open this recording directly inside Flashback and jump the playhead straight to this marker's exact timestamp!",
+    "+ Add Marker…": "Add a new timeline marker (timestamp, category, title & note) to any Flashback recording — appears live on Flashback's timeline ruler too!",
+    "✏ Edit Marker…": "Edit the selected timeline marker's timestamp, category/colour, title, or note.",
+    "🗑 Delete Marker": "Delete the selected MCSM timeline marker (never touches your recording file).",
+    "+ Send to Master Plan": "Add the selected timeline marker as a linked shot inside your active Master Plan.",
+    "📄 Export Markers…": "Export all visible timeline markers into a clean Markdown (.md) or CSV (.csv) index.",
+    "Save Marker": "Save this timeline marker into the recording's MCSM sidecar (syncs live onto Flashback's timeline ruler).",
     "🌍 Stage World Copy in Flashback": "Safely copy the closest server world backup into your PrismLauncher Flashback instance's saves/ folder (originals untouched) with a filming script + /tp command.",
     "⏮ -10s": "Jump back 10 seconds in the currently loaded song.",
     "▶ Play": "Play or resume the selected song from the current timeline slider position.",
@@ -1096,6 +1104,8 @@ class App(ttk.Frame):
             if isinstance(child, tk.Toplevel):
                 self._style_toplevel(child)
 
+        if hasattr(self, "mk_tree"):
+            self._mk_apply_tree_tags()
         if hasattr(self, "fb_panel_tree"):
             self.fb_panel_tree.tag_configure(
                 "year_hdr", background=pal["year_bg"], foreground=pal["year_fg"], font=("Segoe UI", 9, "bold")
@@ -1406,6 +1416,7 @@ class App(ttk.Frame):
         nb.add(self._tab_library(nb), text="Library")
         nb.add(self._tab_history(nb), text="Find Moments")
         nb.add(self._tab_videos(nb), text="Flashback Studio")
+        nb.add(self._tab_markers(nb), text="Markers")
         nb.add(self._tab_master_plan(nb), text="Master Plan")
         nb.add(self._tab_montage(nb), text="Montage")
         nb.add(self._tab_tools(nb), text="Tools")
@@ -1417,9 +1428,13 @@ class App(ttk.Frame):
     def _on_tab_changed(self, _ev=None) -> None:
         self._save_workspace_context()
         try:
-            nb = getattr(self, "notebook", None)
-            if nb is not None and nb.tab(nb.select(), "text") == "Master Plan":
-                self._mp_refresh_live(quiet=True)
+            nb = getattr(self, "nb", None) or getattr(self, "notebook", None)
+            if nb is not None:
+                tab_name = nb.tab(nb.select(), "text")
+                if tab_name == "Master Plan":
+                    self._mp_refresh_live(quiet=True)
+                elif tab_name == "Markers":
+                    self._mk_refresh()
         except Exception:
             pass
 
@@ -2527,10 +2542,11 @@ class App(ttk.Frame):
 
         ttk.Separator(f, orient="horizontal").grid(row=6, column=0, columnspan=3, sticky="ew", pady=(2, 4))
 
-        # Compact bottom action: Send ordered sequence straight to Montage (niche tools live in 'Extra / Niche' tab)
+        # Compact bottom action: Send ordered sequence straight to Montage + jump to Markers
         tools = ttk.Frame(f)
         tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 2))
-        ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 10))
+        ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 8))
+        ttk.Button(tools, text="📍 View Markers", command=self._vid_open_markers_tab).pack(side="left", padx=(0, 10))
         ttk.Label(tools, text="Need Part 2/3 copies, Volume Equaliser, Lyric-Keyframe Sync, Add-on install or Join/Live Editor? See the 'Extra / Niche' tab.",
                   foreground="gray", font=("Segoe UI", 8)).pack(side="left")
         self.vid_info = None
@@ -13189,6 +13205,535 @@ class App(ttk.Frame):
             self.mon_status_var.set(f"Exported DaVinci Resolve timeline -> {os.path.basename(saved)}")
             self.log(f"Exported Resolve FCPXML: {saved}\n")
         except (OSError, ValueError) as exc:
+            messagebox.showerror(APP_NAME, str(exc))
+
+    # --- Timeline Markers Organizer Tab (synced live with Flashback ruler markers!) --------------
+
+    def _vid_open_markers_tab(self) -> None:
+        """Jump from Flashback Studio to the Markers tab filtered to the selected recording."""
+        pick = self._vid_selected_panel() if hasattr(self, "_vid_selected_panel") else None
+        if pick and hasattr(self, "mk_rec_var"):
+            rname = pick.get("name") or pick.get("file") or ""
+            if rname:
+                self.mk_rec_var.set(rname)
+        nb = getattr(self, "nb", None)
+        if nb is not None:
+            for tid in nb.tabs():
+                if nb.tab(tid, "text") == "Markers":
+                    nb.select(tid)
+                    break
+        self._mk_refresh()
+
+    def _tab_markers(self, nb) -> ttk.Frame:
+        """Organized Timeline Markers browser across every Flashback recording & instance."""
+        from . import fbpanel as _fbp
+        f = ttk.Frame(nb, padding=10)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(1, weight=1)
+
+        # Row 0: Filter & Organization controls
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        top.columnconfigure(9, weight=1)
+
+        ttk.Label(top, text="View:").grid(row=0, column=0, sticky="w", padx=(0, 3))
+        self.mk_group_var = tk.StringVar(value="By Recording")
+        grp_cb = ttk.Combobox(
+            top, textvariable=self.mk_group_var,
+            values=["By Recording", "By Category", "Chronological (All)"],
+            state="readonly", width=16,
+        )
+        grp_cb.grid(row=0, column=1, sticky="w", padx=(0, 8))
+        grp_cb.bind("<<ComboboxSelected>>", lambda _e: self._mk_render())
+
+        ttk.Label(top, text="Year:").grid(row=0, column=2, sticky="w", padx=(0, 3))
+        self.mk_year_var = tk.StringVar(value="All years")
+        yr_cb = ttk.Combobox(
+            top, textvariable=self.mk_year_var,
+            values=["All years", "2025", "2026"],
+            state="readonly", width=9,
+        )
+        yr_cb.grid(row=0, column=3, sticky="w", padx=(0, 8))
+        yr_cb.bind("<<ComboboxSelected>>", lambda _e: self._mk_refresh())
+
+        ttk.Label(top, text="Category:").grid(row=0, column=4, sticky="w", padx=(0, 3))
+        self.mk_cat_var = tk.StringVar(value="All")
+        cat_cb = ttk.Combobox(
+            top, textvariable=self.mk_cat_var,
+            values=["All", *_fbp.MARKER_CATEGORIES, "Flashback"],
+            state="readonly", width=11,
+        )
+        cat_cb.grid(row=0, column=5, sticky="w", padx=(0, 8))
+        cat_cb.bind("<<ComboboxSelected>>", lambda _e: self._mk_render())
+
+        ttk.Label(top, text="Recording:").grid(row=0, column=6, sticky="w", padx=(0, 3))
+        self.mk_rec_var = tk.StringVar(value="All recordings")
+        self.mk_rec_cb = ttk.Combobox(
+            top, textvariable=self.mk_rec_var,
+            values=["All recordings"],
+            state="readonly", width=26,
+        )
+        self.mk_rec_cb.grid(row=0, column=7, sticky="w", padx=(0, 8))
+        self.mk_rec_cb.bind("<<ComboboxSelected>>", lambda _e: self._mk_render())
+
+        ttk.Label(top, text="Search:").grid(row=0, column=8, sticky="w", padx=(0, 3))
+        self.mk_search_var = tk.StringVar(value="")
+        mk_ent = ttk.Entry(top, textvariable=self.mk_search_var, width=18)
+        mk_ent.grid(row=0, column=9, sticky="ew", padx=(0, 8))
+        self.mk_search_var.trace_add("write", lambda *_a: self._mk_render())
+
+        self.mk_native_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            top, text="Native zip markers", variable=self.mk_native_var,
+            command=self._mk_refresh,
+        ).grid(row=0, column=10, sticky="w", padx=(0, 8))
+
+        ttk.Button(top, text="Refresh", command=self._mk_refresh).grid(row=0, column=11, sticky="e")
+
+        # Row 1: Organized Markers Treeview
+        tf = ttk.Frame(f)
+        tf.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
+        tf.columnconfigure(0, weight=1)
+        tf.rowconfigure(0, weight=1)
+
+        cols = ("time", "category", "title", "note", "recording", "date", "instance")
+        self.mk_tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="browse")
+        heads = [
+            ("time", "Time", 72, "e"),
+            ("category", "Category", 96, "w"),
+            ("title", "What Happened", 280, "w"),
+            ("note", "Notes / Details", 260, "w"),
+            ("recording", "Recording", 220, "w"),
+            ("date", "Date", 112, "w"),
+            ("instance", "Instance", 115, "w"),
+        ]
+        for cid, htxt, w, anc in heads:
+            self.mk_tree.heading(cid, text=htxt)
+            self.mk_tree.column(cid, width=w, minwidth=50, anchor=anc)
+        vsb = ttk.Scrollbar(tf, orient="vertical", command=self.mk_tree.yview)
+        hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.mk_tree.xview)
+        self.mk_tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.mk_tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+
+        self.mk_tree.bind("<<TreeviewSelect>>", lambda _e: self._mk_on_select())
+        self.mk_tree.bind("<Double-1>", lambda _e: self._mk_open_in_flashback())
+        self.mk_tree.bind("<Delete>", lambda _e: self._mk_delete())
+        self.mk_tree.bind("<Button-3>", self._mk_context_menu)
+
+        self._mk_all: list[dict] = []
+        self._mk_by_iid: dict[str, dict] = {}
+
+        # Row 2: Selected marker details box
+        det = ttk.LabelFrame(f, text="Selected Marker Details", padding=(8, 4))
+        det.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        det.columnconfigure(0, weight=1)
+        self.mk_detail_var = tk.StringVar(
+            value="Tip: Inside Flashback press 'M' (or click '+ Marker (M)') to pin coloured dots right on the timeline — they appear organized here automatically!"
+        )
+        ttk.Label(det, textvariable=self.mk_detail_var, wraplength=1040, justify="left").grid(row=0, column=0, sticky="w")
+
+        # Row 3: Action toolbar
+        bar = ttk.Frame(f)
+        bar.grid(row=3, column=0, sticky="ew")
+        ttk.Button(bar, text="▶ Open in Flashback @ Marker", command=self._mk_open_in_flashback).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="+ Add Marker…", command=self._mk_add_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="✏ Edit Marker…", command=self._mk_edit_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="🗑 Delete Marker", command=self._mk_delete).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="+ Send to Master Plan", command=self._mk_send_to_master_plan).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="📄 Export Markers…", command=self._mk_export).pack(side="left", padx=(0, 10))
+        self.mk_summary_var = tk.StringVar(value="")
+        ttk.Label(bar, textvariable=self.mk_summary_var, foreground="gray").pack(side="right")
+
+        self.after(600, self._mk_refresh)
+        return f
+
+    def _mk_apply_tree_tags(self) -> None:
+        if not hasattr(self, "mk_tree"):
+            return
+        dark = bool(getattr(self, "dark_mode", False))
+        self.mk_tree.tag_configure(
+            "mk_group",
+            background="#222a3a" if dark else "#e6eef8",
+            foreground="#8cc4ff" if dark else "#173c6e",
+            font=("Segoe UI", 9, "bold"),
+        )
+        cat_fg = {
+            "Highlight": "#ffd859" if dark else "#9a6b00",
+            "Funny": "#69f07a" if dark else "#157a29",
+            "Build": "#5cd6ff" if dark else "#006b99",
+            "Fight": "#ff7070" if dark else "#b81d1d",
+            "Story": "#d19cff" if dark else "#6f2dbd",
+            "Music": "#ffab5c" if dark else "#b85400",
+            "Cut / Skip": "#9aa4b2" if dark else "#5f6875",
+            "Note": "#e6ecf5" if dark else "#222933",
+            "Flashback": "#90b8e8" if dark else "#2f5d8c",
+        }
+        for cat, col in cat_fg.items():
+            self.mk_tree.tag_configure(f"mk_cat_{cat}", foreground=col)
+
+    def _mk_refresh(self) -> None:
+        from . import fbpanel as _fbp
+        try:
+            yr = self.mk_year_var.get() if hasattr(self, "mk_year_var") else "All years"
+            inc_nat = bool(self.mk_native_var.get()) if hasattr(self, "mk_native_var") else True
+            self._mk_all = _fbp.scan_all_markers(year=yr, include_native=inc_nat)
+            recs = sorted({m.get("replay_name") or m.get("replay_file") or "" for m in self._mk_all if m.get("replay_name") or m.get("replay_file")})
+            if hasattr(self, "mk_rec_cb"):
+                cur_r = self.mk_rec_var.get()
+                vals = ["All recordings", *recs]
+                self.mk_rec_cb.configure(values=vals)
+                if cur_r not in vals:
+                    self.mk_rec_var.set("All recordings")
+            self._mk_render()
+        except Exception as exc:
+            if hasattr(self, "mk_summary_var"):
+                self.mk_summary_var.set(f"Error scanning markers: {exc}")
+
+    def _mk_filtered(self) -> list[dict]:
+        cat_f = self.mk_cat_var.get() if hasattr(self, "mk_cat_var") else "All"
+        rec_f = self.mk_rec_var.get() if hasattr(self, "mk_rec_var") else "All recordings"
+        q = (self.mk_search_var.get() if hasattr(self, "mk_search_var") else "").strip().lower()
+        out = []
+        for mk in getattr(self, "_mk_all", []):
+            if cat_f and cat_f != "All" and str(mk.get("category") or "").lower() != cat_f.lower():
+                continue
+            rname = mk.get("replay_name") or mk.get("replay_file") or ""
+            if rec_f and rec_f != "All recordings" and rname != rec_f:
+                continue
+            if q:
+                hay = f"{mk.get('title', '')} {mk.get('note', '')} {mk.get('category', '')} {rname} {mk.get('date', '')} {mk.get('time_str', '')}".lower()
+                if q not in hay:
+                    continue
+            out.append(mk)
+        return out
+
+    def _mk_render(self) -> None:
+        if not hasattr(self, "mk_tree"):
+            return
+        self._mk_apply_tree_tags()
+        self.mk_tree.delete(*self.mk_tree.get_children())
+        self._mk_by_iid.clear()
+        items = self._mk_filtered()
+        mode = self.mk_group_var.get() if hasattr(self, "mk_group_var") else "By Recording"
+        unique_recs = {m.get("replay_name") or m.get("replay_file") or "" for m in items}
+
+        def _insert_row(mk: dict, idx: int) -> None:
+            iid = f"mk_{idx}_{mk.get('uid', '')}_{mk.get('id', '')}"
+            cat = mk.get("category") or "Highlight"
+            src_tag = " [zip]" if mk.get("source") == "Flashback" else ""
+            self.mk_tree.insert(
+                "", "end", iid=iid,
+                values=(
+                    mk.get("time_str") or "00:00",
+                    f"● {cat}{src_tag}",
+                    mk.get("title") or "",
+                    mk.get("note") or "",
+                    mk.get("replay_name") or mk.get("replay_file") or "",
+                    mk.get("date") or "",
+                    mk.get("instance") or "",
+                ),
+                tags=(f"mk_cat_{cat}",),
+            )
+            self._mk_by_iid[iid] = mk
+
+        if mode == "By Recording":
+            groups: dict[str, list[dict]] = {}
+            for mk in items:
+                k = f"{mk.get('date') or 'Undated'}  |  {mk.get('replay_name') or mk.get('replay_file') or '(unknown)'}"
+                groups.setdefault(k, []).append(mk)
+            idx = 0
+            for gkey, gitems in groups.items():
+                gitems.sort(key=lambda x: int(x.get("tick") or 0))
+                seq = int(gitems[0].get("seq_order") or 0)
+                seq_s = f"  [Seq #{seq:02d}]" if seq > 0 else ""
+                self.mk_tree.insert(
+                    "", "end",
+                    values=(f"({len(gitems)})", "📁 Recording", f"━━ {gkey}{seq_s} ━━", "", "", "", gitems[0].get("instance") or ""),
+                    tags=("mk_group",),
+                )
+                for mk in gitems:
+                    _insert_row(mk, idx)
+                    idx += 1
+        elif mode == "By Category":
+            groups_c: dict[str, list[dict]] = {}
+            for mk in items:
+                groups_c.setdefault(mk.get("category") or "Highlight", []).append(mk)
+            idx = 0
+            for ckey, citems in groups_c.items():
+                self.mk_tree.insert(
+                    "", "end",
+                    values=(f"({len(citems)})", f"🏷 {ckey}", f"━━ {ckey} ({len(citems)} marker{'s' if len(citems) != 1 else ''}) ━━", "", "", "", ""),
+                    tags=("mk_group",),
+                )
+                for mk in citems:
+                    _insert_row(mk, idx)
+                    idx += 1
+        else:
+            for idx, mk in enumerate(items):
+                _insert_row(mk, idx)
+
+        self.mk_summary_var.set(
+            f"{len(items)} marker{'s' if len(items) != 1 else ''} across {len(unique_recs)} recording{'s' if len(unique_recs) != 1 else ''}"
+        )
+
+    def _mk_selected(self) -> dict | None:
+        if not hasattr(self, "mk_tree"):
+            return None
+        sel = self.mk_tree.selection()
+        if not sel:
+            return None
+        return self._mk_by_iid.get(sel[0])
+
+    def _mk_on_select(self) -> None:
+        mk = self._mk_selected()
+        if not mk:
+            return
+        pos_s = f"  ·  Coords: ({mk['x']:.1f}, {mk['y']:.1f}, {mk['z']:.1f})" if mk.get("has_pos") else ""
+        note_s = f"\nNote: {mk['note']}" if mk.get("note") else ""
+        src_s = "Flashback native zip marker" if mk.get("source") == "Flashback" else "MCSM Timeline Marker"
+        self.mk_detail_var.set(
+            f"[{mk.get('time_str')} · tick {mk.get('tick')}]  [{mk.get('category')}]  {mk.get('title')}\n"
+            f"Recording: {mk.get('replay_name')}  ({mk.get('date') or 'Undated'} · {mk.get('instance') or 'Flashback'} · {src_s}){pos_s}{note_s}"
+        )
+
+    def _mk_context_menu(self, ev) -> None:
+        iid = self.mk_tree.identify_row(ev.y)
+        if iid:
+            self.mk_tree.selection_set(iid)
+        mk = self._mk_selected()
+        if not mk:
+            return
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label=f"▶ Open in Flashback @ {mk.get('time_str')}", command=self._mk_open_in_flashback)
+        menu.add_command(label="✏ Edit Marker…", command=self._mk_edit_dialog)
+        menu.add_command(label="+ Send to Master Plan", command=self._mk_send_to_master_plan)
+        if mk.get("source") != "Flashback":
+            menu.add_separator()
+            menu.add_command(label="🗑 Delete Marker", command=self._mk_delete)
+        menu.tk_popup(ev.x_root, ev.y_root)
+
+    def _mk_open_in_flashback(self) -> None:
+        from . import fbpanel as _fbp
+        mk = self._mk_selected()
+        if not mk:
+            messagebox.showinfo(APP_NAME, "Select a timeline marker first.")
+            return
+        fb_dir = mk.get("flashback") or ""
+        rfile = mk.get("replay_path") or mk.get("replay_file") or ""
+        if not fb_dir or not rfile:
+            messagebox.showinfo(APP_NAME, "Recording file not found on disk for this marker.")
+            return
+        try:
+            res = _fbp.open_in_flashback(
+                fb_dir, rfile,
+                instance_name=mk.get("instance") or "",
+                tick=int(mk.get("tick") or 0),
+            )
+            self.mk_detail_var.set(res.get("message") or "Opening replay in Flashback…")
+            self.log(f"{res.get('message')}\n")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not open in Flashback:\n{exc}")
+
+    def _mk_add_dialog(self) -> None:
+        from . import fbpanel as _fbp
+        panels = _fbp.scan_panels()
+        if not panels:
+            messagebox.showinfo(APP_NAME, "No Flashback recordings found yet.")
+            return
+        cur_rec = self.mk_rec_var.get() if hasattr(self, "mk_rec_var") else "All recordings"
+        self._mk_open_editor_dialog(panels=panels, existing=None, preselect_rec=cur_rec)
+
+    def _mk_edit_dialog(self) -> None:
+        mk = self._mk_selected()
+        if not mk:
+            messagebox.showinfo(APP_NAME, "Select a marker to edit first.")
+            return
+        if mk.get("source") == "Flashback":
+            if not messagebox.askyesno(
+                APP_NAME,
+                "This is a native Flashback zip marker (read-only inside the .zip).\n\n"
+                "Save an editable MCSM marker at the same timestamp with your custom title, category & notes?",
+            ):
+                return
+        self._mk_open_editor_dialog(panels=None, existing=mk, preselect_rec="")
+
+    def _mk_open_editor_dialog(self, *, panels: list[dict] | None, existing: dict | None, preselect_rec: str) -> None:
+        from . import fbpanel as _fbp
+        win = tk.Toplevel(self)
+        win.title("Edit Timeline Marker" if existing else "Add Timeline Marker")
+        win.transient(self.winfo_toplevel())
+        win.grab_set()
+        frm = ttk.Frame(win, padding=12)
+        frm.grid(row=0, column=0, sticky="nsew")
+        frm.columnconfigure(1, weight=1)
+
+        rec_map: dict[str, dict] = {}
+        rec_var = tk.StringVar(value="")
+        row = 0
+        if existing is None and panels:
+            labels = []
+            default_lbl = ""
+            for p in panels:
+                lbl = f"{p.get('date') or 'Undated'} — {p.get('name') or p.get('file')} ({p.get('instance') or ''})"
+                rec_map[lbl] = p
+                labels.append(lbl)
+                if preselect_rec and preselect_rec != "All recordings" and (p.get("name") == preselect_rec or p.get("file") == preselect_rec):
+                    default_lbl = lbl
+            rec_var.set(default_lbl or labels[0])
+            ttk.Label(frm, text="Recording:").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+            ttk.Combobox(frm, textvariable=rec_var, values=labels, state="readonly", width=54).grid(row=row, column=1, sticky="ew", pady=4)
+            row += 1
+        elif existing is not None:
+            ttk.Label(frm, text="Recording:").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+            ttk.Label(frm, text=f"{existing.get('replay_name')} ({existing.get('instance') or ''})").grid(row=row, column=1, sticky="w", pady=4)
+            row += 1
+
+        time_var = tk.StringVar(value=(existing.get("time_str") if existing else "00:00"))
+        ttk.Label(frm, text="Timestamp (MM:SS):").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frm, textvariable=time_var, width=18).grid(row=row, column=1, sticky="w", pady=4)
+        row += 1
+
+        cat_default = existing.get("category") if (existing and existing.get("category") in _fbp.MARKER_CATEGORIES) else "Highlight"
+        cat_var = tk.StringVar(value=cat_default)
+        ttk.Label(frm, text="Category:").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Combobox(frm, textvariable=cat_var, values=list(_fbp.MARKER_CATEGORIES), state="readonly", width=18).grid(row=row, column=1, sticky="w", pady=4)
+        row += 1
+
+        title_var = tk.StringVar(value=(existing.get("title") if existing else ""))
+        ttk.Label(frm, text="What happened:").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+        t_ent = ttk.Entry(frm, textvariable=title_var, width=52)
+        t_ent.grid(row=row, column=1, sticky="ew", pady=4)
+        row += 1
+
+        ttk.Label(frm, text="Notes / details:").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=4)
+        note_txt = tk.Text(frm, height=4, width=52, wrap="word", font=("Segoe UI", 9))
+        note_txt.grid(row=row, column=1, sticky="ew", pady=4)
+        if existing and existing.get("note") and existing.get("source") != "Flashback":
+            note_txt.insert("1.0", existing["note"])
+        row += 1
+
+        def _save():
+            tick = _fbp.parse_marker_time_to_tick(time_var.get())
+            if tick is None:
+                messagebox.showerror(APP_NAME, "Enter a valid timestamp like 01:25, 1:05:10, or 45s.", parent=win)
+                return
+            if existing is not None:
+                fb_dir = existing.get("flashback") or ""
+                uid = existing.get("uid") or ""
+                rname = existing.get("replay_name") or ""
+                rfile = existing.get("replay_file") or ""
+                mid = "" if existing.get("source") == "Flashback" else str(existing.get("id") or "")
+            else:
+                p = rec_map.get(rec_var.get())
+                if not p:
+                    return
+                fb_dir = p.get("flashback") or ""
+                uid = p.get("uid") or ""
+                rname = p.get("name") or ""
+                rfile = p.get("file") or ""
+                mid = ""
+            _fbp.upsert_marker(
+                fb_dir, uid,
+                marker_id=mid,
+                tick=tick,
+                title=title_var.get().strip(),
+                category=cat_var.get().strip() or "Highlight",
+                note=note_txt.get("1.0", "end").strip(),
+                replay_name=rname,
+                replay_file=rfile,
+            )
+            win.destroy()
+            self._mk_refresh()
+
+        btns = ttk.Frame(frm)
+        btns.grid(row=row, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="Save Marker", command=_save).pack(side="left", padx=(0, 6))
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="left")
+        self._style_toplevel(win)
+        t_ent.focus_set()
+
+    def _mk_delete(self) -> None:
+        from . import fbpanel as _fbp
+        mk = self._mk_selected()
+        if not mk:
+            messagebox.showinfo(APP_NAME, "Select a marker to delete first.")
+            return
+        if mk.get("source") == "Flashback":
+            messagebox.showinfo(APP_NAME, "Native Flashback zip markers are baked into the original .zip and cannot be deleted from MCSM.")
+            return
+        if not messagebox.askyesno(APP_NAME, f"Delete timeline marker:\n\n[{mk.get('time_str')}] {mk.get('title')}?"):
+            return
+        if _fbp.delete_marker(mk.get("flashback") or "", mk.get("uid") or "", mk.get("id") or ""):
+            self._mk_refresh()
+
+    def _mk_send_to_master_plan(self) -> None:
+        from . import masterplan as mp_mod
+        mk = self._mk_selected()
+        if not mk:
+            messagebox.showinfo(APP_NAME, "Select a marker first.")
+            return
+        plan = getattr(self, "_mp_plan", None)
+        if not isinstance(plan, dict):
+            messagebox.showinfo(APP_NAME, "Open or create a Master Plan in the 'Master Plan' tab first.")
+            return
+        cat_to_vibe = {
+            "Highlight": "Epic", "Funny": "Chaotic", "Build": "Peaceful",
+            "Fight": "Hype", "Story": "Emotional", "Music": "Adventure",
+        }
+        if hasattr(self, "_undo_push_mp"):
+            self._undo_push_mp("Add marker to Master Plan")
+        shot = mp_mod.make_item(
+            kind="existing",
+            title=f"{mk.get('title')} ({mk.get('time_str')})",
+            act=plan["items"][-1].get("act", "Act I: Highlights") if plan.get("items") else "Act I: Highlights",
+            vibe=cat_to_vibe.get(mk.get("category") or "", "Adventure"),
+            duration_sec=25.0,
+            replay_uid=mk.get("uid") or "",
+            replay_file=mk.get("replay_file") or "",
+            flashback_dir=mk.get("flashback") or "",
+            instance=mk.get("instance") or "",
+            date=mk.get("date") or "",
+            notes=f"Marker @ {mk.get('time_str')} [{mk.get('category')}]: {mk.get('note') or mk.get('title')}",
+        )
+        plan.setdefault("items", []).append(shot)
+        mp_mod.save_plan(plan)
+        if hasattr(self, "_mp_refresh_ui"):
+            self._mp_refresh_ui()
+        self.mk_detail_var.set(f"Added marker '{mk.get('title')}' to Master Plan '{plan.get('name', 'Active Plan')}'!")
+
+    def _mk_export(self) -> None:
+        import csv
+        from . import fbpanel as _fbp
+        items = self._mk_filtered()
+        if not items:
+            messagebox.showinfo(APP_NAME, "No visible markers to export.")
+            return
+        out = filedialog.asksaveasfilename(
+            title="Export Timeline Markers",
+            defaultextension=".md",
+            initialfile="Timeline Markers Index.md",
+            filetypes=[("Markdown Index", "*.md"), ("CSV Spreadsheet", "*.csv")],
+        )
+        if not out:
+            return
+        try:
+            if out.lower().endswith(".csv"):
+                with open(out, "w", encoding="utf-8-sig", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(["Date", "Recording", "Instance", "Time", "Tick", "Category", "What Happened", "Notes", "Source"])
+                    for mk in items:
+                        w.writerow([
+                            mk.get("date", ""), mk.get("replay_name", ""), mk.get("instance", ""),
+                            mk.get("time_str", ""), mk.get("tick", 0), mk.get("category", ""),
+                            mk.get("title", ""), mk.get("note", ""), mk.get("source", ""),
+                        ])
+            else:
+                _fbp.export_markers_markdown(items, out)
+            self.mk_detail_var.set(f"Exported {len(items)} marker(s) to {out}")
+            self.log(f"Exported Timeline Markers: {out}\n")
+        except OSError as exc:
             messagebox.showerror(APP_NAME, str(exc))
 
 

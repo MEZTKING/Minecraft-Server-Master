@@ -81,6 +81,8 @@ public class McsmLink implements ClientModInitializer {
     static volatile long captureStarted, lastCapture, lastNudge, lastAutoOpenCheck, lastAutoExportCheck;
     static final AtomicBoolean autoOpening = new AtomicBoolean();
     static final AtomicBoolean autoExportTickBusy = new AtomicBoolean();
+    static volatile int pendingOpenSeekTick = -1;
+    static volatile long pendingOpenSeekUntilMs = 0L;
     static final java.util.Deque<AutoExportJob> pendingExportQueue = new java.util.concurrent.ConcurrentLinkedDeque<>();
     static volatile AutoExportJob activeAutoExport = null;
     static volatile long autoExportReplayOpenedAtMs = 0L;
@@ -156,6 +158,16 @@ public class McsmLink implements ClientModInitializer {
             if (now - lastAutoExportCheck >= 500) {
                 lastAutoExportCheck = now;
                 checkAutoExport(mc);
+            }
+            if (pendingOpenSeekTick >= 0) {
+                if (now > pendingOpenSeekUntilMs) {
+                    pendingOpenSeekTick = -1;
+                } else if (FlashbackBridge.isReplayOpen() && FlashbackBridge.totalTicks() > 0) {
+                    int targetT = pendingOpenSeekTick;
+                    pendingOpenSeekTick = -1;
+                    FlashbackBridge.goToTick(targetT);
+                    FlashbackBridge.setPaused(true);
+                }
             }
             if (streamers.get() > 0) {
                 if (now - lastNudge > 1000) {             // keep the game from slowing down while you're in the editor
@@ -634,11 +646,13 @@ public class McsmLink implements ClientModInitializer {
         if (!Files.isRegularFile(trigger)) return;
         final String replayPathStr;
         final double ts;
+        final int seekTick;
         try {
             String raw = Files.readString(trigger, StandardCharsets.UTF_8);
             var obj = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
             replayPathStr = obj.has("path") && !obj.get("path").isJsonNull() ? obj.get("path").getAsString() : "";
             ts = obj.has("ts") && !obj.get("ts").isJsonNull() ? obj.get("ts").getAsDouble() : 0.0;
+            seekTick = obj.has("tick") && !obj.get("tick").isJsonNull() ? obj.get("tick").getAsInt() : -1;
         } catch (Throwable t) {
             try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
             return;
@@ -666,6 +680,10 @@ public class McsmLink implements ClientModInitializer {
                     System.err.println("[mcsm-link] Auto-open replay not found: " + rp);
                     return;
                 }
+                if (seekTick >= 0) {
+                    pendingOpenSeekTick = seekTick;
+                    pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
+                }
                 openReplayPathOnClient(rp);
             } catch (Throwable t) {
                 System.err.println("[mcsm-link] Auto-open failed: " + t);
@@ -683,12 +701,26 @@ public class McsmLink implements ClientModInitializer {
             }
             var obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
             String p = obj.has("path") && !obj.get("path").isJsonNull() ? obj.get("path").getAsString() : "";
+            int seekTick = obj.has("tick") && !obj.get("tick").isJsonNull() ? obj.get("tick").getAsInt() : -1;
             if (p.isEmpty()) {
                 return "{\"ok\": false, \"error\": \"Missing replay path\"}";
             }
             Path rp = Path.of(p);
             if (!Files.exists(rp)) {
                 return "{\"ok\": false, \"error\": " + quote("Replay file not found: " + p) + "}";
+            }
+            // If this exact replay is already open and a target tick was passed, jump straight there!
+            String curName = FlashbackBridge.currentReplayName();
+            String targetStem = rp.getFileName().toString().replaceAll("\\.zip$", "");
+            if (seekTick >= 0 && FlashbackBridge.isReplayOpen()
+                    && curName != null && (curName.equalsIgnoreCase(targetStem) || curName.equalsIgnoreCase(rp.getFileName().toString()))) {
+                FlashbackBridge.goToTick(seekTick);
+                FlashbackBridge.setPaused(true);
+                return "{\"ok\": true, \"path\": " + quote(rp.toAbsolutePath().toString()) + ", \"jumped_tick\": " + seekTick + "}";
+            }
+            if (seekTick >= 0) {
+                pendingOpenSeekTick = seekTick;
+                pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
             }
             openReplayPathOnClient(rp);
             return "{\"ok\": true, \"path\": " + quote(rp.toAbsolutePath().toString()) + "}";

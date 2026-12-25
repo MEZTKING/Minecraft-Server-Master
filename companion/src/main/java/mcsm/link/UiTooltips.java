@@ -58,6 +58,13 @@ public final class UiTooltips {
         EXACT.put("Change file...", "Replace the selected song with a different audio file while keeping its track slot.");
         EXACT.put("Remove song", "Remove the selected song from this replay, its Flashback timeline audio track, and any 3D lyrics linked to it.");
         EXACT.put("Timelapse Studio", "Create one or multiple independent timelapses inside the same video (with automatic 1.0x normal-speed music on export!).");
+        EXACT.put("+ Marker (M)", "Drop a coloured timeline marker right at the current playhead (shortcut: M) — appears on Flashback's timeline ruler AND organized in MCSM's Markers tab!");
+        EXACT.put("+ Add Marker Here", "Pin this coloured marker right onto Flashback's timeline at the current playhead and save it to MCSM's Markers organizer.");
+        EXACT.put("+ Save Marker", "Save this timeline marker onto Flashback's timeline ruler and MCSM's Markers tab.");
+        EXACT.put("Use Now", "Update the marker timestamp to the current playhead tick.");
+        EXACT.put("Here", "Move this timeline marker to the current playhead tick.");
+        EXACT.put("Edit", "Edit this timeline marker's title, category/colour, or notes.");
+        EXACT.put("Save Changes", "Save edits to this timeline marker and update its dot on Flashback's timeline.");
         EXACT.put("Xmas Chests: OFF", "Christmas Chests are OFF — chests always render as normal wood even on Dec 24-26. Click to cycle OFF -> AUTO -> ON live!");
         EXACT.put("Xmas Chests: AUTO", "Christmas Chests are AUTO (vanilla Minecraft Dec 24-26 behavior). Click to cycle OFF -> AUTO -> ON live!");
         EXACT.put("Xmas Chests: ON", "Christmas Chests are FORCED ON (holiday present textures anytime). Click to cycle OFF -> AUTO -> ON live!");

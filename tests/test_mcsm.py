@@ -7698,6 +7698,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 os.environ["MCSM_MONTAGES_DIR"] = old_env
             shutil.rmtree(tmp, ignore_errors=True)
 
+
     def test_flashlink_multi_version_selection(self):
         from mcsm import flashlink
         tmp = tempfile.mkdtemp()
@@ -7747,7 +7748,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             try:
                 app = gui.App(root)
                 tabs = [app.nb.tab(t, "text") for t in app.nb.tabs()]
-                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Master Plan", "Montage", "Tools", "Extra / Niche"])
+                self.assertEqual(tabs, ["Library", "Find Moments", "Flashback Studio", "Markers", "Master Plan", "Montage", "Tools", "Extra / Niche"])
                 tool_tabs = [app.tools_nb.tab(t, "text") for t in app.tools_nb.tabs()]
                 self.assertEqual(len(tool_tabs), 5)
                 # Verify Dark Mode & Light Mode toggle cleanly without errors
@@ -7764,6 +7765,45 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 os.environ.pop("MCSM_MONTAGES_DIR", None)
             else:
                 os.environ["MCSM_MONTAGES_DIR"] = old_env
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_timeline_markers_crud_and_export(self):
+        from mcsm import fbpanel
+        tmp = tempfile.mkdtemp()
+        try:
+            self.assertEqual(fbpanel.parse_marker_time_to_tick("01:25"), 1700)
+            self.assertEqual(fbpanel.parse_marker_time_to_tick("1:00:05"), 72100)
+            self.assertEqual(fbpanel.parse_marker_time_to_tick("12.5s"), 250)
+            self.assertEqual(fbpanel.fmt_marker_tick(1700), "01:25")
+            m1 = fbpanel.upsert_marker(
+                tmp, "uid-abc", tick=1700, title="Bridge blows up",
+                category="Highlight", note="Wide angle", replay_name="2025-05-01 Test",
+            )
+            m2 = fbpanel.upsert_marker(
+                tmp, "uid-abc", tick=400, title="Intro pan",
+                category="Build", replay_name="2025-05-01 Test",
+            )
+            doc = fbpanel.read_panel(tmp, "uid-abc")
+            self.assertEqual([x["tick"] for x in doc["markers"]], [400, 1700])
+            fbpanel.upsert_marker(
+                tmp, "uid-abc", marker_id=m1["id"], tick=1800,
+                title="Bridge explosion", category="Fight", note="Zoom in",
+            )
+            doc2 = fbpanel.read_panel(tmp, "uid-abc")
+            updated = [x for x in doc2["markers"] if x["id"] == m1["id"]][0]
+            self.assertEqual(updated["title"], "Bridge explosion")
+            self.assertEqual(updated["category"], "Fight")
+            md_path = os.path.join(tmp, "markers.md")
+            fbpanel.export_markers_markdown(
+                [{**x, "date": "2025-05-01", "replay_name": "Test", "instance": "Flashback 1.21.5"} for x in doc2["markers"]],
+                md_path,
+            )
+            md_txt = open(md_path, encoding="utf-8").read()
+            self.assertIn("Bridge explosion", md_txt)
+            self.assertIn("Intro pan", md_txt)
+            self.assertTrue(fbpanel.delete_marker(tmp, "uid-abc", m2["id"]))
+            self.assertEqual(len(fbpanel.read_panel(tmp, "uid-abc")["markers"]), 1)
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_export_organizer_and_full_volume_import(self):

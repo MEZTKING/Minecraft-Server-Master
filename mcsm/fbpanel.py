@@ -43,6 +43,20 @@ VERSION = 2
 
 STATUS_OPTIONS = ("", "Planned", "Editing", "Nearly Done", "Exported", "Done")
 
+MARKER_CATEGORIES = (
+    "Highlight", "Funny", "Build", "Fight", "Story", "Music", "Cut / Skip", "Note",
+)
+MARKER_COLOURS = {
+    "Highlight": "#FFCC33",
+    "Funny": "#55EE66",
+    "Build": "#33CCFF",
+    "Fight": "#FF4444",
+    "Story": "#BB66FF",
+    "Music": "#FF8833",
+    "Cut / Skip": "#99A3B2",
+    "Note": "#F0F4FF",
+}
+
 _KF_LABELS = {
     "CAMERA": ("Camera", "Cam"),
     "CAMERA_ORBIT": ("Camera Orbit", "Orbit"),
@@ -122,6 +136,7 @@ def save_panel(flashback_dir: str, uid: str, doc: dict) -> str:
     out = {**doc, "version": VERSION, "replay": uid}
     out.setdefault("events", [])
     out.setdefault("moments", [])
+    out.setdefault("markers", [])
     out.setdefault("captions", [])
     out.setdefault("groups", [])
     out.setdefault("songs", [])
@@ -1679,13 +1694,15 @@ def delete_safe_copy(flashback_dir: str, replay_uid: str) -> dict:
     return {"uuid": replay_uid, "name": target_name, "removed": removed_files}
 
 
-def write_auto_open(flashback_dir: str, replay_path: str) -> str:
+def write_auto_open(flashback_dir: str, replay_path: str, tick: int | None = None) -> str:
     """Write a one-shot trigger file so ``mcsm-link`` auto-opens *replay_path* when Flashback boots."""
     import time
     d = fbm.mcsm_dir(flashback_dir)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "auto_open.json")
-    payload = {"path": os.path.abspath(replay_path), "ts": time.time()}
+    payload: dict = {"path": os.path.abspath(replay_path), "ts": time.time()}
+    if tick is not None and int(tick) >= 0:
+        payload["tick"] = int(tick)
     with open(p + ".part", "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     os.replace(p + ".part", p)
@@ -1818,11 +1835,13 @@ def trigger_flashback_export(flashback_dir: str, jobs: list[dict], instance_name
     }
 
 
-def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_name: str = "") -> dict:
+def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_name: str = "",
+                      tick: int | None = None) -> dict:
     """Open *replay_file_or_path* straight inside the matching Minecraft Flashback instance.
 
     - If that exact Minecraft instance is already running with ``mcsm-link`` 0.7.3+, switches straight
-      into the replay via ``POST /open-replay`` without launching a duplicate Minecraft window.
+      into the replay via ``POST /open-replay`` (and jumps straight to *tick* on ``0.8.28+``!)
+      without launching a duplicate Minecraft window.
     - Otherwise writes ``auto_open.json`` and launches that exact Prism Launcher instance so
       ``mcsm-link`` opens the replay automatically as soon as Minecraft reaches the title screen.
     """
@@ -1836,18 +1855,19 @@ def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_nam
     pick = next((f for f in fbm.flashback_folders() if os.path.abspath(f["path"]) == fb_abs), None)
     inst_name = instance_name or (pick.get("name") if pick else "") or os.path.basename(os.path.dirname(fb_abs))
     shown = os.path.basename(replay_path)
+    at_msg = f" @ {fmt_marker_tick(tick)}" if (tick is not None and int(tick) >= 0) else ""
 
     # 1. If that exact instance is already running, ask mcsm-link to open the replay directly!
     link = flashlink.find_link_for_instance(flashback_dir)
     if link is not None:
         try:
-            res = link.open_replay(replay_path)
+            res = link.open_replay(replay_path, tick=tick)
             if res.get("ok"):
                 return {
                     "mode": "live",
                     "instance": inst_name,
                     "replay_path": replay_path,
-                    "message": f"Opening '{shown}' directly inside running {inst_name}!",
+                    "message": f"Opening '{shown}'{at_msg} directly inside running {inst_name}!",
                 }
             err = res.get("error") or ""
             if "multiplayer" in err.lower():
@@ -1855,29 +1875,29 @@ def open_in_flashback(flashback_dir: str, replay_file_or_path: str, instance_nam
         except OSError:
             pass
         # Older mcsm-link running (< 0.7.3): write trigger file and let user know
-        write_auto_open(flashback_dir, replay_path)
+        write_auto_open(flashback_dir, replay_path, tick=tick)
         return {
             "mode": "running_old_mod",
             "instance": inst_name,
             "replay_path": replay_path,
-            "message": f"{inst_name} is already running (restart it after updating mcsm-link to auto-open '{shown}', or pick it in Flashback).",
+            "message": f"{inst_name} is already running (restart it after updating mcsm-link to auto-open '{shown}'{at_msg}, or pick it in Flashback).",
         }
 
     # 2. Not running yet: write 1-shot auto_open.json and launch the exact Prism Launcher instance
-    write_auto_open(flashback_dir, replay_path)
+    write_auto_open(flashback_dir, replay_path, tick=tick)
     if pick and pick.get("launcher") and pick.get("launcher") != "PrismLauncher":
         return {
             "mode": "manual",
             "instance": inst_name,
             "replay_path": replay_path,
-            "message": f"Queued '{shown}' to auto-open — start {inst_name} ({pick.get('launcher')}) and it will load straight into Flashback.",
+            "message": f"Queued '{shown}'{at_msg} to auto-open — start {inst_name} ({pick.get('launcher')}) and it will load straight into Flashback.",
         }
     fbm.launch_instance(inst_name)
     return {
         "mode": "launched",
         "instance": inst_name,
         "replay_path": replay_path,
-        "message": f"Launching {inst_name} — '{shown}' will open automatically in Flashback!",
+        "message": f"Launching {inst_name} — '{shown}'{at_msg} will open automatically in Flashback!",
     }
 
 
@@ -2253,3 +2273,281 @@ def split_mcpr_to_flashback_parts(
         except Exception:
             pass
     return created
+
+
+# --- Timeline Markers (synced live between Flashback's timeline ruler and MCSM Desktop) ---
+
+def fmt_marker_tick(tick: int) -> str:
+    """Format a replay tick (20/s) as ``MM:SS`` or ``H:MM:SS``."""
+    sec = max(0, int(round(int(tick or 0) / 20.0)))
+    h, rem = divmod(sec, 3600)
+    m_, s = divmod(rem, 60)
+    return f"{h}:{m_:02d}:{s:02d}" if h > 0 else f"{m_:02d}:{s:02d}"
+
+
+def parse_marker_time_to_tick(raw: str) -> int | None:
+    """Parse flexible marker timestamps like ``1:23``, ``1:05:10``, ``83s``, ``83.5``, ``1660t`` into ticks."""
+    s = (raw or "").strip().lower()
+    if not s:
+        return None
+    try:
+        if s.endswith("t"):
+            return max(0, int(round(float(s[:-1].strip()))))
+        if ":" in s:
+            parts = [float(p.strip()) for p in s.split(":")]
+            total = 0.0
+            for p in parts:
+                total = total * 60.0 + p
+            return max(0, int(round(total * 20.0)))
+        if s.endswith("s"):
+            s = s[:-1].strip()
+        return max(0, int(round(float(s) * 20.0)))
+    except ValueError:
+        return None
+
+
+def marker_colour_for_category(category: str) -> str:
+    cat = (category or "").strip()
+    for k, v in MARKER_COLOURS.items():
+        if k.lower() == cat.lower():
+            return v
+    return MARKER_COLOURS["Highlight"]
+
+
+def _argb_int_to_hex(val: int | None) -> str:
+    if val is None:
+        return MARKER_COLOURS["Note"]
+    try:
+        rgb = int(val) & 0xFFFFFF
+        return f"#{rgb:06X}"
+    except (TypeError, ValueError):
+        return MARKER_COLOURS["Note"]
+
+
+def upsert_marker(
+    flashback_dir: str,
+    uid: str,
+    *,
+    marker_id: str = "",
+    tick: int = 0,
+    title: str = "",
+    category: str = "Highlight",
+    note: str = "",
+    colour: str = "",
+    replay_name: str = "",
+    replay_file: str = "",
+) -> dict:
+    """Add a new timeline marker or update an existing one inside *uid*'s MCSM sidecar."""
+    doc = read_panel(flashback_dir, uid)
+    if replay_name and not doc.get("name"):
+        doc["name"] = replay_name
+    if replay_file and not doc.get("file"):
+        doc["file"] = replay_file
+    markers = list(doc.get("markers") or [])
+    cat = (category or "Highlight").strip() or "Highlight"
+    t = max(0, int(tick or 0))
+    clean_title = (title or "").strip() or f"{cat} @ {fmt_marker_tick(t)}"
+    col = (colour or "").strip() or marker_colour_for_category(cat)
+    clean_note = (note or "").strip()
+
+    existing = None
+    if marker_id:
+        for mk in markers:
+            if isinstance(mk, dict) and str(mk.get("id") or "") == marker_id:
+                existing = mk
+                break
+    if existing is not None:
+        existing["tick"] = t
+        existing["title"] = clean_title
+        existing["category"] = cat
+        existing["colour"] = col
+        existing["note"] = clean_note
+        entry = existing
+    else:
+        entry = {
+            "id": marker_id or uuid_mod.uuid4().hex[:8],
+            "tick": t,
+            "title": clean_title,
+            "category": cat,
+            "colour": col,
+            "note": clean_note,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+            "has_pos": False,
+            "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        markers.append(entry)
+
+    markers.sort(key=lambda x: int(x.get("tick") or 0) if isinstance(x, dict) else 0)
+    doc["markers"] = markers
+    save_panel(flashback_dir, uid, doc)
+    return entry
+
+
+def delete_marker(flashback_dir: str, uid: str, marker_id: str) -> bool:
+    """Delete a timeline marker by *marker_id* from *uid*'s MCSM sidecar."""
+    if not marker_id:
+        return False
+    doc = read_panel(flashback_dir, uid)
+    before = list(doc.get("markers") or [])
+    after = [mk for mk in before if not (isinstance(mk, dict) and str(mk.get("id") or "") == marker_id)]
+    if len(after) == len(before):
+        return False
+    doc["markers"] = after
+    save_panel(flashback_dir, uid, doc)
+    return True
+
+
+def _read_native_zip_markers(zip_path: str) -> list[dict]:
+    """Read any native Flashback ``replayMarkers`` baked into a replay zip's ``metadata.json``."""
+    out: list[dict] = []
+    if not zip_path or not os.path.isfile(zip_path):
+        return out
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            if "metadata.json" not in zf.namelist():
+                return out
+            meta = json.loads(zf.read("metadata.json").decode("utf-8", "replace"))
+        rm = meta.get("replayMarkers") or meta.get("markers")
+        if not isinstance(rm, dict):
+            return out
+        for k, v in rm.items():
+            try:
+                t = int(k)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(v, dict):
+                continue
+            desc = str(v.get("description") or "").strip()
+            if not desc:
+                desc = f"Flashback Marker @ {fmt_marker_tick(t)}"
+            col = _argb_int_to_hex(v.get("colour") or v.get("color"))
+            out.append({
+                "id": f"native_{t}",
+                "tick": t,
+                "title": desc,
+                "category": "Flashback",
+                "colour": col,
+                "note": "Baked into Flashback replay zip",
+                "source": "Flashback",
+                "has_pos": isinstance(v.get("position"), dict),
+            })
+    except Exception:
+        pass
+    return out
+
+
+def scan_all_markers(year: str | None = None, include_native: bool = True) -> list[dict]:
+    """Scan every Flashback instance and return all timeline markers organized with replay metadata."""
+    panels = scan_panels()
+    yr_filter = str(year).strip() if year and str(year).strip() not in ("", "All years", "All") else ""
+    out: list[dict] = []
+
+    for p in panels:
+        fb_dir = p.get("flashback") or ""
+        uid = p.get("uid") or ""
+        rname = p.get("name") or p.get("file") or uid
+        rfile = p.get("file") or ""
+        inst = p.get("instance") or ""
+        date_str = str(p.get("date") or "")
+        yr = date_str[:4] if len(date_str) >= 4 and date_str[:4].isdigit() else ""
+        if yr_filter and yr != yr_filter:
+            continue
+        seq = int(p.get("seq_order") or 0)
+        is_copy = bool(p.get("is_copy"))
+        doc = read_panel(fb_dir, uid) if (fb_dir and uid) else {}
+        mcsm_ticks: set[int] = set()
+
+        for mk in (doc.get("markers") or []):
+            if not isinstance(mk, dict):
+                continue
+            t = max(0, int(mk.get("tick") or 0))
+            mcsm_ticks.add(t)
+            cat = str(mk.get("category") or "Highlight").strip() or "Highlight"
+            out.append({
+                "id": str(mk.get("id") or ""),
+                "tick": t,
+                "time_str": fmt_marker_tick(t),
+                "title": str(mk.get("title") or "").strip() or f"{cat} @ {fmt_marker_tick(t)}",
+                "category": cat,
+                "colour": str(mk.get("colour") or marker_colour_for_category(cat)),
+                "note": str(mk.get("note") or "").strip(),
+                "x": float(mk.get("x") or 0.0),
+                "y": float(mk.get("y") or 0.0),
+                "z": float(mk.get("z") or 0.0),
+                "has_pos": bool(mk.get("has_pos")),
+                "created": str(mk.get("created") or ""),
+                "source": "MCSM",
+                "uid": uid,
+                "flashback": fb_dir,
+                "instance": inst,
+                "replay_name": rname,
+                "replay_file": rfile,
+                "replay_path": p.get("path") or (os.path.join(fb_dir, "replays", rfile) if fb_dir and rfile else ""),
+                "date": date_str,
+                "year": yr,
+                "seq_order": seq,
+                "is_copy": is_copy,
+            })
+
+        if include_native:
+            zpath = p.get("path") or (os.path.join(fb_dir, "replays", rfile) if fb_dir and rfile else "")
+            for nmk in _read_native_zip_markers(zpath):
+                if nmk["tick"] in mcsm_ticks:
+                    continue
+                out.append({
+                    **nmk,
+                    "time_str": fmt_marker_tick(nmk["tick"]),
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "created": "",
+                    "uid": uid,
+                    "flashback": fb_dir,
+                    "instance": inst,
+                    "replay_name": rname,
+                    "replay_file": rfile,
+                    "replay_path": zpath,
+                    "date": date_str,
+                    "year": yr,
+                    "seq_order": seq,
+                    "is_copy": is_copy,
+                })
+
+    out.sort(key=lambda m_: (m_.get("date") or "9999", m_.get("replay_name") or "", int(m_.get("tick") or 0)))
+    return out
+
+
+def export_markers_markdown(markers: list[dict], out_path: str) -> str:
+    """Export an organized Markdown log of timeline markers grouped by recording."""
+    by_rec: dict[str, list[dict]] = {}
+    for mk in markers:
+        key = f"{mk.get('date') or 'Undated'} — {mk.get('replay_name') or mk.get('replay_file') or '(unknown)'}"
+        by_rec.setdefault(key, []).append(mk)
+
+    lines = [
+        "# MCSM Timeline Markers Index",
+        "",
+        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} · **{len(markers)}** marker(s) across **{len(by_rec)}** recording(s)",
+        "",
+    ]
+    for rec_label, items in by_rec.items():
+        items_sorted = sorted(items, key=lambda x: int(x.get("tick") or 0))
+        inst = items_sorted[0].get("instance") or ""
+        lines.append(f"## {rec_label}" + (f" (`{inst}`)" if inst else ""))
+        lines.append("")
+        lines.append("| Time | Category | What Happened | Notes |")
+        lines.append("|---:|---|---|---|")
+        for mk in items_sorted:
+            t_s = mk.get("time_str") or fmt_marker_tick(mk.get("tick") or 0)
+            cat = str(mk.get("category") or "").replace("|", "\\|")
+            ttl = str(mk.get("title") or "").replace("|", "\\|")
+            nt = str(mk.get("note") or "").replace("|", "\\|")
+            lines.append(f"| `{t_s}` | **{cat}** | {ttl} | {nt} |")
+        lines.append("")
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    return out_path

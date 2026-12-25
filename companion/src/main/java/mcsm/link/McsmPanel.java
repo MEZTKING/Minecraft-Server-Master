@@ -21,7 +21,7 @@ public final class McsmPanel {
     private static String selectedCaptionId = "";
     private static String selectedSongId = "";
 
-    private static String eventFilter = "moments"; // moments, all, death, advancement, chat, join
+    private static String eventFilter = "markers"; // markers, moments, all, death, advancement, chat, join
     private static Object searchImStr = null;
     private static Object captionTextImStr = null;
     private static String captionTextSyncedId = "";
@@ -121,6 +121,18 @@ public final class McsmPanel {
     private static long pendingAutoApplyAtMs = 0L;
     private static String camKeyToast = "";
     private static long camKeyToastUntilMs = 0L;
+
+    // Timeline Markers state (synced live to Flashback's timeline ruler + organized in MCSM Desktop!)
+    private static boolean showQuickMarkerBar = false;
+    private static int quickMarkerTick = -1;
+    private static Object quickMarkerTitleImStr = null;
+    private static Object quickMarkerNoteImStr = null;
+    private static String quickMarkerCat = "Highlight";
+    private static String markerCatFilter = "All";
+    private static String editingMarkerId = "";
+    private static Object editMarkerTitleImStr = null;
+    private static Object editMarkerNoteImStr = null;
+    private static String editMarkerCat = "Highlight";
 
     // Active Flashback native keyframe creation popup (for Orbit, Track Entity, Shake, FOV, Speed, Timelapse, Time of Day, Freeze)
     private static Object activeKfPopup = null;
@@ -242,10 +254,14 @@ public final class McsmPanel {
             if (activeKfPopup == null
                     && !ImGuiBridge.wantTextInput()
                     && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()) {
-                for (KfShortcut s : KF_SHORTCUTS) {
-                    if (ImGuiBridge.isKeyPressed(s.glfwKey)) {
-                        triggerKeyframeShortcut(s);
-                        break;
+                if (ImGuiBridge.isKeyPressed(77 /* GLFW_KEY_M */)) {
+                    openQuickMarkerAtPlayhead();
+                } else {
+                    for (KfShortcut s : KF_SHORTCUTS) {
+                        if (ImGuiBridge.isKeyPressed(s.glfwKey)) {
+                            triggerKeyframeShortcut(s);
+                            break;
+                        }
                     }
                 }
             }
@@ -268,7 +284,7 @@ public final class McsmPanel {
                             if (ImGuiBridge.beginTabItem("In-World Captions")) {
                                 try { drawCaptionsTab(doc); } finally { ImGuiBridge.endTabItem(); }
                             }
-                            if (ImGuiBridge.beginTabItem("Events & Moments")) {
+                            if (ImGuiBridge.beginTabItem("Markers & Events")) {
                                 try { drawEventsTab(doc); } finally { ImGuiBridge.endTabItem(); }
                             }
                             if (ImGuiBridge.beginTabItem("Music & Beats")) {
@@ -382,6 +398,11 @@ public final class McsmPanel {
             triggerAddCameraKeyframe();
         }
         ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Marker (M)")) {
+            if (showQuickMarkerBar) showQuickMarkerBar = false;
+            else openQuickMarkerAtPlayhead();
+        }
+        ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("Reload")) {
             WorldCaptionManager.forceReload();
             captionTextSyncedId = "";
@@ -399,6 +420,9 @@ public final class McsmPanel {
                 default -> "Christmas Chests: AUTO (vanilla Dec 24-26)";
             };
             camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+        if (showQuickMarkerBar) {
+            drawQuickMarkerBar(doc);
         }
         if (!camKeyToast.isEmpty() && System.currentTimeMillis() < camKeyToastUntilMs) {
             ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, camKeyToast);
@@ -1202,10 +1226,106 @@ public final class McsmPanel {
         return ImGuiBridge.smallButton(active ? ("[" + label + "]") : label);
     }
 
-    // --- Tab 2: Events & Moments ---------------------------------------------------------------------
+    // --- Tab 2: Markers, Moments & Server Events -----------------------------------------------------
+    private static void openQuickMarkerAtPlayhead() {
+        panelOpen = true;
+        showQuickMarkerBar = true;
+        quickMarkerTick = Math.max(0, FlashbackBridge.currentTick());
+        if (quickMarkerTitleImStr == null) quickMarkerTitleImStr = ImGuiBridge.newImString(160, "");
+        if (quickMarkerNoteImStr == null) quickMarkerNoteImStr = ImGuiBridge.newImString(240, "");
+        ImGuiBridge.setImString(quickMarkerTitleImStr, "");
+        ImGuiBridge.setImString(quickMarkerNoteImStr, "");
+    }
+
+    private static void addTimelineMarker(SidecarData.PanelDoc doc, int tick, String title, String category, String note) {
+        if (doc == null) return;
+        doc.normalize();
+        WorldCaptionManager.pushUndo("add_marker");
+        SidecarData.MarkerItem mk = new SidecarData.MarkerItem();
+        mk.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+        mk.tick = Math.max(0, tick);
+        String cleanTitle = title == null ? "" : title.trim();
+        mk.category = (category == null || category.isBlank()) ? "Highlight" : category.trim();
+        mk.title = cleanTitle.isEmpty() ? (mk.category + " @ " + fmtTick(mk.tick)) : cleanTitle;
+        mk.colour = SidecarData.markerColourForCategory(mk.category);
+        mk.note = note == null ? "" : note.trim();
+        mk.created = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            net.minecraft.world.entity.Entity cam = mc != null ? (mc.getCameraEntity() != null ? mc.getCameraEntity() : mc.player) : null;
+            if (cam != null) {
+                mk.x = Math.round(cam.getX() * 10.0) / 10.0;
+                mk.y = Math.round(cam.getY() * 10.0) / 10.0;
+                mk.z = Math.round(cam.getZ() * 10.0) / 10.0;
+                mk.has_pos = true;
+            }
+        } catch (Throwable ignored) {}
+        doc.markers.add(mk);
+        doc.markers.sort(java.util.Comparator.comparingInt(m -> m.tick));
+        WorldCaptionManager.saveNow();
+        camKeyToast = "Added [" + mk.category + "] marker '" + mk.title + "' @ " + fmtTick(mk.tick) + " (on timeline & MCSM!)";
+        camKeyToastUntilMs = System.currentTimeMillis() + 3400L;
+    }
+
+    private static float[] markerRgb(String hex) {
+        if (hex == null) return new float[]{1.0f, 0.80f, 0.20f};
+        String s = hex.trim();
+        if (s.startsWith("#")) s = s.substring(1);
+        try {
+            if (s.length() == 6) {
+                int v = Integer.parseInt(s, 16);
+                return new float[]{((v >> 16) & 0xFF) / 255f, ((v >> 8) & 0xFF) / 255f, (v & 0xFF) / 255f};
+            }
+        } catch (Throwable ignored) {}
+        return new float[]{1.0f, 0.80f, 0.20f};
+    }
+
+    private static void drawQuickMarkerBar(SidecarData.PanelDoc doc) {
+        if (quickMarkerTitleImStr == null) quickMarkerTitleImStr = ImGuiBridge.newImString(160, "");
+        if (quickMarkerNoteImStr == null) quickMarkerNoteImStr = ImGuiBridge.newImString(240, "");
+        int t = quickMarkerTick >= 0 ? quickMarkerTick : FlashbackBridge.currentTick();
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(1.0f, 0.86f, 0.35f, 1.0f, "QUICK TIMELINE MARKER @ " + fmtTick(t) + " (shows on Flashback timeline & MCSM app)");
+        for (int ci = 0; ci < SidecarData.MARKER_CATEGORIES.length; ci++) {
+            String cat = SidecarData.MARKER_CATEGORIES[ci];
+            if (ci > 0 && ci != 4) ImGuiBridge.sameLine();
+            if (modeBtn(cat + "##qmk_c_" + ci, cat.equalsIgnoreCase(quickMarkerCat))) {
+                quickMarkerCat = cat;
+            }
+        }
+        ImGuiBridge.setNextItemWidth(250f);
+        ImGuiBridge.inputText("What happened##qmk_title", quickMarkerTitleImStr);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Use Now##qmk_now")) {
+            quickMarkerTick = Math.max(0, FlashbackBridge.currentTick());
+        }
+        ImGuiBridge.setNextItemWidth(250f);
+        ImGuiBridge.inputText("Note (optional)##qmk_note", quickMarkerNoteImStr);
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Save Marker##qmk_save")) {
+            addTimelineMarker(doc, t,
+                    ImGuiBridge.getImString(quickMarkerTitleImStr),
+                    quickMarkerCat,
+                    ImGuiBridge.getImString(quickMarkerNoteImStr));
+            ImGuiBridge.setImString(quickMarkerTitleImStr, "");
+            ImGuiBridge.setImString(quickMarkerNoteImStr, "");
+            showQuickMarkerBar = false;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Cancel##qmk_cancel")) {
+            showQuickMarkerBar = false;
+        }
+        ImGuiBridge.separator();
+    }
+
     private static void drawEventsTab(SidecarData.PanelDoc doc) {
         if (searchImStr == null) searchImStr = ImGuiBridge.newImString(128, "");
+        if (quickMarkerTitleImStr == null) quickMarkerTitleImStr = ImGuiBridge.newImString(160, "");
+        if (quickMarkerNoteImStr == null) quickMarkerNoteImStr = ImGuiBridge.newImString(240, "");
+        doc.normalize();
 
+        if (modeBtn("Markers (" + doc.markers.size() + ")", "markers".equals(eventFilter))) eventFilter = "markers";
+        ImGuiBridge.sameLine();
         if (modeBtn("Moments (" + doc.moments.size() + ")", "moments".equals(eventFilter))) eventFilter = "moments";
         ImGuiBridge.sameLine();
         if (modeBtn("All (" + doc.events.size() + ")", "all".equals(eventFilter))) eventFilter = "all";
@@ -1215,6 +1335,132 @@ public final class McsmPanel {
         if (modeBtn("Adv", "advancement".equals(eventFilter))) eventFilter = "advancement";
         ImGuiBridge.sameLine();
         if (modeBtn("Chat", "chat".equals(eventFilter))) eventFilter = "chat";
+
+        if ("markers".equals(eventFilter)) {
+            int curT = FlashbackBridge.currentTick();
+            ImGuiBridge.separator();
+            ImGuiBridge.textColored(1.0f, 0.86f, 0.35f, 1.0f,
+                    "ADD TIMELINE MARKER @ " + fmtTick(curT) + " (Shortcut: M)");
+            for (int ci = 0; ci < SidecarData.MARKER_CATEGORIES.length; ci++) {
+                String cat = SidecarData.MARKER_CATEGORIES[ci];
+                if (ci > 0 && ci != 4) ImGuiBridge.sameLine();
+                if (modeBtn(cat + "##mk_add_c_" + ci, cat.equalsIgnoreCase(quickMarkerCat))) {
+                    quickMarkerCat = cat;
+                }
+            }
+            ImGuiBridge.setNextItemWidth(240f);
+            ImGuiBridge.inputText("What happened##mk_add_t", quickMarkerTitleImStr);
+            ImGuiBridge.setNextItemWidth(240f);
+            ImGuiBridge.inputText("Details / note##mk_add_n", quickMarkerNoteImStr);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.button("+ Add Marker Here##mk_add_btn")) {
+                addTimelineMarker(doc, curT,
+                        ImGuiBridge.getImString(quickMarkerTitleImStr),
+                        quickMarkerCat,
+                        ImGuiBridge.getImString(quickMarkerNoteImStr));
+                ImGuiBridge.setImString(quickMarkerTitleImStr, "");
+                ImGuiBridge.setImString(quickMarkerNoteImStr, "");
+            }
+
+            // Filter by category + search
+            ImGuiBridge.separator();
+            if (modeBtn("All##mk_f_all", "All".equals(markerCatFilter))) markerCatFilter = "All";
+            for (int ci = 0; ci < SidecarData.MARKER_CATEGORIES.length; ci++) {
+                String cat = SidecarData.MARKER_CATEGORIES[ci];
+                if (ci != 4) ImGuiBridge.sameLine();
+                if (modeBtn(cat + "##mk_f_" + ci, cat.equalsIgnoreCase(markerCatFilter))) {
+                    markerCatFilter = cat;
+                }
+            }
+            ImGuiBridge.setNextItemWidth(-1f);
+            ImGuiBridge.inputText("##ev_search", searchImStr);
+            String q = ImGuiBridge.getImString(searchImStr).trim().toLowerCase(Locale.ROOT);
+
+            ImGuiBridge.beginChild("mcsm_ev_list", 0f, 0f, true);
+            if (doc.markers.isEmpty()) {
+                ImGuiBridge.textWrapped("No timeline markers yet! Press M anytime (or type above and click '+ Add Marker Here') to pin coloured dots right onto Flashback's timeline — they also appear organized in MCSM's Markers tab!");
+            } else {
+                String deleteId = null;
+                for (int i = 0; i < doc.markers.size(); i++) {
+                    SidecarData.MarkerItem mk = doc.markers.get(i);
+                    if (!"All".equals(markerCatFilter) && !markerCatFilter.equalsIgnoreCase(mk.category)) continue;
+                    if (!q.isEmpty()
+                            && !mk.title.toLowerCase(Locale.ROOT).contains(q)
+                            && !mk.note.toLowerCase(Locale.ROOT).contains(q)
+                            && !mk.category.toLowerCase(Locale.ROOT).contains(q)) continue;
+                    ImGuiBridge.pushID(30000 + i);
+                    float[] rgb = markerRgb(mk.colour);
+                    if (ImGuiBridge.smallButton("Go##mk_go")) {
+                        FlashbackBridge.goToTick(mk.tick);
+                    }
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.textColored(rgb[0], rgb[1], rgb[2], 1.0f,
+                            String.format(Locale.ROOT, "[%s] [%s]", fmtTick(mk.tick), mk.category));
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.text(mk.title);
+                    ImGuiBridge.sameLine();
+                    boolean isEd = mk.id.equals(editingMarkerId);
+                    if (ImGuiBridge.smallButton(isEd ? "Done##mk_ed" : "Edit##mk_ed")) {
+                        if (isEd) {
+                            editingMarkerId = "";
+                        } else {
+                            editingMarkerId = mk.id;
+                            editMarkerTitleImStr = ImGuiBridge.newImString(160, mk.title);
+                            editMarkerNoteImStr = ImGuiBridge.newImString(240, mk.note);
+                            editMarkerCat = mk.category;
+                        }
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Here##mk_here")) {
+                        WorldCaptionManager.pushUndo("move_marker");
+                        mk.tick = Math.max(0, FlashbackBridge.currentTick());
+                        doc.markers.sort(java.util.Comparator.comparingInt(m -> m.tick));
+                        WorldCaptionManager.saveNow();
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Del##mk_del")) {
+                        deleteId = mk.id;
+                    }
+                    if (!mk.note.isEmpty() && !isEd) {
+                        ImGuiBridge.textColored(0.72f, 0.76f, 0.84f, 1.0f, "    " + mk.note);
+                    }
+                    if (isEd) {
+                        for (int ci = 0; ci < SidecarData.MARKER_CATEGORIES.length; ci++) {
+                            String cat = SidecarData.MARKER_CATEGORIES[ci];
+                            if (ci > 0 && ci != 4) ImGuiBridge.sameLine();
+                            if (modeBtn(cat + "##mk_ec_" + ci, cat.equalsIgnoreCase(editMarkerCat))) {
+                                editMarkerCat = cat;
+                            }
+                        }
+                        ImGuiBridge.setNextItemWidth(230f);
+                        ImGuiBridge.inputText("Title##mk_et", editMarkerTitleImStr);
+                        ImGuiBridge.setNextItemWidth(230f);
+                        ImGuiBridge.inputText("Note##mk_en", editMarkerNoteImStr);
+                        if (ImGuiBridge.smallButton("Save Changes##mk_esave")) {
+                            WorldCaptionManager.pushUndo("edit_marker");
+                            String nt = ImGuiBridge.getImString(editMarkerTitleImStr).trim();
+                            mk.title = nt.isEmpty() ? mk.title : nt;
+                            mk.note = ImGuiBridge.getImString(editMarkerNoteImStr).trim();
+                            mk.category = editMarkerCat;
+                            mk.colour = SidecarData.markerColourForCategory(mk.category);
+                            WorldCaptionManager.saveNow();
+                            editingMarkerId = "";
+                        }
+                        ImGuiBridge.separator();
+                    }
+                    ImGuiBridge.popID();
+                }
+                if (deleteId != null) {
+                    final String rem = deleteId;
+                    WorldCaptionManager.pushUndo("del_marker");
+                    doc.markers.removeIf(mk -> rem.equals(mk.id));
+                    if (rem.equals(editingMarkerId)) editingMarkerId = "";
+                    WorldCaptionManager.saveNow();
+                }
+            }
+            ImGuiBridge.endChild();
+            return;
+        }
 
         ImGuiBridge.setNextItemWidth(-1f);
         ImGuiBridge.inputText("##ev_search", searchImStr);

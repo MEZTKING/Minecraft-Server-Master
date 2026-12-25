@@ -93,6 +93,11 @@ public final class FlashbackBridge {
     private static Field fReplayPaused;
     private static Field fReplayUuid;
     private static Field fReplayName;
+    private static Field fReplayMarkers;
+    private static java.lang.reflect.Constructor<?> ctorReplayMarker;
+    private static java.lang.reflect.Constructor<?> ctorMarkerPosition;
+    private static volatile String cachedNativeMarkersUuid = null;
+    private static final java.util.TreeMap<Integer, Object> cachedNativeMarkers = new java.util.TreeMap<>();
 
     private static Method mExportIsRunning;
     private static Method mExportTickDouble;
@@ -134,6 +139,13 @@ public final class FlashbackBridge {
                 Class<?> meta = Class.forName("com.moulberry.flashback.record.FlashbackMeta");
                 fReplayUuid = meta.getField("replayIdentifier");
                 fReplayName = meta.getField("name");
+                try {
+                    fReplayMarkers = meta.getField("replayMarkers");
+                    Class<?> rmCls = Class.forName("com.moulberry.flashback.record.ReplayMarker");
+                    Class<?> mpCls = Class.forName("com.moulberry.flashback.record.ReplayMarker$MarkerPosition");
+                    ctorMarkerPosition = mpCls.getConstructor(org.joml.Vector3f.class, String.class);
+                    ctorReplayMarker = rmCls.getConstructor(int.class, mpCls, String.class);
+                } catch (Throwable ignored) {}
 
                 try {
                     Class<?> esm = Class.forName("com.moulberry.flashback.state.EditorStateManager");
@@ -2833,6 +2845,81 @@ public final class FlashbackBridge {
             else hi = mid;
         }
         return lo;
+    }
+
+    /**
+     * Mirrors MCSM timeline markers straight onto Flashback's native timeline ruler
+     * ({@code FlashbackMeta.replayMarkers}) as coloured clickable dots with hover descriptions,
+     * while preserving any original native markers baked inside the replay zip.
+     */
+    @SuppressWarnings("unchecked")
+    public static void syncReplayMarkers(String replayUuid, java.util.List<SidecarData.MarkerItem> markers) {
+        ensureResolved();
+        if (fReplayMarkers == null || ctorReplayMarker == null || replayUuid == null || replayUuid.isEmpty()) return;
+        Object rs = replayServer();
+        if (rs == null) return;
+        try {
+            Object meta = mGetMetadata.invoke(rs);
+            if (meta == null) return;
+            java.util.TreeMap<Integer, Object> map = (java.util.TreeMap<Integer, Object>) fReplayMarkers.get(meta);
+            if (map == null) {
+                map = new java.util.TreeMap<>();
+                fReplayMarkers.set(meta, map);
+            }
+            // Snapshot original native Flashback markers once per replay so we never lose them
+            if (!replayUuid.equals(cachedNativeMarkersUuid)) {
+                cachedNativeMarkersUuid = replayUuid;
+                cachedNativeMarkers.clear();
+                cachedNativeMarkers.putAll(map);
+            }
+            map.clear();
+            map.putAll(cachedNativeMarkers);
+            if (markers == null || markers.isEmpty()) return;
+
+            String dimId = "minecraft:overworld";
+            try {
+                net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+                if (mc != null && mc.level != null && mc.level.dimension() != null) {
+                    String rawDim = String.valueOf(mc.level.dimension());
+                    int slash = rawDim.lastIndexOf('/');
+                    if (slash >= 0 && rawDim.endsWith("]")) {
+                        dimId = rawDim.substring(slash + 1, rawDim.length() - 1).trim();
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            for (SidecarData.MarkerItem mk : markers) {
+                if (mk == null) continue;
+                int argb = parseMarkerArgb(mk.colour);
+                Object posObj = null;
+                if (mk.has_pos && ctorMarkerPosition != null) {
+                    posObj = ctorMarkerPosition.newInstance(
+                            new org.joml.Vector3f((float) mk.x, (float) mk.y, (float) mk.z), dimId);
+                }
+                String desc = "[" + (mk.category == null || mk.category.isBlank() ? "Marker" : mk.category) + "] "
+                        + (mk.title == null || mk.title.isBlank() ? "Timeline Marker" : mk.title.trim());
+                if (mk.note != null && !mk.note.isBlank()) {
+                    desc = desc + " — " + mk.note.trim();
+                }
+                int t = Math.max(0, mk.tick);
+                // Avoid colliding on the exact same tick as an existing marker
+                while (map.containsKey(t) && cachedNativeMarkers.containsKey(t)) {
+                    t++;
+                }
+                map.put(t, ctorReplayMarker.newInstance(argb, posObj, desc));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static int parseMarkerArgb(String hex) {
+        if (hex == null) return 0xFFFFCC33;
+        String s = hex.trim();
+        if (s.startsWith("#")) s = s.substring(1);
+        try {
+            if (s.length() == 6) return 0xFF000000 | Integer.parseInt(s, 16);
+            if (s.length() == 8) return (int) Long.parseLong(s, 16);
+        } catch (Throwable ignored) {}
+        return 0xFFFFCC33;
     }
 
     public static String capabilitiesSummary() {

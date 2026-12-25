@@ -433,6 +433,7 @@ public final class WorldCaptionManager {
         try {
             Path p = FlashbackBridge.sidecarPath(activeReplayUuid);
             SidecarData.saveAtomic(p, activeDoc);
+            FlashbackBridge.syncReplayMarkers(activeReplayUuid, activeDoc.markers);
             lastLoadedMtime = Files.exists(p) ? Files.getLastModifiedTime(p).toMillis() : -1L;
             dirty = false;
             lastSaveError = "";
@@ -633,6 +634,7 @@ public final class WorldCaptionManager {
             activeIsCopy = FlashbackBridge.isRegisteredCopy(uid);
             Path p = FlashbackBridge.sidecarPath(uid);
             activeDoc = SidecarData.load(p, uid, FlashbackBridge.currentReplayName());
+            FlashbackBridge.syncReplayMarkers(uid, activeDoc.markers);
             lastLoadedMtime = mtime(p);
             lastFileCheckMs = System.currentTimeMillis();
             dirty = false;
@@ -647,6 +649,7 @@ public final class WorldCaptionManager {
             if (mt != lastLoadedMtime) {
                 activeDoc = SidecarData.load(p, uid, FlashbackBridge.currentReplayName());
                 activeIsCopy = FlashbackBridge.isRegisteredCopy(uid);
+                FlashbackBridge.syncReplayMarkers(uid, activeDoc.markers);
                 lastLoadedMtime = mt;
             }
         }
