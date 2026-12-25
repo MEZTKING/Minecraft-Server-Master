@@ -2874,3 +2874,124 @@ def export_markers_markdown(markers: list[dict], out_path: str) -> str:
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     return out_path
+
+
+def import_server_events_as_markers(
+    data: m.ServerData | None = None,
+    *,
+    flashback_dirs: list[dict] | list[str] | None = None,
+    only_uid: str = "",
+    kinds: tuple[str, ...] = ("death", "advancement"),
+) -> dict:
+    """Auto-populate editable MCSM timeline markers from server log events (and existing sidecar events).
+
+    Matches each Flashback recording's start timestamp + duration against *data.events* (deaths,
+    advancements, etc.) as well as any events/moments already stored in the sidecar, skipping
+    duplicates within ±20 ticks.
+    """
+    panels = list_panels(flashback_dirs, data=data)
+    want_kinds = {str(k).lower() for k in kinds}
+    events_list = list(getattr(data, "events", None) or ()) if data is not None else []
+    replays_by_uid: dict[str, object] = {}
+    replays_by_stem: dict[str, object] = {}
+    if data is not None:
+        for r in getattr(data, "replays", None) or ():
+            ruid = r.raw_meta.get("uuid") if getattr(r, "raw_meta", None) else None
+            if ruid:
+                replays_by_uid[str(ruid)] = r
+            nm = os.path.splitext(os.path.basename(r.path.replace("\\", "/")))[0]
+            replays_by_stem.setdefault(nm.lower(), r)
+
+    total_added = 0
+    recordings_updated = 0
+
+    for p in panels:
+        fb_dir = p.get("flashback") or ""
+        uid = p.get("uuid") or ""
+        if not fb_dir or not uid:
+            continue
+        if only_uid and uid != only_uid:
+            continue
+
+        doc = read_panel(fb_dir, uid)
+        existing = list(doc.get("markers") or [])
+
+        def _is_dup(tick_i: int, title_s: str) -> bool:
+            tl = title_s.strip().lower()
+            for ex in existing:
+                if abs(int(ex.get("tick") or 0) - tick_i) <= 20 and str(ex.get("title") or "").strip().lower() == tl:
+                    return True
+            return False
+
+        candidates: list[tuple[int, str, str, str]] = []  # (tick, cat, title, note)
+
+        # 1. Existing sidecar moments & events
+        for mo in doc.get("moments") or []:
+            if not isinstance(mo, dict):
+                continue
+            t = max(0, int(mo.get("tick") or 0))
+            title = str(mo.get("title") or "").strip() or f"Moment @ {fmt_marker_tick(t)}"
+            candidates.append((t, "Highlight", title, "Imported from MCSM moments"))
+        for ev in doc.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            k = str(ev.get("kind") or "").lower()
+            if k not in want_kinds:
+                continue
+            t = max(0, int(ev.get("tick") or 0))
+            title = str(ev.get("text") or "").strip() or f"{ev.get('player', '')} {k}".strip()
+            cat = "Fight" if k == "death" else "Story"
+            candidates.append((t, cat, title, f"Imported from server log ({k})"))
+
+        # 2. Match against live loaded ServerData events using recording start time & duration
+        if events_list:
+            rec = replays_by_uid.get(uid)
+            if rec is None:
+                stem = os.path.splitext(str(p.get("file") or ""))[0].lower()
+                rec = replays_by_stem.get(stem)
+            start_dt = getattr(rec, "start", None) if rec is not None else None
+            end_dt = getattr(rec, "end", None) if rec is not None else None
+            total_ticks = int(p.get("total_ticks") or 0)
+            if start_dt is not None and end_dt is None and total_ticks > 0:
+                from datetime import timedelta
+                end_dt = start_dt + timedelta(seconds=total_ticks / 20.0)
+            if start_dt is not None and end_dt is not None:
+                for ev in events_list:
+                    ek = str(getattr(ev, "kind", "") or "").lower()
+                    if ek not in want_kinds:
+                        continue
+                    edt = getattr(ev, "time", None)
+                    if edt is None or edt < start_dt or edt > end_dt:
+                        continue
+                    rel_sec = (edt - start_dt).total_seconds()
+                    t = max(0, int(round(rel_sec * 20.0)))
+                    if total_ticks > 0 and t > total_ticks:
+                        continue
+                    title = str(getattr(ev, "text", "") or "").strip()
+                    if not title:
+                        pl = str(getattr(ev, "player", "") or "")
+                        title = f"{pl} ({ek})".strip()
+                    cat = "Fight" if ek == "death" else "Story"
+                    candidates.append((t, cat, title, f"Imported from server log ({ek})"))
+
+        added_here = 0
+        for t, cat, title, note in candidates:
+            if _is_dup(t, title):
+                continue
+            mk = upsert_marker(
+                fb_dir, uid,
+                tick=t,
+                title=title,
+                category=cat,
+                note=note,
+                replay_name=p.get("name") or "",
+                replay_file=p.get("file") or "",
+            )
+            existing.append(mk)
+            added_here += 1
+
+        if added_here > 0:
+            total_added += added_here
+            recordings_updated += 1
+
+    return {"added": total_added, "recordings": recordings_updated}

@@ -301,6 +301,10 @@ BUTTON_TIPS = {
     "🗑 Delete Marker": "Delete the selected MCSM timeline marker (never touches your recording file).",
     "+ Send to Master Plan": "Add the selected timeline marker as a linked shot inside your active Master Plan.",
     "📄 Export Markers…": "Export all visible timeline markers into a clean Markdown (.md) or CSV (.csv) index.",
+    "📥 Import Server Events": "Automatically create editable timeline markers from your server's deaths, advancements & moments (skips duplicates).",
+    "✅ Pre-Flight & YouTube…": "Run a Pre-Flight Check (resolution/FPS/loudness mismatches, missing exports, blocked songs) and generate ready-to-paste YouTube Chapters & Music Credits.",
+    "💾 Backups": "View automatic snapshots of your Flashback camera keyframes, sidecars, markers & Master Plans, create a backup now, or restore in 1 click.",
+    "Auto-Detect Song Runs": "Scan your linked Flashback replays and automatically build continuous master song spans for consecutive clips sharing the same track.",
     "Save Marker": "Save this timeline marker into the recording's MCSM sidecar (syncs live onto Flashback's timeline ruler).",
     "🌍 Stage World Copy in Flashback": "Safely copy the closest server world backup into your PrismLauncher Flashback instance's saves/ folder (originals untouched) with a filming script + /tp command.",
     "⏮ -10s": "Jump back 10 seconds in the currently loaded song.",
@@ -701,6 +705,7 @@ class App(ttk.Frame):
         ttk.Button(self.upd_buttons, text="Update", command=self._upd_install).pack(side="left", padx=4)
         ttk.Button(self.upd_buttons, text="Later", command=self._upd_later).pack(side="left")
         ttk.Button(row, text="Guide & Hotkeys", command=self._show_guide).pack(side="right")
+        ttk.Button(row, text="💾 Backups", command=self._show_backups_dialog).pack(side="right", padx=(0, 6))
         self.theme_btn = ttk.Button(row, text="🌙 Dark mode", command=self._toggle_dark_mode)
         self.theme_btn.pack(side="right", padx=(0, 6))
         self.redo_btn = ttk.Button(row, text="↪ Redo", command=self._app_redo, state="disabled")
@@ -710,6 +715,7 @@ class App(ttk.Frame):
         self.upd_available = None
         if updater.current()["installed"] and updater.check_due(settings):
             self.after(3000, lambda: self._upd_check(manual=False))
+        self.after(2500, self._bg_auto_backup)
 
     # ------------------------------------------------------------------ app-wide undo / redo
     def _is_text_focus(self, widget) -> bool:
@@ -10493,6 +10499,7 @@ class App(ttk.Frame):
         ttk.Button(bot, text="🛡 Copyright Test Plan", command=lambda: self._open_copyright_test_dialog(source="masterplan")).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="▶ Open in Flashback", command=self._mp_open_in_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📄 Export Shot Sheet…", command=self._mp_export_sheet).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="✅ Pre-Flight & YouTube…", command=self._mp_preflight_youtube_dialog).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📊 Project Stats", command=self._show_project_stats_dialog).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="Refresh", command=self._mp_refresh_live).pack(side="left", padx=(0, 10))
         self.mp_status_var = tk.StringVar(value="")
@@ -13130,6 +13137,14 @@ class App(ttk.Frame):
         ttk.Button(bot, text="Render Final Montage (.mp4)…", command=self._mon_render).pack(side="left", padx=(0, 6))
         ttk.Button(bot, text="Export DaVinci Resolve Timeline (.fcpxml)…",
                    command=self._mon_export_resolve).pack(side="left", padx=(0, 8))
+        self.mon_seamless_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            bot,
+            text="Seamless continuous music",
+            variable=self.mon_seamless_var,
+            command=self._mon_toggle_seamless,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Auto-Detect Song Runs", command=self._mon_autodetect_songs).pack(side="left", padx=(0, 8))
         self.mon_status_var = tk.StringVar(value="Create or pick a montage project above (e.g. '2026 Montage').")
         ttk.Label(bot, textvariable=self.mon_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -13166,6 +13181,8 @@ class App(ttk.Frame):
         if not proj:
             return
         self.mon_def_trans.set(proj.get("default_transition", "fade"))
+        if hasattr(self, "mon_seamless_var"):
+            self.mon_seamless_var.set(bool(proj.get("seamless_music", True)))
         ct = self.mon_clip_tree
         keep_c = ct.selection()[0] if ct.selection() else None
         ct.delete(*ct.get_children())
@@ -13635,6 +13652,35 @@ class App(ttk.Frame):
         canvas.bind("<Configure>", _draw)
         _draw()
 
+    def _mon_toggle_seamless(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        self.mon_current["seamless_music"] = bool(self.mon_seamless_var.get())
+        mo.save_project(self.mon_current)
+        if self.mon_current["seamless_music"]:
+            self.mon_status_var.set("Seamless continuous music ON: consecutive clips sharing a song use 1 unbroken master track.")
+        else:
+            self.mon_status_var.set("Seamless continuous music OFF: clips use their own exported audio as-is.")
+
+    def _mon_autodetect_songs(self) -> None:
+        from . import montage as mo
+        if not self.mon_current:
+            return
+        runs = mo.detect_continuous_song_runs(self.mon_current)
+        if not runs:
+            messagebox.showinfo(
+                APP_NAME,
+                "No linked Flashback song runs were detected on this montage's clips yet.\n\n"
+                "Tip: Use 'Sync Sequence' or Master Plan -> 'Sync → Montage' first so clips link to their Flashback replays.",
+            )
+            return
+        self.mon_current["songs"] = runs
+        self.mon_current["seamless_music"] = True
+        mo.save_project(self.mon_current)
+        self._mon_render_tables()
+        self.mon_status_var.set(f"Detected {len(runs)} continuous master song run(s) from Flashback sidecars!")
+
     def _mon_render(self) -> None:
         from . import montage as mo
         if not self.mon_current:
@@ -13648,12 +13694,16 @@ class App(ttk.Frame):
         if not out:
             return
         proj = dict(self.mon_current)
+        use_seamless = bool(self.mon_seamless_var.get()) if hasattr(self, "mon_seamless_var") else True
 
         def job(_data):
-            return mo.render_project(proj, out, say=print)
+            return mo.render_project(proj, out, say=print, seamless_music=use_seamless)
 
         def done(res):
-            self.mon_status_var.set(f"Rendered {res['clips']} clip(s) + {res['songs']} song(s) ({res['seconds']:.1f}s) -> {os.path.basename(res['output'])}")
+            tag = " [Seamless Music]" if res.get("seamless_music") else ""
+            self.mon_status_var.set(
+                f"Rendered {res['clips']} clip(s) + {res['songs']} song(s){tag} ({res['seconds']:.1f}s) -> {os.path.basename(res['output'])}"
+            )
             open_path(os.path.dirname(res["output"]))
 
         self._run(f"Rendering {proj['name']}…", job, done)
@@ -13812,6 +13862,7 @@ class App(ttk.Frame):
         ttk.Button(bar, text="✏ Edit Marker…", command=self._mk_edit_dialog).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="🗑 Delete Marker", command=self._mk_delete).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="+ Send to Master Plan", command=self._mk_send_to_master_plan).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="📥 Import Server Events", command=self._mk_import_server_events).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="📄 Export Markers…", command=self._mk_export).pack(side="left", padx=(0, 10))
         self.mk_summary_var = tk.StringVar(value="")
         ttk.Label(bar, textvariable=self.mk_summary_var, foreground="gray").pack(side="right")
@@ -14205,6 +14256,355 @@ class App(ttk.Frame):
             self.log(f"Exported Timeline Markers: {out}\n")
         except OSError as exc:
             messagebox.showerror(APP_NAME, str(exc))
+
+    def _mk_import_server_events(self) -> None:
+        from . import fbpanel as _fbp
+        try:
+            res = _fbp.import_server_events_as_markers(data=getattr(self, "data", None))
+            added = int(res.get("added") or 0)
+            recs = int(res.get("recordings") or 0)
+            self._mk_refresh()
+            if added > 0:
+                self.mk_detail_var.set(f"Imported {added} server event(s) as timeline markers across {recs} recording(s)!")
+                self.log(f"Imported {added} server event(s) as timeline markers across {recs} recording(s).\n")
+            else:
+                self.mk_detail_var.set(
+                    "No new server events to import (load your server world at the top first if you haven't yet, "
+                    "or all deaths/advancements are already pinned as markers)."
+                )
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not import server events:\n{exc}")
+
+    # ------------------------------------------------------------------ Auto-Backup & Restore Dialog
+    def _bg_auto_backup(self) -> None:
+        def _worker():
+            try:
+                from . import backup as _bk
+                res = _bk.auto_backup_if_needed("startup")
+                if not res.get("skipped") and res.get("path"):
+                    sz_kb = max(1, int(round(res.get("size_bytes", 0) / 1024)))
+                    msg = (
+                        f"Auto-backup saved: {os.path.basename(res['path'])} "
+                        f"({sz_kb} KB · {res.get('editor_states', 0)} edits, {res.get('total_keyframes', 0)} keyframes)\n"
+                    )
+                    self.after(0, lambda m=msg: self.log(m))
+            except Exception:
+                pass
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _show_backups_dialog(self) -> None:
+        from . import backup as _bk
+        win = tk.Toplevel(self)
+        win.title("MCSM Project Backups & 1-Click Restore")
+        win.geometry("860x520")
+        win.transient(self.winfo_toplevel())
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(2, weight=1)
+
+        cfg = _bk.load_backup_config()
+        bdir = _bk.default_backup_dir()
+
+        hdr = ttk.Frame(frm)
+        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(hdr, text="Snapshot Folder:", font=("Segoe UI", 9, "bold")).pack(side="left")
+        dir_var = tk.StringVar(value=bdir)
+        ttk.Label(hdr, textvariable=dir_var, foreground="gray").pack(side="left", padx=(6, 10))
+        auto_var = tk.BooleanVar(value=bool(cfg.get("auto_enabled", True)))
+
+        def _toggle_auto():
+            c = _bk.load_backup_config()
+            c["auto_enabled"] = bool(auto_var.get())
+            _bk.save_backup_config(c)
+
+        ttk.Checkbutton(
+            hdr, text="Auto-backup on launch & plan saves", variable=auto_var, command=_toggle_auto
+        ).pack(side="right")
+
+        ttk.Label(
+            frm,
+            text="Protects all Flashback camera keyframes (editor_states), MCSM sidecars (music/lyrics/captions/markers), Master Plans, Montages & YouTube verdicts.",
+            foreground="gray",
+        ).grid(row=1, column=0, sticky="w", pady=(0, 6))
+
+        wrap = ttk.Frame(frm)
+        wrap.grid(row=2, column=0, sticky="nsew")
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(0, weight=1)
+
+        cols = ("created", "reason", "edits", "kf", "sidecars", "plans", "size")
+        tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse")
+        for col, h, w in (
+            ("created", "Created", 150),
+            ("reason", "Reason", 135),
+            ("edits", "Edits", 65),
+            ("kf", "Keyframes", 85),
+            ("sidecars", "Sidecars", 75),
+            ("plans", "Plans/Mon", 85),
+            ("size", "Size", 80),
+        ):
+            tree.heading(col, text=h)
+            tree.column(col, width=w, stretch=(col in ("created", "reason")), anchor="w")
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=sb.set)
+
+        by_iid: dict[str, dict] = {}
+        status_var = tk.StringVar(value="")
+
+        def _refresh():
+            tree.delete(*tree.get_children())
+            by_iid.clear()
+            rows = _bk.list_backups()
+            for i, b in enumerate(rows):
+                iid = f"bk_{i}"
+                by_iid[iid] = b
+                sz_kb = max(1, int(round(b["size_bytes"] / 1024)))
+                sz_s = f"{sz_kb / 1024:.2f} MB" if sz_kb >= 1024 else f"{sz_kb} KB"
+                tree.insert("", "end", iid=iid, values=(
+                    b["created"],
+                    b["reason"] or "backup",
+                    str(b["editor_states"]),
+                    str(b["total_keyframes"]),
+                    str(b["sidecars"]),
+                    f"{b['master_plans']}/{b['montages']}",
+                    sz_s,
+                ))
+            status_var.set(f"{len(rows)} snapshot(s) in {bdir}")
+
+        opts = ttk.Frame(frm)
+        opts.grid(row=3, column=0, sticky="ew", pady=(8, 4))
+        ttk.Label(opts, text="Restore categories:").pack(side="left", padx=(0, 8))
+        r_ed = tk.BooleanVar(value=True)
+        r_sc = tk.BooleanVar(value=True)
+        r_pl = tk.BooleanVar(value=True)
+        r_cf = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opts, text="Camera Keyframes (editor_states)", variable=r_ed).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(opts, text="Sidecars & Markers", variable=r_sc).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(opts, text="Master Plans & Montages", variable=r_pl).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(opts, text="Music Verdicts & Prefs", variable=r_cf).pack(side="left")
+
+        bot = ttk.Frame(frm)
+        bot.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+
+        def _backup_now():
+            try:
+                res = _bk.create_backup(reason="manual", skip_if_unchanged=False)
+                _refresh()
+                sz_kb = max(1, int(round(res["size_bytes"] / 1024)))
+                status_var.set(
+                    f"Saved {res['filename']} ({sz_kb} KB · {res['file_count']} files · {res['total_keyframes']} keyframes)!"
+                )
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"Backup failed:\n{exc}", parent=win)
+
+        def _restore_sel():
+            sel = tree.selection()
+            if not sel or sel[0] not in by_iid:
+                messagebox.showinfo(APP_NAME, "Select a backup snapshot first.", parent=win)
+                return
+            bk_item = by_iid[sel[0]]
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"Restore selected categories from:\n{bk_item['filename']} ({bk_item['created']})?\n\n"
+                "MCSM will automatically save a safety backup of your current files first so nothing can be lost.",
+                parent=win,
+            ):
+                return
+            try:
+                res = _bk.restore_backup(
+                    bk_item["path"],
+                    restore_editor_states=bool(r_ed.get()),
+                    restore_sidecars=bool(r_sc.get()),
+                    restore_plans=bool(r_pl.get()),
+                    restore_app_configs=bool(r_cf.get()),
+                )
+                _refresh()
+                if hasattr(self, "_mp_refresh_list"):
+                    self._mp_refresh_list()
+                if hasattr(self, "_mk_refresh"):
+                    self._mk_refresh()
+                status_var.set(f"Restored {res['restored']} file(s) (safety backup saved first)!")
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Restored {res['restored']} file(s) cleanly!\n\n"
+                    f"Pre-restore safety backup: {os.path.basename(res.get('safety_backup') or 'saved')}",
+                    parent=win,
+                )
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"Restore failed:\n{exc}", parent=win)
+
+        def _open_dir():
+            os.makedirs(bdir, exist_ok=True)
+            open_path(bdir)
+
+        ttk.Button(bot, text="💾 Backup Now", command=_backup_now).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="♻ Restore Selected…", command=_restore_sel).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Open Backup Folder", command=_open_dir).pack(side="left", padx=(0, 10))
+        ttk.Label(bot, textvariable=status_var, foreground="gray").pack(side="left", fill="x", expand=True)
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
+
+        self._style_toplevel(win)
+        _refresh()
+
+    # ------------------------------------------------------------------ Master Plan Pre-Flight & YouTube Dialog
+    def _mp_preflight_youtube_dialog(self) -> None:
+        from . import masterplan as mp_mod, fbpanel as _fbp
+        plan = getattr(self, "mp_current", None)
+        if not isinstance(plan, dict):
+            messagebox.showinfo(APP_NAME, "Open or create a Master Plan first.")
+            return
+
+        win = tk.Toplevel(self)
+        win.title(f"Pre-Flight Check & YouTube Export — {plan.get('name') or 'Master Plan'}")
+        win.geometry("960x640")
+        win.transient(self.winfo_toplevel())
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # ---- Tab 1: Pre-Flight Check ----
+        pf_tab = ttk.Frame(nb, padding=10)
+        nb.add(pf_tab, text="✅ Pre-Flight Check")
+        pf_tab.columnconfigure(0, weight=1)
+        pf_tab.rowconfigure(1, weight=1)
+
+        pf_top = ttk.Frame(pf_tab)
+        pf_top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        pf_summary = tk.StringVar(value="Running Pre-Flight Check…")
+        ttk.Label(pf_top, textvariable=pf_summary, font=("Segoe UI", 10, "bold")).pack(side="left")
+        pf_loud_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(pf_top, text="Check audio loudness jumps (slower)", variable=pf_loud_var).pack(side="right", padx=(8, 0))
+
+        pf_wrap = ttk.Frame(pf_tab)
+        pf_wrap.grid(row=1, column=0, sticky="nsew")
+        pf_wrap.columnconfigure(0, weight=1)
+        pf_wrap.rowconfigure(0, weight=1)
+        pf_tree = ttk.Treeview(pf_wrap, columns=("sev", "shot", "detail"), show="headings")
+        pf_tree.heading("sev", text="Status")
+        pf_tree.heading("shot", text="Shot")
+        pf_tree.heading("detail", text="Check Details")
+        pf_tree.column("sev", width=105, stretch=False)
+        pf_tree.column("shot", width=260, stretch=False)
+        pf_tree.column("detail", width=520, stretch=True)
+        pf_tree.grid(row=0, column=0, sticky="nsew")
+        pf_sb = ttk.Scrollbar(pf_wrap, orient="vertical", command=pf_tree.yview)
+        pf_sb.grid(row=0, column=1, sticky="ns")
+        pf_tree.configure(yscrollcommand=pf_sb.set)
+
+        dark = bool(getattr(self, "dark_mode", False))
+        pf_tree.tag_configure("err", foreground="#ff7b7b" if dark else "#b91c1c")
+        pf_tree.tag_configure("warn", foreground="#fbbf24" if dark else "#b45309")
+        pf_tree.tag_configure("ok", foreground="#4ade80" if dark else "#15803d")
+
+        panels_cache = _fbp.list_panels(data=getattr(self, "data", None))
+
+        def _run_preflight():
+            pf_summary.set("Checking exports, resolutions, FPS & YouTube verdicts…")
+            pf_tree.delete(*pf_tree.get_children())
+            win.update_idletasks()
+            res = mp_mod.preflight_check(
+                plan,
+                panels=panels_cache,
+                probe_clips=True,
+                probe_loudness=bool(pf_loud_var.get()),
+            )
+            pf_summary.set(res["summary"])
+            for e in res["errors"]:
+                pf_tree.insert("", "end", values=("🚫 BLOCKER", f"#{e['order']:02d} {e['title']}", e["message"]), tags=("err",))
+            for w in res["warnings"]:
+                pf_tree.insert("", "end", values=("⚠ Warning", f"#{w['order']:02d} {w['title']}", w["message"]), tags=("warn",))
+            for inf in res["info"]:
+                pf_tree.insert("", "end", values=("ℹ Info", inf["title"], inf["message"]), tags=("ok",))
+            for pr in res["clip_probes"]:
+                if pr["exists"]:
+                    spec = f"{pr['width']}x{pr['height']} @ {pr['fps']:.0f}fps · {pr['duration']:.1f}s · {pr['size_mb']:.1f} MB"
+                    if pr["mean_volume_db"] is not None:
+                        spec += f" · {pr['mean_volume_db']:.1f} dB"
+                    pf_tree.insert("", "end", values=("✅ Exported", f"#{pr['order']:02d} {pr['title']}", spec), tags=("ok",))
+
+        ttk.Button(pf_top, text="Re-run Check", command=_run_preflight).pack(side="right")
+
+        # ---- Tab 2: YouTube Chapters & Music Credits ----
+        yt_tab = ttk.Frame(nb, padding=10)
+        nb.add(yt_tab, text="📺 YouTube Chapters & Credits")
+        yt_tab.columnconfigure(0, weight=1)
+        yt_tab.rowconfigure(1, weight=1)
+
+        yt_top = ttk.Frame(yt_tab)
+        yt_top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(yt_top, text="Chapter detail:").pack(side="left")
+        yt_mode_var = tk.StringVar(value="acts_and_shots")
+        yt_mode_cb = ttk.Combobox(
+            yt_top, textvariable=yt_mode_var, state="readonly", width=16,
+            values=("acts_and_shots", "acts", "shots"),
+        )
+        yt_mode_cb.pack(side="left", padx=(6, 12))
+        yt_mk_var = tk.BooleanVar(value=True)
+        yt_cr_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(yt_top, text="Include MCSM Markers", variable=yt_mk_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(yt_top, text="Include Music Credits", variable=yt_cr_var).pack(side="left", padx=(0, 10))
+        yt_info_var = tk.StringVar(value="")
+        ttk.Label(yt_top, textvariable=yt_info_var, foreground="gray").pack(side="right")
+
+        yt_txt = tk.Text(yt_tab, wrap="word", font=("Consolas", 10))
+        yt_txt.grid(row=1, column=0, sticky="nsew")
+        yt_sb = ttk.Scrollbar(yt_tab, orient="vertical", command=yt_txt.yview)
+        yt_sb.grid(row=1, column=1, sticky="ns")
+        yt_txt.configure(yscrollcommand=yt_sb.set)
+
+        all_markers = _fbp.scan_all_markers(include_native=False)
+
+        def _refresh_yt(*_a):
+            out = mp_mod.generate_youtube_description(
+                plan,
+                panels=panels_cache,
+                markers=all_markers,
+                mode=yt_mode_var.get(),
+                include_markers=bool(yt_mk_var.get()),
+                include_music_credits=bool(yt_cr_var.get()),
+            )
+            yt_txt.delete("1.0", "end")
+            yt_txt.insert("1.0", out["text"])
+            yt_info_var.set(f"{out['chapter_count']} chapter(s) · {out['song_count']} song credit(s)")
+
+        yt_mode_cb.bind("<<ComboboxSelected>>", _refresh_yt)
+        yt_mk_var.trace_add("write", _refresh_yt)
+        yt_cr_var.trace_add("write", _refresh_yt)
+
+        yt_bot = ttk.Frame(yt_tab)
+        yt_bot.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+
+        def _copy_yt():
+            content = yt_txt.get("1.0", "end").strip()
+            win.clipboard_clear()
+            win.clipboard_append(content)
+            yt_info_var.set("Copied YouTube Chapters & Credits to clipboard!")
+
+        def _save_yt():
+            out_p = filedialog.asksaveasfilename(
+                title="Save YouTube Description",
+                initialfile=f"{plan.get('id') or 'movie'} - YouTube Chapters & Credits.txt",
+                defaultextension=".txt",
+                filetypes=[("Text File", "*.txt"), ("Markdown", "*.md")],
+                parent=win,
+            )
+            if not out_p:
+                return
+            with open(out_p, "w", encoding="utf-8") as fh:
+                fh.write(yt_txt.get("1.0", "end").strip() + "\n")
+            yt_info_var.set(f"Saved -> {os.path.basename(out_p)}")
+
+        ttk.Button(yt_bot, text="📋 Copy to Clipboard", command=_copy_yt).pack(side="left", padx=(0, 6))
+        ttk.Button(yt_bot, text="💾 Save .txt…", command=_save_yt).pack(side="left", padx=(0, 6))
+        ttk.Button(yt_bot, text="Close", command=win.destroy).pack(side="right")
+
+        self._style_toplevel(win)
+        _run_preflight()
+        _refresh_yt()
 
 
 def main() -> int:

@@ -320,6 +320,12 @@ def save_plan(plan: dict) -> str:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=2)
     os.replace(tmp, p)
+    if not os.environ.get("MCSM_MASTERPLANS_DIR"):
+        try:
+            from . import backup as _bk
+            _bk.auto_backup_if_needed("plan_save")
+        except Exception:
+            pass
     return p
 
 
@@ -2074,3 +2080,413 @@ def export_shot_sheet(
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(doc_html)
     return os.path.abspath(out_path)
+
+
+def _parse_fps(rate_str: str) -> float:
+    s = str(rate_str or "").strip()
+    if not s:
+        return 0.0
+    if "/" in s:
+        a, b = s.split("/", 1)
+        try:
+            num, den = float(a), float(b)
+            return round(num / den, 2) if den > 0 else 0.0
+        except ValueError:
+            return 0.0
+    try:
+        return round(float(s), 2)
+    except ValueError:
+        return 0.0
+
+
+def _probe_video_clip(path: str, *, probe_loudness: bool = False) -> dict:
+    """Inspect an exported video clip's resolution, FPS, duration, and optional mean volume."""
+    import subprocess
+    from . import videotext as _vt
+
+    info = {
+        "path": path,
+        "exists": bool(path and os.path.isfile(path)),
+        "width": 0,
+        "height": 0,
+        "fps": 0.0,
+        "duration": 0.0,
+        "has_audio": False,
+        "mean_volume_db": None,
+        "size_mb": 0.0,
+    }
+    if not info["exists"]:
+        return info
+    try:
+        info["size_mb"] = round(os.path.getsize(path) / (1024 * 1024), 2)
+    except OSError:
+        pass
+    ffprobe = _vt.find_tool("ffprobe")
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe, "-v", "error",
+                    "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration",
+                    "-of", "json", path,
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                fmt = data.get("format") or {}
+                if fmt.get("duration"):
+                    info["duration"] = round(float(fmt["duration"]), 2)
+                for st in data.get("streams") or []:
+                    ct = st.get("codec_type")
+                    if ct == "video" and info["width"] == 0:
+                        info["width"] = int(st.get("width") or 0)
+                        info["height"] = int(st.get("height") or 0)
+                        info["fps"] = _parse_fps(st.get("r_frame_rate") or "")
+                    elif ct == "audio":
+                        info["has_audio"] = True
+        except Exception:
+            pass
+    if probe_loudness and info["has_audio"]:
+        ffmpeg = _vt.find_tool("ffmpeg")
+        if ffmpeg:
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-t", "30", "-i", path, "-af", "volumedetect", "-f", "null", "-"],
+                    capture_output=True, text=True, timeout=25,
+                )
+                m = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", proc.stderr or "")
+                if m:
+                    info["mean_volume_db"] = round(float(m.group(1)), 1)
+            except Exception:
+                pass
+    return info
+
+
+def preflight_check(
+    plan: dict,
+    *,
+    panels: list[dict] | None = None,
+    cpy_db: dict | None = None,
+    probe_clips: bool = True,
+    probe_loudness: bool = False,
+) -> dict:
+    """Run a comprehensive Pre-Flight Check on a Master Plan before final stitching & upload.
+
+    Flags:
+    - Blocked / Region-Blocked / Untested YouTube music verdicts
+    - Missing audio files on disk
+    - Missing exported video clips
+    - Mismatched video resolutions or frame rates across exported clips
+    - Large loudness jumps (> 5 dB) between adjacent exported clips (when *probe_loudness=True*)
+    """
+    tl = compute_timeline(plan, panels=panels, cpy_db=cpy_db)
+    rows = tl["rows"]
+
+    errors: list[dict] = []
+    warnings: list[dict] = []
+    info_msgs: list[dict] = []
+    clip_probes: list[dict] = []
+
+    res_counts: dict[tuple[int, int], int] = {}
+    fps_counts: dict[int, int] = {}
+    exported_count = 0
+    missing_exports = 0
+
+    for r in rows:
+        it = r["item"]
+        ord_n = r["order"]
+        title = it.get("title") or f"Shot #{ord_n}"
+        panel = r.get("panel") or {}
+        verdict = str(r.get("copyright_status") or r.get("copyright_verdict") or "").lower()
+        sf = str(r.get("song_file") or "").strip()
+        sn = str(r.get("song_name") or "").strip()
+
+        # 1. Copyright & song checks
+        if verdict == "blocked":
+            errors.append({
+                "order": ord_n,
+                "title": title,
+                "code": "yt_blocked",
+                "message": f"Song '{sn or os.path.basename(sf)}' is BLOCKED globally on YouTube — swap before uploading!",
+            })
+        elif verdict == "region_blocked":
+            warnings.append({
+                "order": ord_n,
+                "title": title,
+                "code": "yt_region_blocked",
+                "message": f"Song '{sn or os.path.basename(sf)}' is blocked in some countries — verify region list or swap.",
+            })
+        elif (sf or sn) and verdict in ("", "untested"):
+            warnings.append({
+                "order": ord_n,
+                "title": title,
+                "code": "yt_untested",
+                "message": f"Song '{sn or os.path.basename(sf)}' has not been copyright-tested yet.",
+            })
+
+        if sf and not os.path.isfile(sf):
+            errors.append({
+                "order": ord_n,
+                "title": title,
+                "code": "missing_song",
+                "message": f"Attached audio file not found on disk: {sf}",
+            })
+
+        # 2. Exported video check
+        exp_path = str(panel.get("exported_file") or "").strip()
+        if exp_path and os.path.isfile(exp_path):
+            exported_count += 1
+            pr = _probe_video_clip(exp_path, probe_loudness=probe_loudness) if probe_clips else {
+                "path": exp_path, "exists": True, "width": 0, "height": 0, "fps": 0.0,
+                "duration": 0.0, "has_audio": True, "mean_volume_db": None, "size_mb": 0.0,
+            }
+            if pr["width"] > 0 and pr["height"] > 0:
+                res_counts[(pr["width"], pr["height"])] = res_counts.get((pr["width"], pr["height"]), 0) + 1
+            if pr["fps"] > 0:
+                rf = int(round(pr["fps"]))
+                fps_counts[rf] = fps_counts.get(rf, 0) + 1
+            clip_probes.append({
+                "order": ord_n,
+                "title": title,
+                "plan_dur": round(float(r.get("effective_dur") or 0.0), 1),
+                **pr,
+            })
+        else:
+            missing_exports += 1
+            clip_probes.append({
+                "order": ord_n,
+                "title": title,
+                "plan_dur": round(float(r.get("effective_dur") or 0.0), 1),
+                "path": exp_path,
+                "exists": False,
+                "width": 0,
+                "height": 0,
+                "fps": 0.0,
+                "duration": 0.0,
+                "has_audio": False,
+                "mean_volume_db": None,
+                "size_mb": 0.0,
+            })
+
+    target_res = max(res_counts.items(), key=lambda kv: kv[1])[0] if res_counts else (0, 0)
+    target_fps = float(max(fps_counts.items(), key=lambda kv: kv[1])[0]) if fps_counts else 0.0
+    target_res_str = f"{target_res[0]}x{target_res[1]}" if target_res[0] > 0 else ""
+
+    prev_db = None
+    prev_ord = None
+    for pr in clip_probes:
+        if not pr["exists"]:
+            continue
+        if target_res[0] > 0 and pr["width"] > 0 and (pr["width"], pr["height"]) != target_res:
+            warnings.append({
+                "order": pr["order"],
+                "title": pr["title"],
+                "code": "res_mismatch",
+                "message": f"Resolution {pr['width']}x{pr['height']} differs from majority {target_res_str} (will be scaled on stitch).",
+            })
+        if target_fps > 0 and pr["fps"] > 0 and abs(pr["fps"] - target_fps) > 1.5:
+            warnings.append({
+                "order": pr["order"],
+                "title": pr["title"],
+                "code": "fps_mismatch",
+                "message": f"Frame rate {pr['fps']:.0f} fps differs from majority {target_fps:.0f} fps.",
+            })
+        if pr["mean_volume_db"] is not None:
+            if prev_db is not None and abs(pr["mean_volume_db"] - prev_db) >= 5.0:
+                warnings.append({
+                    "order": pr["order"],
+                    "title": pr["title"],
+                    "code": "loudness_jump",
+                    "message": (
+                        f"Audio loudness jump of {pr['mean_volume_db'] - prev_db:+.1f} dB "
+                        f"vs shot #{prev_ord:02d} ({prev_db:.1f} dB -> {pr['mean_volume_db']:.1f} dB)."
+                    ),
+                })
+            prev_db = pr["mean_volume_db"]
+            prev_ord = pr["order"]
+
+    if missing_exports > 0:
+        info_msgs.append({
+            "order": 0,
+            "title": "Exports",
+            "code": "missing_exports",
+            "message": f"{exported_count}/{len(rows)} shots have exported .mp4 clips ready ({missing_exports} still to export).",
+        })
+    else:
+        info_msgs.append({
+            "order": 0,
+            "title": "Exports",
+            "code": "all_exported",
+            "message": f"All {exported_count}/{len(rows)} shots have exported .mp4 files ready to stitch!",
+        })
+
+    status_txt = (
+        f"Ready — 0 blockers, {len(warnings)} warning(s)"
+        if not errors
+        else f"{len(errors)} blocker(s), {len(warnings)} warning(s)"
+    )
+    if target_res_str:
+        status_txt += f" · Majority: {target_res_str}" + (f" @ {target_fps:.0f}fps" if target_fps > 0 else "")
+
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "info": info_msgs,
+        "target_resolution": target_res_str,
+        "target_fps": target_fps,
+        "exported_count": exported_count,
+        "missing_exports": missing_exports,
+        "total_shots": len(rows),
+        "clip_probes": clip_probes,
+        "summary": status_txt,
+    }
+
+
+def _fmt_yt_ts(sec: float, use_hours: bool) -> str:
+    s = max(0, int(round(float(sec or 0.0))))
+    h, rem = divmod(s, 3600)
+    m, ss = divmod(rem, 60)
+    if use_hours:
+        return f"{h}:{m:02d}:{ss:02d}"
+    return f"{m}:{ss:02d}"
+
+
+def _clean_yt_chapter_label(text: str) -> str:
+    s = re.sub(r"^\d{4}-\d{2}-\d{2}\s+\d{2}[.:]\d{2}\s*[—–-]\s*", "", str(text or "").strip())
+    s = re.sub(r"\s*\[0:00[^\]]*\]\s*$", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:90] or "Chapter"
+
+
+def _clean_song_credit_name(song_name: str, song_file: str = "") -> str:
+    base = str(song_name or "").strip() or os.path.splitext(os.path.basename(song_file or ""))[0]
+    base = re.sub(r"\.(mp3|flac|wav|ogg|m4a|opus)$", "", base, flags=re.IGNORECASE)
+    base = re.sub(r"\s*\[[A-Za-z0-9_-]{8,14}\]\s*$", "", base).strip()
+    return base or "Unknown Track"
+
+
+def generate_youtube_description(
+    plan: dict,
+    *,
+    panels: list[dict] | None = None,
+    cpy_db: dict | None = None,
+    markers: list[dict] | None = None,
+    mode: str = "acts_and_shots",
+    include_markers: bool = True,
+    include_music_credits: bool = True,
+) -> dict:
+    """Generate YouTube-ready Chapters (starting at 0:00, >=10s spacing) & Music Credits."""
+    tl = compute_timeline(plan, panels=panels, cpy_db=cpy_db)
+    rows = tl["rows"]
+    total_sec = float(tl.get("total_sec") or 0.0)
+    use_hours = total_sec >= 3600.0
+
+    raw_entries: list[tuple[float, str, int]] = []  # (sec, label, priority: 0=act, 1=shot, 2=marker)
+    seen_acts: set[str] = set()
+
+    # Optional index of markers by replay_uuid
+    markers_by_uid: dict[str, list[dict]] = {}
+    if include_markers and markers:
+        for mk in markers:
+            uid = str(mk.get("uid") or mk.get("uuid") or "").strip()
+            if uid:
+                markers_by_uid.setdefault(uid, []).append(mk)
+
+    for r in rows:
+        it = r["item"]
+        t0 = float(r.get("movie_start_sec") or r.get("movie_start") or 0.0)
+        act = str(it.get("act") or "Main Sequence").strip()
+        if act not in seen_acts:
+            seen_acts.add(act)
+            if mode in ("acts", "acts_and_shots"):
+                raw_entries.append((t0, _clean_yt_chapter_label(act), 0))
+        if mode in ("acts_and_shots", "shots"):
+            lbl = _clean_yt_chapter_label(it.get("title") or "")
+            raw_entries.append((t0, lbl, 1))
+        if include_markers and markers_by_uid:
+            panel = r.get("panel") or {}
+            uid = str(panel.get("uuid") or it.get("replay_uuid") or "").strip()
+            if uid and uid in markers_by_uid:
+                exp_s = float(panel.get("export_start_ticks") or 0) / 20.0
+                shot_dur = float(r.get("effective_dur") or 0.0)
+                for mk in markers_by_uid[uid]:
+                    if mk.get("source") == "Flashback":
+                        continue  # prefer user's curated MCSM markers for public chapters
+                    rel_s = (float(mk.get("tick") or 0) / 20.0) - exp_s
+                    if 0.0 <= rel_s <= max(0.0, shot_dur - 1.0):
+                        raw_entries.append((t0 + rel_s, _clean_yt_chapter_label(mk.get("title") or ""), 2))
+
+    # Enforce YouTube chapter rules: start at 0:00, strictly ascending, >= 10s between chapters
+    raw_entries.sort(key=lambda x: (x[0], x[2]))
+    chapters: list[dict] = []
+    for sec, label, prio in raw_entries:
+        if not chapters:
+            chapters.append({"sec": 0.0, "ts": _fmt_yt_ts(0.0, use_hours), "label": label, "priority": prio})
+            continue
+        prev = chapters[-1]
+        if sec - prev["sec"] < 10.0:
+            # Prefer Act title over shot/marker if they start at the exact same timestamp
+            if abs(sec - prev["sec"]) < 1.0 and prio < prev["priority"]:
+                prev["label"] = label
+                prev["priority"] = prio
+            continue
+        chapters.append({"sec": sec, "ts": _fmt_yt_ts(sec, use_hours), "label": label, "priority": prio})
+
+    # Build Music Credits (chronological spans, merging consecutive identical songs)
+    credits: list[dict] = []
+    flagged_credits: list[str] = []
+    for r in rows:
+        sn = str(r.get("song_name") or "").strip()
+        sf = str(r.get("song_file") or "").strip()
+        if not sn and not sf:
+            continue
+        clean = _clean_song_credit_name(sn, sf)
+        verdict = str(r.get("copyright_status") or r.get("copyright_verdict") or "").lower()
+        t0 = float(r.get("movie_start_sec") or r.get("movie_start") or 0.0)
+        t1 = float(r.get("movie_end_sec") or r.get("movie_end") or t0)
+        if credits and credits[-1]["name"].lower() == clean.lower():
+            credits[-1]["end_sec"] = t1
+            credits[-1]["end_ts"] = _fmt_yt_ts(t1, use_hours)
+        else:
+            credits.append({
+                "name": clean,
+                "start_sec": t0,
+                "end_sec": t1,
+                "start_ts": _fmt_yt_ts(t0, use_hours),
+                "end_ts": _fmt_yt_ts(t1, use_hours),
+                "verdict": verdict,
+            })
+        if verdict in ("blocked", "region_blocked") and clean not in flagged_credits:
+            flagged_credits.append(f"{clean} ({verdict.replace('_', '-')})")
+
+    lines: list[str] = []
+    title_hdr = str(plan.get("name") or "Minecraft Server Movie").strip()
+    lines.append(title_hdr)
+    if plan.get("notes"):
+        lines.append(str(plan["notes"]).strip())
+    lines.append("")
+
+    if chapters:
+        lines.append("Chapters:")
+        for ch in chapters:
+            lines.append(f"{ch['ts']} {ch['label']}")
+        lines.append("")
+
+    if include_music_credits and credits:
+        lines.append("Music Used:")
+        for cr in credits:
+            lines.append(f"{cr['start_ts']} – {cr['end_ts']} | {cr['name']}")
+        if flagged_credits:
+            lines.append("")
+            lines.append("# Note (remove before posting): check copyright on -> " + ", ".join(flagged_credits))
+
+    return {
+        "text": "\n".join(lines).strip() + "\n",
+        "chapters": chapters,
+        "credits": credits,
+        "chapter_count": len(chapters),
+        "song_count": len(credits),
+        "flagged_credits": flagged_credits,
+    }

@@ -259,6 +259,10 @@ public final class McsmPanel {
                     && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()) {
                 if (ImGuiBridge.isKeyPressed(77 /* GLFW_KEY_M */)) {
                     openQuickMarkerAtPlayhead();
+                } else if (ImGuiBridge.isKeyPressed(91 /* GLFW_KEY_LEFT_BRACKET */)) {
+                    jumpToAdjacentMarker(doc, -1);
+                } else if (ImGuiBridge.isKeyPressed(93 /* GLFW_KEY_RIGHT_BRACKET */)) {
+                    jumpToAdjacentMarker(doc, +1);
                 } else {
                     for (KfShortcut s : KF_SHORTCUTS) {
                         if (ImGuiBridge.isKeyPressed(s.glfwKey)) {
@@ -411,6 +415,14 @@ public final class McsmPanel {
         if (ImGuiBridge.smallButton("+ Marker (M)")) {
             if (showQuickMarkerBar) showQuickMarkerBar = false;
             else openQuickMarkerAtPlayhead();
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("< Mk##hdr_prev_mk")) {
+            jumpToAdjacentMarker(doc, -1);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Mk >##hdr_next_mk")) {
+            jumpToAdjacentMarker(doc, +1);
         }
         ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton("Reload")) {
@@ -1306,6 +1318,139 @@ public final class McsmPanel {
         camKeyToastUntilMs = System.currentTimeMillis() + 3400L;
     }
 
+    private static void jumpToAdjacentMarker(SidecarData.PanelDoc doc, int dir) {
+        if (doc == null) return;
+        doc.normalize();
+        int cur = Math.max(0, FlashbackBridge.currentTick());
+
+        // Build sorted jump targets from MCSM markers (or fall back to detected moments if no markers yet)
+        List<int[]> ticks = new java.util.ArrayList<>();
+        List<String> labels = new java.util.ArrayList<>();
+        if (!doc.markers.isEmpty()) {
+            List<SidecarData.MarkerItem> sorted = new java.util.ArrayList<>(doc.markers);
+            sorted.sort(java.util.Comparator.comparingInt(m -> m.tick));
+            for (SidecarData.MarkerItem m : sorted) {
+                ticks.add(new int[]{ m.tick });
+                labels.add("[" + m.category + "] " + m.title);
+            }
+        } else if (!doc.moments.isEmpty()) {
+            List<SidecarData.MomentItem> sorted = new java.util.ArrayList<>(doc.moments);
+            sorted.sort(java.util.Comparator.comparingInt(m -> m.tick));
+            for (SidecarData.MomentItem m : sorted) {
+                ticks.add(new int[]{ m.tick });
+                labels.add("[Moment] " + m.title);
+            }
+        }
+        if (ticks.isEmpty()) {
+            camKeyToast = "No timeline markers yet — press M to add one or click 'Import Events -> Markers'!";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+            return;
+        }
+
+        int chosen = -1;
+        if (dir < 0) {
+            for (int i = ticks.size() - 1; i >= 0; i--) {
+                if (ticks.get(i)[0] < cur - 4) {
+                    chosen = i;
+                    break;
+                }
+            }
+            if (chosen < 0) chosen = ticks.size() - 1; // wrap to last marker
+        } else {
+            for (int i = 0; i < ticks.size(); i++) {
+                if (ticks.get(i)[0] > cur + 4) {
+                    chosen = i;
+                    break;
+                }
+            }
+            if (chosen < 0) chosen = 0; // wrap to first marker
+        }
+
+        int targetTick = ticks.get(chosen)[0];
+        FlashbackBridge.goToTick(targetTick);
+        camKeyToast = (dir < 0 ? "< Prev Marker (" : "Next Marker > (")
+                + (chosen + 1) + "/" + ticks.size() + ") @ " + fmtTick(targetTick) + ": " + labels.get(chosen);
+        camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+    }
+
+    private static int importEventsAsMarkers(SidecarData.PanelDoc doc) {
+        if (doc == null) return 0;
+        doc.normalize();
+        int added = 0;
+        boolean pushedUndo = false;
+        String nowStr = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+
+        // 1. Import detected Moments as Highlight markers
+        for (SidecarData.MomentItem mo : doc.moments) {
+            int t = Math.max(0, mo.tick);
+            boolean dup = false;
+            for (SidecarData.MarkerItem ex : doc.markers) {
+                if (Math.abs(ex.tick - t) <= 20 && ex.title.equalsIgnoreCase(mo.title)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (!pushedUndo) {
+                WorldCaptionManager.pushUndo("import_events_markers");
+                pushedUndo = true;
+            }
+            SidecarData.MarkerItem mk = new SidecarData.MarkerItem();
+            mk.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+            mk.tick = t;
+            mk.category = "Highlight";
+            mk.colour = SidecarData.markerColourForCategory(mk.category);
+            mk.title = (mo.title == null || mo.title.isBlank()) ? ("Moment @ " + fmtTick(t)) : mo.title.trim();
+            mk.note = mo.mood != null && !mo.mood.isBlank() ? ("Imported moment (" + mo.mood + ")") : "Imported from MCSM moments";
+            mk.created = nowStr;
+            doc.markers.add(mk);
+            added++;
+        }
+
+        // 2. Import notable server Events (deaths & advancements)
+        for (SidecarData.EventItem ev : doc.events) {
+            String k = ev.kind == null ? "" : ev.kind.trim().toLowerCase(Locale.ROOT);
+            if (!k.equals("death") && !k.equals("advancement")) continue;
+            int t = Math.max(0, ev.tick);
+            String title = (ev.text != null && !ev.text.isBlank()) ? ev.text.trim()
+                    : ((ev.player != null ? ev.player + " " : "") + k);
+            boolean dup = false;
+            for (SidecarData.MarkerItem ex : doc.markers) {
+                if (Math.abs(ex.tick - t) <= 20 && ex.title.equalsIgnoreCase(title)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (!pushedUndo) {
+                WorldCaptionManager.pushUndo("import_events_markers");
+                pushedUndo = true;
+            }
+            SidecarData.MarkerItem mk = new SidecarData.MarkerItem();
+            mk.id = java.util.UUID.randomUUID().toString().substring(0, 8);
+            mk.tick = t;
+            mk.category = k.equals("death") ? "Fight" : "Story";
+            mk.colour = SidecarData.markerColourForCategory(mk.category);
+            mk.title = title;
+            mk.note = "Imported from server log (" + k + ")";
+            mk.created = nowStr;
+            doc.markers.add(mk);
+            added++;
+        }
+
+        if (added > 0) {
+            doc.markers.sort(java.util.Comparator.comparingInt(m -> m.tick));
+            WorldCaptionManager.saveNow();
+            camKeyToast = "Imported " + added + " server event(s) as timeline markers!";
+        } else {
+            camKeyToast = (doc.events.isEmpty() && doc.moments.isEmpty())
+                    ? "No server events in this sidecar yet — import via MCSM Desktop -> Markers tab!"
+                    : "All server events & moments are already pinned as timeline markers.";
+        }
+        camKeyToastUntilMs = System.currentTimeMillis() + 3400L;
+        return added;
+    }
+
     private static float[] markerRgb(String hex) {
         if (hex == null) return new float[]{1.0f, 0.80f, 0.20f};
         String s = hex.trim();
@@ -1377,6 +1522,18 @@ public final class McsmPanel {
 
         if ("markers".equals(eventFilter)) {
             int curT = FlashbackBridge.currentTick();
+            ImGuiBridge.separator();
+            if (ImGuiBridge.smallButton("< Prev Marker ([)##mk_prev")) {
+                jumpToAdjacentMarker(doc, -1);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Next Marker (]) >##mk_next")) {
+                jumpToAdjacentMarker(doc, +1);
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Import Events -> Markers##mk_imp_ev")) {
+                importEventsAsMarkers(doc);
+            }
             ImGuiBridge.separator();
             ImGuiBridge.textColored(1.0f, 0.86f, 0.35f, 1.0f,
                     "ADD TIMELINE MARKER @ " + fmtTick(curT) + " (Shortcut: M)");

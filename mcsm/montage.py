@@ -209,6 +209,8 @@ def _normalize_project(doc: dict) -> dict:
         "updated_at": str(doc.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
         "default_transition": doc.get("default_transition") if doc.get("default_transition") in vj.TRANSITIONS else "fade",
         "transition_length": max(0.1, min(3.0, float(doc.get("transition_length") or vj.DEFAULT_LENGTH))),
+        "seamless_music": bool(doc.get("seamless_music", True)),
+        "seamless_clip_audio": max(0.0, min(1.0, float(doc.get("seamless_clip_audio", 0.0) if doc.get("seamless_clip_audio") is not None else 0.0))),
         "clips": [new_clip(**c) for c in (doc.get("clips") or []) if isinstance(c, dict)],
         "songs": [new_song(s["file"], s.get("start_clip", 0), s.get("end_clip"),
                            **{k: v for k, v in s.items() if k not in ("file", "start_clip", "end_clip", "name")})
@@ -501,9 +503,114 @@ def make_clip_safe_copy(proj: dict, clip_id: str) -> dict:
     return res
 
 
-def render_project(proj: dict, out_path: str, say=print) -> dict:
-    """Render all exported clips of *proj* with its continuous chapter songs & transitions."""
+def detect_continuous_song_runs(proj: dict, *, panels: list[dict] | None = None) -> list[dict]:
+    """Detect consecutive clips in *proj* sharing the same Flashback song file into unbroken master runs.
+
+    Reads each clip's linked Flashback sidecar (or matching panel) and merges back-to-back clips
+    using the same audio track into a single continuous ``songs`` entry starting at the first clip's
+    song offset, so stitching produces one seamless lossless/HQ master audio span with zero cut pops.
+    """
+    clips = proj.get("clips") or []
+    if not clips:
+        return []
+
+    by_uid: dict[str, dict] = {}
+    if panels is not None:
+        for p in panels:
+            u = str(p.get("uuid") or "").strip()
+            if u:
+                by_uid[u] = p
+
+    runs: list[dict] = []
+    cur_key = ""
+    cur_file = ""
+    cur_start = 0
+    cur_offset = 0.0
+    cur_vol = 0.9
+
+    def _flush(end_idx: int) -> None:
+        if cur_key and cur_file:
+            runs.append(new_song(
+                cur_file,
+                start_clip=cur_start,
+                end_clip=end_idx,
+                offset=cur_offset,
+                volume=cur_vol,
+                fade_in=1.0,
+                fade_out=2.0,
+                loop=True,
+            ))
+
+    for idx, c in enumerate(clips):
+        fb_dir = str(c.get("flashback_dir") or "").strip()
+        uid = str(c.get("safe_copy_uuid") or c.get("replay_uuid") or "").strip()
+        sf = ""
+        off = 0.0
+        vol = 0.9
+        if fb_dir and uid:
+            try:
+                doc = fbpanel.read_panel(fb_dir, uid)
+                songs_list = [s for s in (doc.get("songs") or []) if isinstance(s, dict)]
+                mus = songs_list[0] if songs_list else (doc.get("music") if isinstance(doc.get("music"), dict) else None)
+                if mus:
+                    sf = str(mus.get("file") or "").strip()
+                    off = max(0.0, float(mus.get("offset") or 0.0))
+                    if mus.get("volume") is not None:
+                        vol = max(0.05, min(2.0, float(mus.get("volume"))))
+            except Exception:
+                pass
+        if (not sf or not os.path.isfile(sf)) and uid and uid in by_uid:
+            p = by_uid[uid]
+            sd = p.get("songs_detail") or []
+            if sd and isinstance(sd[0], dict):
+                sf = str(sd[0].get("file") or "").strip()
+                off = max(0.0, float(sd[0].get("offset") or 0.0))
+
+        valid = bool(sf and os.path.isfile(sf))
+        sk = os.path.normcase(os.path.abspath(sf)) if valid else ""
+        if sk and sk == cur_key:
+            continue
+        _flush(idx - 1)
+        if sk:
+            cur_key = sk
+            cur_file = os.path.abspath(sf)
+            cur_start = idx
+            cur_offset = off
+            cur_vol = vol
+        else:
+            cur_key = ""
+            cur_file = ""
+
+    _flush(len(clips) - 1)
+    return runs
+
+
+def render_project(
+    proj: dict,
+    out_path: str,
+    say=print,
+    *,
+    seamless_music: bool | None = None,
+    seamless_clip_audio: float | None = None,
+) -> dict:
+    """Render all exported clips of *proj* with its continuous chapter songs & transitions.
+
+    When *seamless_music* is enabled (default on projects with chapter songs), clips covered by a
+    continuous song span have their baked clip audio lowered to *seamless_clip_audio* (default ``0.0``
+    so baked-in clip music never doubles up) and replaced with one unbroken master audio track directly
+    from the original song file across the entire clip run.
+    """
+    use_seamless = bool(proj.get("seamless_music", True) if seamless_music is None else seamless_music)
+    under_vol = max(
+        0.0,
+        min(1.0, float(proj.get("seamless_clip_audio", 0.0) if seamless_clip_audio is None else seamless_clip_audio)),
+    )
+
     all_clips = proj.get("clips") or []
+    raw_songs = list(proj.get("songs") or [])
+    if use_seamless and not raw_songs:
+        raw_songs = detect_continuous_song_runs(proj)
+
     index_map: dict[int, int] = {}
     render_clips: list[dict] = []
     for idx, c in enumerate(all_clips):
@@ -523,7 +630,8 @@ def render_project(proj: dict, out_path: str, say=print) -> dict:
 
     # Remap song start_clip/end_clip indices onto the exported clips subset
     render_songs: list[dict] = []
-    for s in proj.get("songs") or []:
+    covered_clip_indices: set[int] = set()
+    for s in raw_songs:
         if not s.get("file") or not os.path.isfile(s["file"]):
             continue
         raw_sc = int(s.get("start_clip") or 0)
@@ -531,19 +639,33 @@ def render_project(proj: dict, out_path: str, say=print) -> dict:
         mapped = [index_map[i] for i in range(max(0, raw_sc), min(len(all_clips), raw_ec + 1)) if i in index_map]
         if not mapped:
             continue
+        sc_m, ec_m = min(mapped), max(mapped)
+        for ci in range(sc_m, ec_m + 1):
+            covered_clip_indices.add(ci)
         render_songs.append({
             **s,
-            "start_clip": min(mapped),
-            "end_clip": max(mapped),
+            "start_clip": sc_m,
+            "end_clip": ec_m,
         })
 
-    return vj.render_montage(
+    if use_seamless and covered_clip_indices:
+        for ci in covered_clip_indices:
+            render_clips[ci]["game_volume"] = under_vol
+        say(
+            f"Seamless continuous music enabled: laying {len(render_songs)} unbroken master song run(s) "
+            f"across {len(covered_clip_indices)} clip(s) (clip audio under music: {int(round(under_vol * 100))}%)."
+        )
+
+    res = vj.render_montage(
         render_clips,
         out_path,
         songs=render_songs,
         transition_length=float(proj.get("transition_length") or vj.DEFAULT_LENGTH),
         say=say,
     )
+    res["seamless_music"] = bool(use_seamless and covered_clip_indices)
+    res["seamless_clips"] = len(covered_clip_indices)
+    return res
 
 
 def _file_url(path: str) -> str:

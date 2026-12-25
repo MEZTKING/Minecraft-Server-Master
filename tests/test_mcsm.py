@@ -9891,3 +9891,130 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             else:
                 os.environ["LOCALAPPDATA"] = old_local
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_backup_preflight_youtube_seamless_and_event_markers(self):
+        from mcsm import backup as bk, fbpanel, masterplan as mp_mod, montage as mo
+
+        tmp = tempfile.mkdtemp()
+        try:
+            fb_dir = os.path.join(tmp, "fb_inst")
+            ed_dir = os.path.join(fb_dir, "editor_states")
+            mcsm_dir = os.path.join(fb_dir, "mcsm")
+            rep_dir = os.path.join(fb_dir, "replays")
+            loc_dir = os.path.join(tmp, "local_mcsm")
+            roam_dir = os.path.join(tmp, "roam_mcsm")
+            bk_dir = os.path.join(tmp, "backups")
+            for d in (ed_dir, mcsm_dir, rep_dir, os.path.join(loc_dir, "master_plans"), os.path.join(loc_dir, "montages"), roam_dir):
+                os.makedirs(d, exist_ok=True)
+
+            # Create sample replay zip + editor_state (with 3 keyframes) + sidecar (with song, events, moments)
+            song_a = os.path.join(tmp, "Far Horizons.flac")
+            song_b = os.path.join(tmp, "Blocked Anthem.mp3")
+            for sp in (song_a, song_b):
+                with open(sp, "wb") as fh:
+                    fh.write(b"fake-audio")
+
+            uid1, uid2 = "uid-111", "uid-222"
+            for uid, rname in ((uid1, "2025-04-21 Snowy"), (uid2, "2025-04-22 Zombie")):
+                with zipfile.ZipFile(os.path.join(rep_dir, f"{rname}.zip"), "w") as zf:
+                    zf.writestr("metadata.json", json.dumps({"uuid": uid, "name": rname, "total_ticks": 2400}))
+                with open(os.path.join(ed_dir, f"{uid}.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"scenes": [{"keyframeTracks": [{"keyframeType": "CAMERA", "keyframesByTick": {"0": {}, "100": {}, "200": {}}}]}]}, fh)
+
+            with open(os.path.join(mcsm_dir, f"{uid1}.json"), "w", encoding="utf-8") as fh:
+                json.dump({
+                    "songs": [{"file": song_a, "offset": 12.5, "volume": 0.85}],
+                    "moments": [{"tick": 300, "title": "Found Snowy Slopes", "mood": "adventure"}],
+                    "events": [{"tick": 500, "kind": "death", "player": "Alex", "text": "Alex fell from a high place"}],
+                }, fh)
+            with open(os.path.join(mcsm_dir, f"{uid2}.json"), "w", encoding="utf-8") as fh:
+                json.dump({
+                    "songs": [{"file": song_a, "offset": 45.0, "volume": 0.85}],
+                }, fh)
+            with open(os.path.join(loc_dir, "master_plans", "p1.json"), "w", encoding="utf-8") as fh:
+                json.dump({"id": "p1", "name": "Test Plan"}, fh)
+            with open(os.path.join(roam_dir, "music_copyright.json"), "w", encoding="utf-8") as fh:
+                json.dump({"tracks": {}}, fh)
+
+            # 1. Backup & 1-click Restore
+            res_bk = bk.create_backup(
+                reason="unit_test",
+                backup_dir=bk_dir,
+                flashback_dirs=[{"path": fb_dir, "name": "Flashback 1.21.5"}],
+                local_dir=loc_dir,
+                roaming_dir=roam_dir,
+            )
+            self.assertFalse(res_bk["skipped"])
+            self.assertEqual(res_bk["editor_states"], 2)
+            self.assertEqual(res_bk["total_keyframes"], 6)
+            self.assertGreaterEqual(res_bk["sidecars"], 2)
+            self.assertEqual(len(bk.list_backups(backup_dir=bk_dir)), 1)
+
+            # Corrupt editor_state and verify 1-click restore repairs it + makes safety backup
+            ed1 = os.path.join(ed_dir, f"{uid1}.json")
+            with open(ed1, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            r_res = bk.restore_backup(res_bk["path"], backup_dir=bk_dir, create_safety_backup=True)
+            self.assertGreaterEqual(r_res["restored"], 2)
+            self.assertTrue(os.path.isfile(r_res["safety_backup"]))
+            restored_ed = json.loads(open(ed1, encoding="utf-8").read())
+            self.assertEqual(len(restored_ed["scenes"][0]["keyframeTracks"][0]["keyframesByTick"]), 3)
+
+            # 2. Import server/sidecar events as timeline markers (and verify dedup)
+            imp1 = fbpanel.import_server_events_as_markers(
+                data=None,
+                flashback_dirs=[{"path": fb_dir, "name": "Flashback 1.21.5", "mc": "1.21.5"}],
+            )
+            self.assertEqual(imp1["added"], 2)
+            imp2 = fbpanel.import_server_events_as_markers(
+                data=None,
+                flashback_dirs=[{"path": fb_dir, "name": "Flashback 1.21.5", "mc": "1.21.5"}],
+            )
+            self.assertEqual(imp2["added"], 0)
+
+            # 3. Seamless continuous-music run detection across consecutive Flashback clips
+            proj = mo._normalize_project({
+                "id": "m1",
+                "name": "Seamless Test",
+                "clips": [
+                    {"title": "Clip 1", "flashback_dir": fb_dir, "replay_uuid": uid1},
+                    {"title": "Clip 2", "flashback_dir": fb_dir, "replay_uuid": uid2},
+                ],
+            })
+            self.assertTrue(proj["seamless_music"])
+            runs = mo.detect_continuous_song_runs(proj)
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0]["start_clip"], 0)
+            self.assertEqual(runs[0]["end_clip"], 1)
+            self.assertAlmostEqual(runs[0]["offset"], 12.5, places=1)
+
+            # 4. Pre-Flight Check & YouTube Chapters / Music Credits
+            plan = mp_mod._normalize_plan({
+                "id": "yt-plan",
+                "name": "2025 Server Movie",
+                "items": [
+                    mp_mod.new_item("Intro Arrival", act="Act I: Beginning", duration_sec=30.0, song_file=song_a, song_name="Far Horizons", replay_uuid=uid1),
+                    mp_mod.new_item("Snowy Mountain", act="Act I: Beginning", duration_sec=25.0, song_file=song_a, song_name="Far Horizons", replay_uuid=uid2),
+                    mp_mod.new_item("Final Boss", act="Act II: Climax", duration_sec=40.0, song_file=song_b, song_name="Blocked Anthem"),
+                ],
+            })
+            from mcsm import copyright_test as cpy
+            cpy_db = {
+                "statuses": {
+                    cpy._norm_key(song_a): {"status": cpy.STATUS_SAFE},
+                    cpy._norm_key(song_b): {"status": cpy.STATUS_BLOCKED},
+                }
+            }
+            pf = mp_mod.preflight_check(plan, panels=[], cpy_db=cpy_db, probe_clips=False)
+            self.assertFalse(pf["ok"])
+            self.assertTrue(any(e["code"] == "yt_blocked" for e in pf["errors"]))
+            self.assertEqual(pf["missing_exports"], 3)
+
+            yt = mp_mod.generate_youtube_description(plan, panels=[], cpy_db=cpy_db, mode="acts_and_shots")
+            self.assertIn("0:00 Act I: Beginning", yt["text"])
+            self.assertIn("0:55 Act II: Climax", yt["text"])
+            self.assertIn("Far Horizons", yt["text"])
+            self.assertIn("Blocked Anthem", yt["text"])
+            self.assertEqual(yt["song_count"], 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
