@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * pressing Play at {@code 0:00} outputs sample #0 in <b>0.0 ms</b> with zero wake-up cut-off.
  */
 public final class MusicPlayer {
-    private static final int MAX_CACHED_TRACKS = 4;
+    private static final int MAX_CACHED_TRACKS = 8;
 
     private static final ExecutorService LOADER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "mcsm-music-loader");
@@ -85,6 +85,7 @@ public final class MusicPlayer {
     private static volatile float currentGain = 1.0f;
     private static volatile int readBytePos = 0;
     private static volatile int pendingSeekByte = -1;
+    private static volatile int pendingSeamlessByte = -1;
     private static volatile boolean flushLineNow = false;
 
     // Sync tracking (accessed under MusicPlayer.class lock)
@@ -153,6 +154,18 @@ public final class MusicPlayer {
         if (wavPath == null || wavPath.isEmpty()) return;
         enabled = true;
         ensureLoaded(wavPath);
+    }
+
+    /**
+     * Pre-decodes every song WAV into RAM in the background as soon as a replay opens (even before
+     * Play or 1x Preview is pressed) so switching songs or starting at 0:00 has 0.0 ms load delay!
+     */
+    public static void warmCacheBackground(Collection<String> wavPaths) {
+        if (wavPaths == null || wavPaths.isEmpty()) return;
+        for (String p : wavPaths) {
+            if (p == null || p.isBlank()) continue;
+            predecodeToCacheOnly(p);
+        }
     }
 
     /**
@@ -277,11 +290,15 @@ public final class MusicPlayer {
         });
     }
 
-    private static synchronized void activateTrackLocked(DecodedTrack tr, int gen) {
+    private static synchronized void activateTrackLocked(DecodedTrack tr, int gen,
+                                                         double initialSongSec, boolean keepStreaming) {
         boolean sameFmt = pcmFormat != null
                 && Math.abs(pcmFormat.getSampleRate() - tr.format.getSampleRate()) < 1.0f
                 && pcmFormat.getChannels() == tr.format.getChannels()
                 && outThread != null && outThread.isAlive() && !outStopRequested;
+
+        int startByte = secToAlignedByteWith(Math.max(0.0, initialSongSec), tr.pcm.length, tr.bytesPerFrame, tr.bytesPerSec);
+        boolean seamlessHandoff = sameFmt && keepStreaming && activePlay;
 
         pcmData = tr.pcm;
         pcmFormat = tr.format;
@@ -290,10 +307,21 @@ public final class MusicPlayer {
         clipDurationSec = tr.durationSec;
         loadedPath = tr.path;
         loadingPath = "";
-        readBytePos = 0;
-        pendingSeekByte = 0;
-        activePlay = false;
-        lastSongSec = -999.0;
+        readBytePos = startByte;
+        if (seamlessHandoff) {
+            // TRUE 0.0 ms track-to-track handoff: keep SourceDataLine streaming continuously without flushing!
+            pendingSeekByte = -1;
+            pendingSeamlessByte = startByte;
+            activePlay = true;
+            playStartNanos = System.nanoTime();
+            lastSeekNanos = playStartNanos;
+            lastSongSec = Math.max(0.0, initialSongSec);
+        } else {
+            pendingSeamlessByte = -1;
+            pendingSeekByte = startByte;
+            activePlay = false;
+            lastSongSec = -999.0;
+        }
         statusText = "Ready (" + String.format(java.util.Locale.ROOT, "%.1fs", tr.durationSec) + ")";
         if (volumeOverride >= 0.0f) currentGain = volumeOverride;
 
@@ -303,12 +331,25 @@ public final class MusicPlayer {
             outThread = null;
             if (prev != null) prev.interrupt();
             startOutputWorker(gen, tr.format);
-        } else {
+        } else if (!seamlessHandoff) {
             flushLineNow = true;
         }
     }
 
+    private static int secToAlignedByteWith(double sec, int dataLen, int bpf, double bps) {
+        if (sec <= 0.0 || dataLen <= 0 || bps <= 0.0) return 0;
+        long raw = Math.round(sec * bps);
+        int f = Math.max(2, bpf);
+        long aligned = (raw / f) * f;
+        int maxValid = Math.max(0, dataLen - f);
+        return (int) Math.max(0L, Math.min(maxValid, aligned));
+    }
+
     private static void ensureLoaded(String path) {
+        ensureLoaded(path, 0.0, false);
+    }
+
+    private static void ensureLoaded(String path, double initialSongSec, boolean keepStreaming) {
         if (path == null || path.isEmpty()) {
             if (!loadedPath.isEmpty()) stopAndUnload();
             return;
@@ -329,7 +370,7 @@ public final class MusicPlayer {
             DecodedTrack cached = PCM_CACHE.get(key);
             if (cached != null) {
                 int gen = (outThread != null && outThread.isAlive()) ? LOAD_GEN.get() : LOAD_GEN.incrementAndGet();
-                activateTrackLocked(cached, gen);
+                activateTrackLocked(cached, gen, initialSongSec, keepStreaming);
                 return;
             }
             if (path.equals(loadingPath)) return;
@@ -344,7 +385,7 @@ public final class MusicPlayer {
                 synchronized (MusicPlayer.class) {
                     PCM_CACHE.put(key, tr);
                     if (gen != LOAD_GEN.get() || !enabled) return;
-                    activateTrackLocked(tr, gen);
+                    activateTrackLocked(tr, gen, initialSongSec, keepStreaming);
                 }
             } catch (Throwable t) {
                 synchronized (MusicPlayer.class) {
@@ -387,8 +428,14 @@ public final class MusicPlayer {
                     int seekTo = pendingSeekByte;
                     if (seekTo >= 0) {
                         pendingSeekByte = -1;
+                        pendingSeamlessByte = -1;
                         readBytePos = seekTo;
                         line.flush();
+                    }
+                    int swapTo = pendingSeamlessByte;
+                    if (swapTo >= 0) {
+                        pendingSeamlessByte = -1;
+                        readBytePos = swapTo;
                     }
                     byte[] data = pcmData;
                     if (!activePlay || data == null || data.length == 0) {
@@ -425,7 +472,9 @@ public final class MusicPlayer {
                         }
                         line.write(outBuf, 0, toCopy);
                     }
-                    readBytePos = pos + toCopy;
+                    if (pcmData == data && pendingSeekByte < 0 && pendingSeamlessByte < 0) {
+                        readBytePos = pos + toCopy;
+                    }
                 }
             } catch (Throwable ignored) {
                 audioSupported = false;
@@ -478,8 +527,9 @@ public final class MusicPlayer {
             return;
         }
         enabled = true;
-        ensureLoaded(wavPath);
         double songSec = videoSec - songStartVideoSec;
+        double startHint = (songSec <= 0.35) ? 0.0 : songSec;
+        ensureLoaded(wavPath, startHint, !paused && songSec >= -0.05);
         syncPlayback(paused, songSec, videoSec, 1.0f);
     }
 
@@ -495,7 +545,7 @@ public final class MusicPlayer {
             return;
         }
         // Small -0.05s tolerance at song start so hovering right on the start tick always triggers immediately
-        if (songSec < -0.05 || (clipDurationSec > 0.0 && songSec >= clipDurationSec - 0.04)) {
+        if (songSec < -0.05 || (clipDurationSec > 0.0 && songSec >= clipDurationSec - 0.005)) {
             pauseStream();
             lastVideoSec = videoSec;
             lastSongSec = songSec;

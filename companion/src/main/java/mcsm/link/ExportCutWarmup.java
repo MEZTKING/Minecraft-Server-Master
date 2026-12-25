@@ -42,6 +42,14 @@ public final class ExportCutWarmup {
     private static Object savedFadeOpt = null;
     private static Double savedFadeVal = null;
 
+    // Live editor chunk pre-warming state (active while editing a replay when enabled)
+    private static boolean livePrewarmApplied = false;
+    private static PrioritizeChunkUpdates liveSavedPrioritize = null;
+    private static Object liveSavedFadeOpt = null;
+    private static Double liveSavedFadeVal = null;
+    private static int liveLastTick = -1;
+    private static int livePumpFramesLeft = 0;
+
     private static volatile int[] cachedNativeRes = null;
 
     // Universal Timelapse-Safe 1.0x Music export state (covers ALL export paths!)
@@ -259,6 +267,110 @@ public final class ExportCutWarmup {
         if (px <= 2560L * 1440L + 200_000L) return 65;
         if (px <= 3440L * 1440L + 300_000L) return 75;
         return 90;
+    }
+
+    /**
+     * Keeps chunk builds responsive during live Flashback editing when enabled:
+     * switches {@code PrioritizeChunkUpdates} to {@code NEARBY} (Fully Blocking), disables MC 26.1+
+     * chunk fade-in, and pumps extra section uploads right after scrubbing/skipping/jumping.
+     * Restores the user's original graphics settings cleanly when toggled OFF or leaving the replay.
+     */
+    public static void tickLiveChunkPrewarm(boolean enabled) {
+        boolean inReplay = FlashbackBridge.isReplayOpen() && !FlashbackBridge.isExporting();
+        if (!enabled || !inReplay) {
+            if (livePrewarmApplied && !FlashbackBridge.isExporting()) {
+                restoreLiveChunkSettings();
+            }
+            liveLastTick = -1;
+            livePumpFramesLeft = 0;
+            return;
+        }
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null) return;
+            if (!livePrewarmApplied && mc.options != null) {
+                liveSavedPrioritize = mc.options.prioritizeChunkUpdates().get();
+                if (liveSavedPrioritize != PrioritizeChunkUpdates.NEARBY) {
+                    mc.options.prioritizeChunkUpdates().set(PrioritizeChunkUpdates.NEARBY);
+                }
+                try {
+                    Method mFade = mc.options.getClass().getMethod("chunkSectionFadeInTime");
+                    Object opt = mFade.invoke(mc.options);
+                    if (opt != null) {
+                        Method mGet = opt.getClass().getMethod("get");
+                        Method mSet = opt.getClass().getMethod("set", Object.class);
+                        Object cur = mGet.invoke(opt);
+                        if (cur instanceof Double d && d > 0.0) {
+                            liveSavedFadeOpt = opt;
+                            liveSavedFadeVal = d;
+                            mSet.invoke(opt, 0.0d);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                livePrewarmApplied = true;
+                livePumpFramesLeft = 8; // warm immediately on replay open!
+            }
+            int curTick = FlashbackBridge.currentTick();
+            if (liveLastTick >= 0 && Math.abs(curTick - liveLastTick) > 20) {
+                // Scrubbed / jumped / crossed a Skip cut -> pump extra chunk uploads immediately!
+                livePumpFramesLeft = Math.max(livePumpFramesLeft, 6);
+            }
+            liveLastTick = curTick;
+            if (livePumpFramesLeft > 0) {
+                livePumpFramesLeft--;
+                pumpChunkUploads(mc, 3);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Immediately forces pending chunk meshes around the camera to compile and upload to GPU. */
+    public static void warmChunksNow() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.levelRenderer == null) return;
+            try { mc.levelRenderer.needsUpdate(); } catch (Throwable ignored) {}
+            pumpChunkUploads(mc, 10);
+            livePumpFramesLeft = 6;
+        } catch (Throwable ignored) {}
+    }
+
+    private static void pumpChunkUploads(Minecraft mc, int passes) {
+        if (mc == null || mc.levelRenderer == null) return;
+        try {
+            Object dispatcher = mc.levelRenderer.getSectionRenderDispatcher();
+            if (dispatcher == null) return;
+            Method mUpload = null;
+            for (String nm : new String[]{"uploadAllPendingUploads", "method_3627"}) {
+                try {
+                    mUpload = dispatcher.getClass().getMethod(nm);
+                    break;
+                } catch (Throwable ignored) {}
+            }
+            if (mUpload != null) {
+                for (int i = 0; i < passes; i++) {
+                    mUpload.invoke(dispatcher);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void restoreLiveChunkSettings() {
+        livePrewarmApplied = false;
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.options != null && liveSavedPrioritize != null) {
+                mc.options.prioritizeChunkUpdates().set(liveSavedPrioritize);
+            }
+            if (liveSavedFadeOpt != null && liveSavedFadeVal != null) {
+                Method mSet = liveSavedFadeOpt.getClass().getMethod("set", Object.class);
+                mSet.invoke(liveSavedFadeOpt, liveSavedFadeVal);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            liveSavedPrioritize = null;
+            liveSavedFadeOpt = null;
+            liveSavedFadeVal = null;
+        }
     }
 
     public static void onExportStart() {

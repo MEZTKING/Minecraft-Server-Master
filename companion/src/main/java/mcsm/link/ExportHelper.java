@@ -49,6 +49,8 @@ public final class ExportHelper {
         public float timelapse_game_vol = 0.0f;
         public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
         public boolean anti_gap_cuts = true;     // auto warmup frames on camera cuts/jumps + Fully Blocking chunks during export
+        public boolean prewarm_chunks_live = true; // keep Nearby/Blocking chunk builds + jump pre-warm active during replay editing
+        public boolean sync_jukebox = true;      // pause/resume/scrub Minecraft jukebox & world sounds with Flashback playback
         public int cut_warmup_frames = 10;       // extra warmup frames rendered ONLY on cut/jump frames (0..30)
         public int export_dummy_frames = 0;      // optional base dummy frames on every normal frame (0..12)
 

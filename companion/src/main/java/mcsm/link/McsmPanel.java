@@ -101,6 +101,8 @@ public final class McsmPanel {
     private static java.util.Map<String, Double> live1xSongStartVidSec = new java.util.LinkedHashMap<>();
     private static String live1xReplayUuid = "";
     private static int live1xLastModCount = Integer.MIN_VALUE;
+    private static String auto1xHandledUuid = "";
+    private static String preloadedWavsUuid = "";
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -226,6 +228,10 @@ public final class McsmPanel {
             if (!FlashbackBridge.isReplayOpen()) {
                 stopLive1xPreview();
                 MusicPlayer.stopAndUnload();
+                auto1xHandledUuid = "";
+                preloadedWavsUuid = "";
+                ExportCutWarmup.tickLiveChunkPrewarm(false);
+                ReplaySoundSync.tick(false);
                 return;
             }
             WorldCaptionManager.ensureReplayLoaded();
@@ -233,12 +239,36 @@ public final class McsmPanel {
 
             SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
             String curUid = FlashbackBridge.currentReplayUuid();
-            if (live1xPreviewOn && curUid != null && !curUid.equals(live1xReplayUuid)) {
+            if (curUid == null) curUid = "";
+            if (live1xPreviewOn && !curUid.equals(live1xReplayUuid)) {
                 stopLive1xPreview();
             }
+
+            // Live editor Chunk Pre-Warm + Minecraft Jukebox Play/Pause/Scrub Sync
+            ExportHelper.Config liveCfg = ExportHelper.loadConfig();
+            ExportCutWarmup.tickLiveChunkPrewarm(liveCfg.prewarm_chunks_live);
+            ReplaySoundSync.tick(liveCfg.sync_jukebox);
+
+            boolean exportingNow = FlashbackBridge.isExporting();
+            // 1) Immediately pre-decode all songs in this replay into RAM in the background (0ms transition delay!)
+            if (!curUid.isEmpty() && !curUid.equals(preloadedWavsUuid)
+                    && doc != null && doc.songs != null && !doc.songs.isEmpty()) {
+                preloadedWavsUuid = curUid;
+                MusicPlayer.warmCacheBackground(collectSongWavs(doc));
+            }
+            // 2) Auto-enable 1x Preview by default when opening a replay that has timelapses + songs
+            if (!curUid.isEmpty() && !curUid.equals(auto1xHandledUuid) && !exportingNow) {
+                auto1xHandledUuid = curUid;
+                if (doc != null && doc.songs != null && !doc.songs.isEmpty()
+                        && !live1xPreviewOn && FlashbackBridge.hasTimelapseOrSpeedKeyframes()) {
+                    startLive1xPreview(doc);
+                    camKeyToast = "Auto-enabled 1x Export Music Preview (timelapses detected)";
+                    camKeyToastUntilMs = System.currentTimeMillis() + 3600L;
+                }
+            }
+
             double tick = FlashbackBridge.partialTick();
             double videoSec = FlashbackBridge.videoSecondsAt(tick);
-            boolean exportingNow = FlashbackBridge.isExporting();
             if (live1xPreviewOn && !exportingNow) {
                 tickLive1xPreview(doc, FlashbackBridge.isPaused(), videoSec);
             } else {
@@ -475,6 +505,35 @@ public final class McsmPanel {
                     : "Timeline Real-Music Bar OFF";
             camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
         }
+        // Live Chunk Pre-Warm + Jukebox Sync toggles
+        ExportHelper.Config hdrCfg = ExportHelper.loadConfig();
+        if (ImGuiBridge.smallButton((hdrCfg.prewarm_chunks_live ? "[Pre-Warm Chunks: ON]" : "Pre-Warm Chunks: OFF") + "##hdr_pw_chk")) {
+            hdrCfg.prewarm_chunks_live = !hdrCfg.prewarm_chunks_live;
+            ExportHelper.saveConfig(hdrCfg);
+            ExportCutWarmup.tickLiveChunkPrewarm(hdrCfg.prewarm_chunks_live);
+            camKeyToast = hdrCfg.prewarm_chunks_live
+                    ? "Live Chunk Pre-Warm ON (instant chunk builds + no fade-in gaps on jumps)"
+                    : "Live Chunk Pre-Warm OFF (restored normal Minecraft chunk settings)";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+        }
+        ImGuiBridge.tooltip("Keeps nearby chunks blocking-compiled and flushes chunk uploads on scrubs/cuts so world gaps never pop in.");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Warm Now##hdr_warm_now")) {
+            ExportCutWarmup.warmChunksNow();
+            camKeyToast = "Flushed & pre-warmed pending world chunks around camera!";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2200L;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((hdrCfg.sync_jukebox ? "[Jukebox Sync: ON]" : "Jukebox Sync: OFF") + "##hdr_jb_sync")) {
+            hdrCfg.sync_jukebox = !hdrCfg.sync_jukebox;
+            ExportHelper.saveConfig(hdrCfg);
+            ReplaySoundSync.tick(hdrCfg.sync_jukebox);
+            camKeyToast = hdrCfg.sync_jukebox
+                    ? "Jukebox & World Sound Sync ON (pauses/resumes discs with Flashback & clears on scrub)"
+                    : "Jukebox & World Sound Sync OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+        }
+        ImGuiBridge.tooltip("Pauses & resumes Minecraft jukebox discs with Flashback Play/Pause and stops stale discs when scrubbing.");
         drawReplaySwitcherRow();
         if (showDayHudOpts) {
             drawDayHudOptions(doc);
@@ -5382,7 +5441,7 @@ public final class McsmPanel {
         for (SidecarData.MusicConfig s : doc.songs) {
             if (s == null) continue;
             double st = live1xSongStartVidSec.getOrDefault(s.id, 0.0);
-            if (videoSec >= st - 0.06 && (active == null || st >= activeStart)) {
+            if (videoSec >= st - 0.02 && (active == null || st >= activeStart)) {
                 active = s;
                 activeStart = st;
             }
