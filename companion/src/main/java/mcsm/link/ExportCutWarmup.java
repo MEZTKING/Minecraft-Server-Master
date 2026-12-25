@@ -7,7 +7,15 @@ import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWVidMode;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Automates gap-free chunk rendering during Flashback video exports:
@@ -36,7 +44,177 @@ public final class ExportCutWarmup {
 
     private static volatile int[] cachedNativeRes = null;
 
+    // Universal Timelapse-Safe 1.0x Music export state (covers ALL export paths!)
+    private static final ExecutorService MUX_WORKER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mcsm-1x-mux");
+        t.setDaemon(true);
+        return t;
+    });
+    private static Object jobSettingsEditorState = null;
+    private static List<String> jobMutedSettingsTracks = Collections.emptyList();
+    private static List<String> jobMutedLiveTracks = Collections.emptyList();
+    private static List<AudioProcessor.RealTimeTrack> jobRealTimeTracks = Collections.emptyList();
+    private static Path jobOutputPath = null;
+    private static float jobTimelapseGameVol = 0.0f;
+
     private ExportCutWarmup() {}
+
+    /**
+     * Called at {@code ExportJob.run()} HEAD for every export (native Flashback dialog, Export Queue,
+     * MCSM in-game Export, and MCSM Desktop Export). Mutes MCSM timeline audio tracks when timelapses
+     * or speed changes exist so Flashback never chipmunks the music, and prepares exact 1.0x mux tracks.
+     */
+    public static void onExportJobStart(Object exportJob) {
+        jobSettingsEditorState = null;
+        jobMutedSettingsTracks = Collections.emptyList();
+        jobMutedLiveTracks = Collections.emptyList();
+        jobRealTimeTracks = Collections.emptyList();
+        jobOutputPath = null;
+        jobTimelapseGameVol = 0.0f;
+
+        try {
+            Object settings = readSettings(exportJob);
+            if (settings == null) return;
+            boolean recordAudio = invokeBool(settings, "recordAudio", true);
+            Path outPath = invokePath(settings, "output");
+            int startTick = invokeInt(settings, "startTick", 0);
+            int endTick = invokeInt(settings, "endTick", -1);
+            Object es = invokeObj(settings, "editorState");
+
+            ExportHelper.Config cfg = ExportHelper.loadConfig();
+            if (!recordAudio || !cfg.timelapse_safe_music || outPath == null) return;
+
+            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+            if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
+
+            boolean hasTl = (es != null && FlashbackBridge.hasTimelapseOrSpeedKeyframesOnState(es))
+                    || FlashbackBridge.hasTimelapseOrSpeedKeyframes();
+            if (!hasTl) return;
+
+            double expStartVidSec = FlashbackBridge.videoSecondsAt(startTick);
+            double expEndVidSec = endTick > startTick ? FlashbackBridge.videoSecondsAt(endTick) : Double.POSITIVE_INFINITY;
+            List<String> trackNames = new ArrayList<>();
+            List<AudioProcessor.RealTimeTrack> built = new ArrayList<>();
+            for (SidecarData.MusicConfig s : doc.songs) {
+                if (s == null) continue;
+                String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                trackNames.add(tr);
+                String wavStr = (s.timeline_file != null && !s.timeline_file.isBlank()) ? s.timeline_file
+                        : ((s.wav != null && !s.wav.isBlank()) ? s.wav : s.file);
+                if (wavStr == null || wavStr.isBlank()) continue;
+                Path wp = Path.of(wavStr);
+                if (!Files.isRegularFile(wp)) continue;
+                int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
+                int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : startTick;
+                double songVidSec = FlashbackBridge.videoSecondsAt(sTick);
+                // Skip songs that start completely after Export Out
+                if (songVidSec >= expEndVidSec - 0.02) continue;
+                // Skip songs that already ended completely before Export In (important for multi-song test exports!)
+                double knownDur = (s.clip_length > 0.1)
+                        ? (s.clip_length / Math.max(0.5, s.speed))
+                        : ((s.duration != null && s.duration > 0.1) ? Math.max(0.5, (s.duration - Math.max(0.0, s.offset)) / Math.max(0.5, s.speed)) : 0.0);
+                if (knownDur > 0.1 && (songVidSec + knownDur) <= expStartVidSec + 0.05) continue;
+                double delaySec = Math.max(0.0, songVidSec - expStartVidSec);
+                double trimSec = Math.max(0.0, expStartVidSec - songVidSec);
+                built.add(new AudioProcessor.RealTimeTrack(wp, delaySec, trimSec));
+            }
+            if (!built.isEmpty()) {
+                jobSettingsEditorState = es;
+                if (es != null) {
+                    jobMutedSettingsTracks = FlashbackBridge.setAudioTracksEnabledOnState(es, trackNames, false);
+                }
+                jobMutedLiveTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
+                FlashbackBridge.stopFlashbackAudio();
+                jobRealTimeTracks = built;
+                jobOutputPath = outPath;
+                jobTimelapseGameVol = cfg.timelapse_game_vol;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Called at {@code ExportJob.run()} RETURN once Flashback has finished writing and closing the MP4.
+     * Restores muted timeline tracks and losslessly muxes the untouched 1.0x real-time music onto the MP4.
+     */
+    public static void onExportJobFinish(Object exportJob) {
+        final Object es = jobSettingsEditorState;
+        final List<String> mutedS = jobMutedSettingsTracks;
+        final List<String> mutedL = jobMutedLiveTracks;
+        final List<AudioProcessor.RealTimeTrack> rt = jobRealTimeTracks;
+        final Path outPath = jobOutputPath;
+        final float gameVol = jobTimelapseGameVol;
+
+        jobSettingsEditorState = null;
+        jobMutedSettingsTracks = Collections.emptyList();
+        jobMutedLiveTracks = Collections.emptyList();
+        jobRealTimeTracks = Collections.emptyList();
+        jobOutputPath = null;
+
+        try {
+            if (es != null && !mutedS.isEmpty()) {
+                FlashbackBridge.setAudioTracksEnabledOnState(es, mutedS, true);
+            }
+            if (!mutedL.isEmpty()) {
+                FlashbackBridge.setAudioTracksEnabled(mutedL, true);
+            }
+        } catch (Throwable ignored) {}
+
+        if (outPath == null || rt.isEmpty()) return;
+
+        MUX_WORKER.execute(() -> {
+            try {
+                // Brief settle so Windows/FFmpeg fully flushes & closes the finished MP4 handle
+                for (int i = 0; i < 12; i++) {
+                    if (Files.isRegularFile(outPath) && Files.size(outPath) >= 4096L) break;
+                    Thread.sleep(150L);
+                }
+                if (!Files.isRegularFile(outPath) || Files.size(outPath) < 4096L) return;
+                Thread.sleep(200L);
+                String err = AudioProcessor.muxRealTimeMusicOntoMp4(outPath, rt, gameVol);
+                if (err.isEmpty()) {
+                    McsmPanel.postExportToast(
+                            "1x Timelapse-Safe music muxed onto " + outPath.getFileName() + " (0 speed-up!)", false);
+                } else {
+                    McsmPanel.postExportToast("1x music mux warning: " + err, true);
+                }
+            } catch (Throwable t) {
+                McsmPanel.postExportToast("1x music mux error: " + t.getMessage(), true);
+            }
+        });
+    }
+
+    private static Object readSettings(Object exportJob) {
+        if (exportJob == null) return null;
+        try {
+            Method m = exportJob.getClass().getMethod("getSettings");
+            return m.invoke(exportJob);
+        } catch (Throwable ignored) {}
+        try {
+            Field f = exportJob.getClass().getDeclaredField("settings");
+            f.setAccessible(true);
+            return f.get(exportJob);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static Object invokeObj(Object target, String name) {
+        try { return target.getClass().getMethod(name).invoke(target); } catch (Throwable ignored) { return null; }
+    }
+
+    private static boolean invokeBool(Object target, String name, boolean def) {
+        Object v = invokeObj(target, name);
+        return v instanceof Boolean b ? b : def;
+    }
+
+    private static int invokeInt(Object target, String name, int def) {
+        Object v = invokeObj(target, name);
+        return v instanceof Number n ? n.intValue() : def;
+    }
+
+    private static Path invokePath(Object target, String name) {
+        Object v = invokeObj(target, name);
+        return v instanceof Path p ? p : null;
+    }
 
     /** Detects the user's primary display native resolution (e.g. 2560x1440, 3440x1440, 3840x2160). */
     public static int[] detectNativeResolution() {

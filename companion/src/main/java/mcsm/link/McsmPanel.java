@@ -5057,39 +5057,11 @@ public final class McsmPanel {
             MusicHandoff.save(handoffSong, handoffInfo[0], doc.name);
         }
 
-        // Timelapse-Safe 1x Music Export: if this replay has timelapses/speedups AND MCSM songs,
-        // temporarily disable the MCSM timeline audio tracks so Flashback doesn't chipmunk them,
-        // then losslessly mux the real 1.0x WAVs onto the finished MP4 at exact real-video timestamps!
-        java.util.List<String> mutedTracks = java.util.Collections.emptyList();
-        java.util.List<AudioProcessor.RealTimeTrack> rtTracks = java.util.Collections.emptyList();
-        if (!queueOnly && cfg.timelapse_safe_music && cfg.record_audio
+        // Timelapse-Safe 1.0x Music Export is now handled universally inside ExportJob.run()
+        // via FlashbackExportCutWarmupMixin + ExportCutWarmup (covers Export Now, Queue, Native Dialog, & Desktop!).
+        boolean willMux1x = cfg.timelapse_safe_music && cfg.record_audio
                 && doc != null && doc.songs != null && !doc.songs.isEmpty()
-                && FlashbackBridge.hasTimelapseOrSpeedKeyframes()) {
-            double expStartVidSec = FlashbackBridge.videoSecondsAt(startTick);
-            java.util.List<String> trackNames = new java.util.ArrayList<>();
-            java.util.List<AudioProcessor.RealTimeTrack> built = new java.util.ArrayList<>();
-            for (SidecarData.MusicConfig s : doc.songs) {
-                if (s == null) continue;
-                String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
-                trackNames.add(tr);
-                String wavStr = (s.timeline_file != null && !s.timeline_file.isBlank()) ? s.timeline_file
-                        : ((s.wav != null && !s.wav.isBlank()) ? s.wav : s.file);
-                if (wavStr == null || wavStr.isBlank()) continue;
-                java.nio.file.Path wp = java.nio.file.Path.of(wavStr);
-                if (!java.nio.file.Files.isRegularFile(wp)) continue;
-                int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
-                int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : startTick;
-                double songVidSec = FlashbackBridge.videoSecondsAt(sTick);
-                double delaySec = Math.max(0.0, songVidSec - expStartVidSec);
-                double trimSec = Math.max(0.0, expStartVidSec - songVidSec);
-                built.add(new AudioProcessor.RealTimeTrack(wp, delaySec, trimSec));
-            }
-            if (!built.isEmpty()) {
-                mutedTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
-                FlashbackBridge.stopFlashbackAudio();
-                rtTracks = built;
-            }
-        }
+                && FlashbackBridge.hasTimelapseOrSpeedKeyframes();
 
         String jobName = outPath.getFileName().toString().replaceAll("\\.mp4$", "");
         String err = queueOnly
@@ -5105,9 +5077,6 @@ public final class McsmPanel {
                         cfg.no_gui, cfg.ssaa, cfg.reset_rng);
 
         if (!err.isEmpty()) {
-            if (!mutedTracks.isEmpty()) {
-                FlashbackBridge.setAudioTracksEnabled(mutedTracks, true);
-            }
             exportStatusIsError = true;
             exportStatusMsg = err;
             return;
@@ -5116,18 +5085,28 @@ public final class McsmPanel {
         if (queueOnly) {
             exportClipNumber = Math.min(999, exportClipNumber + 1);
             exportAllowOverwrite = false;
-            exportStatusMsg = "Added to Flashback Export Queue: " + outPath.getFileName();
+            exportStatusMsg = "Added to Flashback Export Queue: " + outPath.getFileName()
+                    + (willMux1x ? " (1x music auto-mux enabled)" : "");
         } else {
             pendingExportPath = outPath;
             pendingExportMarkSidecar = cfg.auto_mark_exported;
-            pendingMutedAudioTracks = mutedTracks;
-            pendingRealTimeTracks = rtTracks;
+            pendingMutedAudioTracks = java.util.Collections.emptyList();
+            pendingRealTimeTracks = java.util.Collections.emptyList();
             pendingTimelapseGameVol = cfg.timelapse_game_vol;
             sawExportRunning = false;
-            exportStatusMsg = rtTracks.isEmpty()
-                    ? ("Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...")
-                    : ("Exporting " + outPath.getFileName() + " (1x music will auto-mux on finish)...");
+            exportStatusMsg = willMux1x
+                    ? ("Exporting " + outPath.getFileName() + " (1x music will auto-mux on finish)...")
+                    : ("Exporting " + outPath.getFileName() + " into " + cfg.active_project + "...");
         }
+    }
+
+    /** Shows a live toast & export status message from background post-export hooks (e.g. 1x music mux). */
+    public static void postExportToast(String msg, boolean isError) {
+        if (msg == null || msg.isEmpty()) return;
+        exportStatusIsError = isError;
+        exportStatusMsg = msg;
+        camKeyToast = msg;
+        camKeyToastUntilMs = System.currentTimeMillis() + 4500L;
     }
 
     /** Called by {@link McsmLink} when an export is triggered remotely from MCSM Desktop's Flashback Studio. */

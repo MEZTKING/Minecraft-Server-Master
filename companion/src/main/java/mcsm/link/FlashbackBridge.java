@@ -2454,12 +2454,15 @@ public final class FlashbackBridge {
     }
 
     /** True if the active scene contains any enabled Timelapse span or Speed (tickrate) keyframes. */
-    @SuppressWarnings("unchecked")
     public static boolean hasTimelapseOrSpeedKeyframes() {
+        return hasTimelapseOrSpeedKeyframesOnState(editorState());
+    }
+
+    /** True if the given {@code EditorState} contains any enabled TIMELAPSE (even 1-keyframe) or SPEED track. */
+    @SuppressWarnings("unchecked")
+    public static boolean hasTimelapseOrSpeedKeyframesOnState(Object es) {
         ensureResolved();
-        if (mAcquireRead == null || fSceneTracks == null) return false;
-        Object es = editorState();
-        if (es == null) return false;
+        if (mAcquireRead == null || fSceneTracks == null || es == null) return false;
         long stamp = 0L;
         try {
             stamp = (long) mAcquireRead.invoke(es);
@@ -2473,8 +2476,7 @@ public final class FlashbackBridge {
                 String id = kt == null ? "" : String.valueOf(mKeyframeTypeId.invoke(kt));
                 java.util.Map<?, ?> kfs = (java.util.Map<?, ?>) fTrackKeyframes.get(tr);
                 if (kfs == null || kfs.isEmpty()) continue;
-                if ("timelapse".equalsIgnoreCase(id) && kfs.size() >= 2) return true;
-                if ("speed".equalsIgnoreCase(id) && !kfs.isEmpty()) return true;
+                if ("timelapse".equalsIgnoreCase(id) || "speed".equalsIgnoreCase(id)) return true;
             }
         } catch (Throwable ignored) {
         } finally {
@@ -2794,13 +2796,16 @@ public final class FlashbackBridge {
      * Temporarily enables or disables named AUDIO tracks on Flashback's timeline (used by
      * Timelapse-Safe 1x Music Export so Flashback renders clean video without sped-up music).
      */
-    @SuppressWarnings("unchecked")
     public static java.util.List<String> setAudioTracksEnabled(java.util.Collection<String> trackNames, boolean enabled) {
+        return setAudioTracksEnabledOnState(editorState(), trackNames, enabled);
+    }
+
+    /** Temporarily enables or disables named AUDIO tracks on a specific {@code EditorState} (e.g. {@code ExportSettings.editorState()}). */
+    @SuppressWarnings("unchecked")
+    public static java.util.List<String> setAudioTracksEnabledOnState(Object es, java.util.Collection<String> trackNames, boolean enabled) {
         ensureResolved();
         java.util.List<String> touched = new java.util.ArrayList<>();
-        if (mAcquireWrite == null || fSceneTracks == null || trackNames == null || trackNames.isEmpty()) return touched;
-        Object es = editorState();
-        if (es == null) return touched;
+        if (mAcquireWrite == null || fSceneTracks == null || es == null || trackNames == null || trackNames.isEmpty()) return touched;
         long stamp = 0L;
         try {
             stamp = (long) mAcquireWrite.invoke(es);

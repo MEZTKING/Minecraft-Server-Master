@@ -9,8 +9,12 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Automates gap-free chunk rendering on camera cuts / teleport jumps / timelapse leaps inside
- * Flashback's {@code ExportJob.doExport(...)} without slowing down smooth frames.
+ * Universal export lifecycle hook on Flashback's {@code ExportJob}:
+ * <ol>
+ *   <li>Automates gap-free chunk pre-render warmup on camera cuts / jumps / timelapse leaps.</li>
+ *   <li>Automates Timelapse-Safe 1.0x real-time music muxing across <b>all</b> export paths
+ *       (native {@code File -> Export to video}, Export Queue, MCSM in-game Export, and MCSM Desktop Export).</li>
+ * </ol>
  */
 @Pseudo
 @Mixin(targets = "com.moulberry.flashback.exporting.ExportJob", remap = false)
@@ -21,6 +25,16 @@ public class FlashbackExportCutWarmupMixin {
 
     @Shadow(remap = false)
     private double currentTickDouble;
+
+    @Inject(method = "run()V", at = @At("HEAD"), require = 0)
+    private void mcsm$onExportJobStart(CallbackInfo ci) {
+        ExportCutWarmup.onExportJobStart(this);
+    }
+
+    @Inject(method = "run()V", at = @At("RETURN"), require = 0)
+    private void mcsm$onExportJobFinish(CallbackInfo ci) {
+        ExportCutWarmup.onExportJobFinish(this);
+    }
 
     @Inject(method = "doExport", at = @At("HEAD"), require = 0)
     private void mcsm$onExportStart(CallbackInfo ci) {
