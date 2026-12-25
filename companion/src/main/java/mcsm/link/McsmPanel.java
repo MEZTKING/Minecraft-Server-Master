@@ -103,6 +103,7 @@ public final class McsmPanel {
     private static int live1xLastModCount = Integer.MIN_VALUE;
     private static String auto1xHandledUuid = "";
     private static String preloadedWavsUuid = "";
+    private static long lastBgTickNanos = 0L;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -221,10 +222,17 @@ public final class McsmPanel {
         }
     }
 
-    public static void renderSafely() {
-        if (disabled) return;
+    /**
+     * Runs every rendered world frame from {@code GameRendererMixin} (and as a fallback from
+     * {@link #renderSafely()}) WITHOUT touching ImGui, so 1x Preview music, background WAV preloading,
+     * Jukebox Play/Pause sync, and Live Chunk Pre-Warm keep working smoothly even in <b>F1 (Hide UI) mode</b>!
+     */
+    public static void tickBackgroundServices() {
         try {
-            if (!ImGuiBridge.ensureInit()) return;
+            long now = System.nanoTime();
+            if (now - lastBgTickNanos < 4_000_000L) return;
+            lastBgTickNanos = now;
+
             if (!FlashbackBridge.isReplayOpen()) {
                 stopLive1xPreview();
                 MusicPlayer.stopAndUnload();
@@ -277,6 +285,20 @@ public final class McsmPanel {
                 MusicPlayer.update(fbHasAudio ? null : doc.music, FlashbackBridge.isPaused(), exportingNow, videoSec);
             }
             pollPendingExportStatus(doc, exportingNow);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void renderSafely() {
+        if (disabled) return;
+        try {
+            tickBackgroundServices();
+            if (!ImGuiBridge.ensureInit()) return;
+            if (!FlashbackBridge.isReplayOpen()) {
+                return;
+            }
+            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+            double tick = FlashbackBridge.partialTick();
+            double videoSec = FlashbackBridge.videoSecondsAt(tick);
 
             // Global True MCSM Undo / Redo hotkeys: Alt+Z (Undo), Alt+Y or Alt+Shift+Z (Redo)
             if (activeKfPopup == null && !ImGuiBridge.wantTextInput()

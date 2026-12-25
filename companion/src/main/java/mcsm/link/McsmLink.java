@@ -159,6 +159,10 @@ public class McsmLink implements ClientModInitializer {
             if (now - lastAutoExportCheck >= 500) {
                 lastAutoExportCheck = now;
                 checkAutoExport(mc);
+                // If user exited a replay straight to the Title Screen (e.g. while in F1 mode), stop audio & restore settings
+                if (!FlashbackBridge.isReplayOpen() && MusicPlayer.isEngineWarm()) {
+                    mc.execute(McsmPanel::tickBackgroundServices);
+                }
             }
             if (pendingOpenSeekTick >= 0) {
                 if (now > pendingOpenSeekUntilMs) {
