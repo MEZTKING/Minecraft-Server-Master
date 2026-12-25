@@ -47,6 +47,7 @@ public final class ExportHelper {
         public boolean auto_enable_music_tracks = true;
         public boolean timelapse_safe_music = true;
         public float timelapse_game_vol = 0.0f;
+        public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
 
         public void normalize() {
             if (active_folder == null || active_folder.isBlank()) {
@@ -62,6 +63,10 @@ public final class ExportHelper {
             if (height < 240 || height > 4320) height = 1080;
             if (fps < 15 || fps > 240) fps = 60;
             if (bitrate_mbps < 5 || bitrate_mbps > 200) bitrate_mbps = 30;
+            if (christmas_chests == null) christmas_chests = "off";
+            String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);
+            if (!"off".equals(xc) && !"auto".equals(xc) && !"on".equals(xc)) xc = "off";
+            christmas_chests = xc;
         }
     }
 

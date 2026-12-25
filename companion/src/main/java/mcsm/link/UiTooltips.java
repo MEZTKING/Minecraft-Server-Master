@@ -58,6 +58,12 @@ public final class UiTooltips {
         EXACT.put("Change file...", "Replace the selected song with a different audio file while keeping its track slot.");
         EXACT.put("Remove song", "Remove the selected song from this replay, its Flashback timeline audio track, and any 3D lyrics linked to it.");
         EXACT.put("Timelapse Studio", "Create one or multiple independent timelapses inside the same video (with automatic 1.0x normal-speed music on export!).");
+        EXACT.put("Xmas Chests: OFF", "Christmas Chests are OFF — chests always render as normal wood even on Dec 24-26. Click to cycle OFF -> AUTO -> ON live!");
+        EXACT.put("Xmas Chests: AUTO", "Christmas Chests are AUTO (vanilla Minecraft Dec 24-26 behavior). Click to cycle OFF -> AUTO -> ON live!");
+        EXACT.put("Xmas Chests: ON", "Christmas Chests are FORCED ON (holiday present textures anytime). Click to cycle OFF -> AUTO -> ON live!");
+        EXACT.put("Off (Normal)", "Always show normal wooden chest textures in replays & exports, even on Dec 24-26.");
+        EXACT.put("Auto (Dec 24-26)", "Use vanilla Minecraft behavior (Christmas present chests on Dec 24-26 based on PC date).");
+        EXACT.put("Force On", "Force Christmas present chest textures on any date (great for holiday replays!).");
         EXACT.put("Hide Timelapses", "Collapse the Timelapse Studio builder.");
         EXACT.put("Set TL Start", "Mark the current playhead position as the start of your new timelapse.");
         EXACT.put("Set TL End", "Mark the current playhead position as the end of your new timelapse.");

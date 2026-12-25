@@ -4,6 +4,7 @@
   "package": "mcsm.link.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "ChestChristmasMixin",
     "DisplayAccessor",
     "TextDisplayAccessor",
     "GameRendererMixin",
@@ -15,6 +16,7 @@
     "FlashbackExportAudioMixin",
     "FlashbackInventoryCrashFixMixin",
     "FlashbackRealTimeMappingFixMixin",
+    "LocalTimeChristmasMixin",
     "ReplaySummaryMixin",
     "SelectReplayScreenMixin"
   ],

@@ -386,6 +386,20 @@ public final class McsmPanel {
             WorldCaptionManager.forceReload();
             captionTextSyncedId = "";
         }
+        ImGuiBridge.sameLine();
+        String xMode = christmasChestsMode();
+        String xBtnLbl = "Xmas Chests: " + xMode.toUpperCase(Locale.ROOT) + "##hdr_xmas";
+        if (ImGuiBridge.smallButton(xBtnLbl)) {
+            ExportHelper.Config ecfg = ExportHelper.loadConfig();
+            ecfg.christmas_chests = "off".equals(xMode) ? "auto" : ("auto".equals(xMode) ? "on" : "off");
+            ExportHelper.saveConfig(ecfg);
+            camKeyToast = switch (ecfg.christmas_chests) {
+                case "off" -> "Christmas Chests: OFF (normal wood chests)";
+                case "on" -> "Christmas Chests: ON (forced holiday chests)";
+                default -> "Christmas Chests: AUTO (vanilla Dec 24-26)";
+            };
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
         if (!camKeyToast.isEmpty() && System.currentTimeMillis() < camKeyToastUntilMs) {
             ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, camKeyToast);
         }
@@ -4273,6 +4287,18 @@ public final class McsmPanel {
             if (ImGuiBridge.checkbox("Reset RNG", cfg.reset_rng)) {
                 cfg.reset_rng = !cfg.reset_rng; ExportHelper.saveConfig(cfg);
             }
+            ImGuiBridge.text("Christmas Chests:");
+            String[] xOpts = {"off", "auto", "on"};
+            String[] xLbls = {"Off (Normal)", "Auto (Dec 24-26)", "Force On"};
+            for (int xi = 0; xi < xOpts.length; xi++) {
+                ImGuiBridge.sameLine();
+                boolean xsel = xOpts[xi].equals(cfg.christmas_chests);
+                String xl = (xsel ? "[" + xLbls[xi] + "]" : xLbls[xi]) + "##exp_xmas_" + xi;
+                if (ImGuiBridge.smallButton(xl)) {
+                    cfg.christmas_chests = xOpts[xi];
+                    ExportHelper.saveConfig(cfg);
+                }
+            }
         }
 
         // --- 4. AUTO-CONTINUITY & 1-CLICK EXPORT ACTIONS ----------------------------------------
@@ -4469,6 +4495,26 @@ public final class McsmPanel {
         String wav = (active.timeline_file != null && !active.timeline_file.isBlank()) ? active.timeline_file
                 : ((active.wav != null && !active.wav.isBlank()) ? active.wav : active.file);
         MusicPlayer.updateRealTimePreview(wav, activeStart, paused, false, videoSec);
+    }
+
+    /** Current Christmas Chests mode ("off", "auto", or "on") from shared MCSM config. */
+    public static String christmasChestsMode() {
+        try {
+            ExportHelper.Config cfg = ExportHelper.loadConfig();
+            if (cfg != null && cfg.christmas_chests != null) {
+                return cfg.christmas_chests;
+            }
+        } catch (Throwable ignored) {}
+        return "off";
+    }
+
+    /** Live per-frame check used by {@code ChestChristmasMixin} across MC 1.21.5–26.1+. */
+    public static boolean effectiveChristmasChests() {
+        String mode = christmasChestsMode();
+        if ("off".equals(mode)) return false;
+        if ("on".equals(mode)) return true;
+        java.time.LocalDate today = java.time.LocalDate.now();
+        return today.getMonthValue() == 12 && today.getDayOfMonth() >= 24 && today.getDayOfMonth() <= 26;
     }
 
     /**
