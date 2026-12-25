@@ -1273,16 +1273,36 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
             is_cont = bool(cont_from or cont_from_uid or (s_start is not None and s_start > 0.05))
             all_songs = songs if songs else ([legacy_mus] if legacy_mus else [])
             song_list = []
+            songs_detail: list[dict] = []
             for s in all_songs:
                 st0, st1, sd0 = _compute_song_segment(s, ed_sum)
                 seg = ""
+                rng = ""
                 if st0 is not None:
-                    rng = f"{_fmt_song_sec(st0)} → {_fmt_song_sec(st1)}" if st1 is not None else f"@ {_fmt_song_sec(st0)}"
-                    if sd0 is not None:
-                        rng += f" of {_fmt_song_sec(sd0)}"
-                    seg = f" [{rng}]"
+                    rng = f"{_fmt_song_sec(st0)}→{_fmt_song_sec(st1)}" if st1 is not None else f"@ {_fmt_song_sec(st0)}"
+                    seg_txt = rng + (f" of {_fmt_song_sec(sd0)}" if sd0 is not None else "")
+                    seg = f" [{seg_txt}]"
                 bpm_s = f" ({s['bpm']:.0f} BPM)" if s.get("bpm") else ""
-                song_list.append(f"{s.get('name') or 'Song'}{seg}{bpm_s}")
+                sname = str(s.get("name") or os.path.basename(str(s.get("file") or "")) or "Song")
+                song_list.append(f"{sname}{seg}{bpm_s}")
+                tname = str(s.get("track_name") or "mcsm music")
+                t_ticks = (ed_sum.get("audio_track_ticks") or {}).get(tname)
+                if t_ticks is None:
+                    t_ticks = int(round(float(s.get("start") or 0.0) * 20.0))
+                songs_detail.append({
+                    "id": str(s.get("id") or ""),
+                    "name": sname,
+                    "file": str(s.get("file") or s.get("wav") or ""),
+                    "track_name": tname,
+                    "start_tick": int(t_ticks),
+                    "start_sec": round(st0, 2) if st0 is not None else float(s.get("offset") or 0.0),
+                    "end_sec": round(st1, 2) if st1 is not None else None,
+                    "dur_sec": round(sd0, 2) if sd0 is not None else None,
+                    "speed": float(s.get("speed") or 1.0),
+                    "volume": float(s.get("volume", 1.0)),
+                    "range_label": rng or "0:00",
+                    "is_continued": bool(s.get("continued_from") or s.get("continued_from_uuid") or (st0 is not None and st0 > 0.05)),
+                })
             note_txt = str(doc.get("note") or "").strip()
             status_txt = str(doc.get("status") or "").strip()
             exported_file = str(doc.get("exported_file") or "").strip()
@@ -1330,6 +1350,8 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "continued_in_key": "",
                 "song_part_label": "—",
                 "song_list": song_list,
+                "songs_detail": songs_detail,
+                "song_count": len(songs_detail),
                 "bpm": mus.get("bpm") if mus else None,
                 "beats": len(mus.get("beats") or []) if mus else 0,
                 "lyrics_count": len(mus.get("lyrics") or []) if mus else 0,
@@ -1401,6 +1423,300 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                              -(datetime.fromisoformat(r["added_at"]).timestamp() if r["added_at"] else 0.0),
                              r["instance"].lower(), r["file"].lower()))
     return rows
+
+
+def recording_timeline_data(
+    flashback_dir: str,
+    uid: str,
+    *,
+    total_ticks: int = 0,
+    cpy_db: dict | None = None,
+) -> dict:
+    """Extract a complete timeline map of everything inside Flashback recording *uid* without opening Minecraft.
+
+    Reads ``editor_states/<uid>.json`` (export range, all keyframe tracks, timelapses, speed ramps, audio ticks)
+    and ``mcsm/<uid>.json`` (all songs, timeline markers, 3D/2D captions, server events) so the desktop manager
+    can render a full multi-track visual mini-timeline.
+    """
+    from . import copyright_test as cpy
+
+    doc = read_panel(flashback_dir, uid)
+    ep = os.path.join(flashback_dir, "editor_states", f"{uid}.json")
+    ed: dict = {}
+    if os.path.isfile(ep):
+        try:
+            with open(ep, encoding="utf-8") as fh:
+                ed = json.load(fh)
+        except (OSError, ValueError):
+            ed = {}
+    scenes = ed.get("scenes") or []
+    sc = {}
+    if scenes:
+        sidx = ed.get("sceneIndex", 0)
+        sc = scenes[sidx] if isinstance(sidx, int) and 0 <= sidx < len(scenes) else scenes[0]
+
+    es = sc.get("exportStartTicks")
+    ee = sc.get("exportEndTicks")
+    exp_start = int(es) if isinstance(es, (int, float)) and es >= 0 else None
+    exp_end = int(ee) if isinstance(ee, (int, float)) and ee > (exp_start or 0) else None
+
+    kf_colors = {
+        "CAMERA": "#38bdf8",
+        "CAMERA_ORBIT": "#60a5fa",
+        "TRACK_ENTITY": "#22d3ee",
+        "FOV": "#a78bfa",
+        "CAMERA_SHAKE": "#f472b6",
+        "TIME_OF_DAY": "#facc15",
+        "FREEZE": "#94a3b8",
+        "SPEED": "#fb923c",
+        "TIMELAPSE": "#f97316",
+    }
+
+    keyframes: list[dict] = []
+    timelapses: list[dict] = []
+    audio_track_ticks: dict[str, list[int]] = {}
+    max_tick = int(total_ticks or 0)
+    if exp_end and exp_end > max_tick:
+        max_tick = exp_end
+
+    for tr in sc.get("keyframeTracks") or []:
+        if not isinstance(tr, dict):
+            continue
+        ktype = str(tr.get("keyframeType") or "OTHER").upper()
+        kfs = tr.get("keyframesByTick") or {}
+        tname = str(tr.get("customName") or "")
+        sorted_ticks = sorted(int(t) for t in kfs.keys() if str(t).lstrip("-").isdigit())
+        if sorted_ticks and sorted_ticks[-1] > max_tick:
+            max_tick = sorted_ticks[-1]
+
+        if ktype == "AUDIO":
+            if sorted_ticks:
+                audio_track_ticks[tname or "mcsm music"] = sorted_ticks
+            continue
+
+        if ktype == "TIMELAPSE" and sorted_ticks:
+            # Flashback TIMELAPSE track: 1 keyframe = [0..t0], 2+ keyframes = consecutive spans [t_i..t_{i+1}]
+            if len(sorted_ticks) == 1:
+                t0, t1 = 0, sorted_ticks[0]
+                kf_obj = kfs.get(str(sorted_ticks[0])) or {}
+                out_s = float(kf_obj.get("value") or kf_obj.get("length") or 0.0)
+                if out_s <= 0:
+                    # Try reading seconds from customName like "Timelapse #1 (20s)"
+                    m_s = re.search(r"\((\d+(?:\.\d+)?)s\)", tname)
+                    out_s = float(m_s.group(1)) if m_s else max(1.0, (t1 - t0) / 20.0)
+                raw_s = max(0.05, (t1 - t0) / 20.0)
+                spd = round(raw_s / max(0.1, out_s), 1)
+                timelapses.append({
+                    "start_tick": t0,
+                    "end_tick": t1,
+                    "output_sec": round(out_s, 1),
+                    "speed_x": spd,
+                    "kind": "TIMELAPSE",
+                    "label": tname or f"Timelapse ({out_s:.0f}s · {spd:.1f}×)",
+                })
+            else:
+                for i in range(len(sorted_ticks) - 1):
+                    t0, t1 = sorted_ticks[i], sorted_ticks[i + 1]
+                    kf_obj = kfs.get(str(t1)) or kfs.get(str(t0)) or {}
+                    out_s = float(kf_obj.get("value") or kf_obj.get("length") or 0.0)
+                    if out_s <= 0:
+                        m_s = re.search(r"\((\d+(?:\.\d+)?)s\)", tname)
+                        out_s = float(m_s.group(1)) if m_s else max(1.0, (t1 - t0) / 20.0)
+                    raw_s = max(0.05, (t1 - t0) / 20.0)
+                    spd = round(raw_s / max(0.1, out_s), 1)
+                    timelapses.append({
+                        "start_tick": t0,
+                        "end_tick": t1,
+                        "output_sec": round(out_s, 1),
+                        "speed_x": spd,
+                        "kind": "TIMELAPSE",
+                        "label": tname or f"Timelapse ({out_s:.0f}s · {spd:.1f}×)",
+                    })
+            continue
+
+        if ktype == "SPEED" and len(sorted_ticks) >= 2:
+            for i in range(len(sorted_ticks) - 1):
+                t0, t1 = sorted_ticks[i], sorted_ticks[i + 1]
+                v0 = kfs.get(str(t0)) or {}
+                spd_val = float(v0.get("value") or 1.0) if isinstance(v0, dict) else 1.0
+                if abs(spd_val - 1.0) > 0.05:
+                    timelapses.append({
+                        "start_tick": t0,
+                        "end_tick": t1,
+                        "output_sec": round(max(0.05, (t1 - t0) / (20.0 * max(0.05, spd_val))), 1),
+                        "speed_x": round(spd_val, 2),
+                        "kind": "SPEED",
+                        "label": f"{tname or 'Speed'} ({spd_val:.1f}×)",
+                    })
+
+        full_lbl, short_lbl = _KF_LABELS.get(ktype, (ktype.title(), ktype.title()))
+        col = kf_colors.get(ktype, "#cbd5e1")
+        for tk in sorted_ticks:
+            keyframes.append({"tick": tk, "kind": ktype, "label": short_lbl, "full_label": full_lbl, "color": col})
+
+    # Build piecewise tick -> real_video_sec mapping so song spans accurately stretch across timelapses!
+    tl_sorted = sorted([t for t in timelapses if t["kind"] == "TIMELAPSE" and t["end_tick"] > t["start_tick"]],
+                       key=lambda x: x["start_tick"])
+
+    def _speed_at(tick_pos: int) -> float:
+        for seg in tl_sorted:
+            if seg["start_tick"] <= tick_pos < seg["end_tick"]:
+                return max(0.05, float(seg["speed_x"] or 1.0))
+        return 1.0
+
+    # Collect critical boundary ticks for fast exact tick <-> real_sec conversion
+    bounds = sorted({0, max(1, max_tick)} | {b for s in tl_sorted for b in (s["start_tick"], s["end_tick"])})
+    seg_real: list[tuple[int, int, float, float, float]] = []  # (t0, t1, r0, r1, speed)
+    r_cur = 0.0
+    for i in range(len(bounds) - 1):
+        t0, t1 = bounds[i], bounds[i + 1]
+        if t1 <= t0:
+            continue
+        spd = _speed_at(t0)
+        r_len = (t1 - t0) / (20.0 * spd)
+        seg_real.append((t0, t1, r_cur, r_cur + r_len, spd))
+        r_cur += r_len
+
+    def tick_to_real_sec(tk: int) -> float:
+        if tk <= 0 or not seg_real:
+            return max(0.0, tk / 20.0)
+        for t0, t1, r0, r1, spd in seg_real:
+            if tk <= t1:
+                return r0 + (tk - t0) / (20.0 * spd)
+        last = seg_real[-1]
+        return last[3] + (tk - last[1]) / 20.0
+
+    def real_sec_to_tick(rsec: float) -> int:
+        if rsec <= 0.0 or not seg_real:
+            return 0
+        for t0, t1, r0, r1, spd in seg_real:
+            if rsec <= r1:
+                return int(round(t0 + (rsec - r0) * 20.0 * spd))
+        last = seg_real[-1]
+        return int(round(last[1] + (rsec - last[3]) * 20.0))
+
+    # Songs (ALL songs in this recording!)
+    cdb = cpy_db if cpy_db is not None else cpy.load_db()
+    ed_sum = editor_state_summary(flashback_dir, uid)
+    raw_songs = [s for s in (doc.get("songs") or []) if isinstance(s, dict) and (s.get("file") or s.get("wav") or s.get("name"))]
+    if not raw_songs and isinstance(doc.get("music"), dict) and (doc["music"].get("file") or doc["music"].get("name")):
+        raw_songs = [doc["music"]]
+
+    songs_out: list[dict] = []
+    for s in raw_songs:
+        tname = str(s.get("track_name") or "mcsm music")
+        aticks = audio_track_ticks.get(tname) or []
+        if aticks:
+            s_tick = aticks[0]
+        elif float(s.get("start") or 0.0) > 0.001:
+            s_tick = real_sec_to_tick(float(s["start"]))
+        elif exp_start is not None:
+            s_tick = exp_start
+        else:
+            s_tick = 0
+
+        st0, st1, sd0 = _compute_song_segment(s, ed_sum)
+        off_s = float(st0 if st0 is not None else (s.get("offset") or 0.0))
+        spd_s = float(s.get("speed") or 1.0)
+        if spd_s < 0.5 or spd_s > 2.0:
+            spd_s = 1.0
+        clip_len = float(s.get("clip_length") or 0.0)
+        if clip_len > 0.1:
+            real_dur = clip_len / spd_s
+        elif st1 is not None and st1 > off_s + 0.1:
+            real_dur = (st1 - off_s) / spd_s
+        elif sd0 is not None and sd0 > off_s + 0.1:
+            real_dur = (sd0 - off_s) / spd_s
+        else:
+            real_dur = 180.0
+        start_r = tick_to_real_sec(s_tick)
+        e_tick = real_sec_to_tick(start_r + real_dur)
+        if max_tick > 0:
+            e_tick = min(max_tick, max(s_tick + 1, e_tick))
+        end_song_s = off_s + real_dur * spd_s
+        sf = str(s.get("file") or s.get("wav") or "")
+        sn = str(s.get("name") or (os.path.basename(sf) if sf else "Song"))
+        sn_clean = cpy.clean_song_title(sn) or sn
+        cinfo = cpy.get_status(sf or sn, cdb)
+        songs_out.append({
+            "name": sn_clean,
+            "raw_name": sn,
+            "file": sf,
+            "track_name": tname,
+            "start_tick": s_tick,
+            "end_tick": e_tick,
+            "start_real_sec": round(start_r, 1),
+            "end_real_sec": round(start_r + real_dur, 1),
+            "real_dur_sec": round(real_dur, 1),
+            "offset_sec": round(off_s, 1),
+            "end_song_sec": round(end_song_s, 1),
+            "range_label": f"{_fmt_song_sec(off_s)}→{_fmt_song_sec(end_song_s)}",
+            "yt_status": cinfo.get("status") or "",
+            "yt_label": cinfo.get("label") or "Untested",
+        })
+
+    # Markers, Captions & Events
+    markers_out = []
+    for mk in doc.get("markers") or []:
+        if not isinstance(mk, dict):
+            continue
+        tk = int(mk.get("tick") or 0)
+        if tk > max_tick:
+            max_tick = tk
+        markers_out.append({
+            "tick": tk,
+            "title": str(mk.get("title") or "Marker"),
+            "category": str(mk.get("category") or "Highlight"),
+            "colour": str(mk.get("colour") or "#FFCC33"),
+            "note": str(mk.get("note") or ""),
+        })
+
+    captions_out = []
+    for cp in doc.get("captions") or []:
+        if not isinstance(cp, dict):
+            continue
+        t0 = int(cp.get("start_tick") or 0)
+        t1 = int(cp.get("end_tick") if cp.get("end_tick") is not None and int(cp.get("end_tick")) > t0 else t0 + 80)
+        if t1 > max_tick:
+            max_tick = t1
+        captions_out.append({
+            "start_tick": t0,
+            "end_tick": t1,
+            "text": str(cp.get("text") or "Caption").replace("\n", " ")[:48],
+            "screen_mode": bool(cp.get("screen_mode")),
+        })
+
+    events_out = []
+    for ev in doc.get("events") or []:
+        if not isinstance(ev, dict):
+            continue
+        tk = int(ev.get("tick") or 0)
+        if tk > max_tick:
+            max_tick = tk
+        events_out.append({
+            "tick": tk,
+            "kind": str(ev.get("kind") or "event"),
+            "player": str(ev.get("player") or ""),
+            "text": str(ev.get("text") or ""),
+        })
+
+    max_tick = max(20, max_tick)
+    real_total = tick_to_real_sec(exp_end) - tick_to_real_sec(exp_start) if (exp_start is not None and exp_end is not None) else tick_to_real_sec(max_tick)
+
+    return {
+        "uid": uid,
+        "name": str(doc.get("name") or uid),
+        "total_ticks": max_tick,
+        "export_start": exp_start,
+        "export_end": exp_end,
+        "real_total_sec": round(max(0.0, real_total), 1),
+        "songs": songs_out,
+        "timelapses": timelapses,
+        "keyframes": keyframes,
+        "markers": markers_out,
+        "captions": captions_out,
+        "events": events_out,
+    }
 
 
 def _sync_edit_audio_track(flashback_dir: str, uid: str, audio_file: str | None, start_sec: float = 0.0,

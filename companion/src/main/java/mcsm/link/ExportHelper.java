@@ -48,6 +48,9 @@ public final class ExportHelper {
         public boolean timelapse_safe_music = true;
         public float timelapse_game_vol = 0.0f;
         public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
+        public boolean anti_gap_cuts = true;     // auto warmup frames on camera cuts/jumps + Fully Blocking chunks during export
+        public int cut_warmup_frames = 10;       // extra warmup frames rendered ONLY on cut/jump frames (0..30)
+        public int export_dummy_frames = 0;      // optional base dummy frames on every normal frame (0..12)
 
         public void normalize() {
             if (active_folder == null || active_folder.isBlank()) {
@@ -63,6 +66,8 @@ public final class ExportHelper {
             if (height < 240 || height > 4320) height = 1080;
             if (fps < 15 || fps > 240) fps = 60;
             if (bitrate_mbps < 5 || bitrate_mbps > 250) bitrate_mbps = 45;
+            if (cut_warmup_frames < 0 || cut_warmup_frames > 30) cut_warmup_frames = 10;
+            if (export_dummy_frames < 0 || export_dummy_frames > 12) export_dummy_frames = 0;
             if (christmas_chests == null) christmas_chests = "off";
             String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);
             if (!"off".equals(xc) && !"auto".equals(xc) && !"on".equals(xc)) xc = "off";

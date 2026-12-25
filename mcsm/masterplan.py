@@ -683,28 +683,51 @@ def list_plan_songs(plan: dict, *, timeline: dict | None = None) -> list[dict]:
     buckets: dict[str, dict] = {}
     order: list[str] = []
     for r in tl.get("rows") or []:
-        sk = r.get("song_key") or ""
-        if not sk:
-            continue
-        b = buckets.get(sk)
-        if b is None:
-            b = {
-                "song_key": sk,
-                "song_file": r.get("song_file") or "",
-                "song_name": r.get("song_name") or "",
-                "shot_count": 0,
-                "acts": [],
-                "total_sec": 0.0,
-                "copyright_status": r.get("copyright_status") or "",
-                "copyright_label": r.get("copyright_label") or "Untested",
-            }
-            buckets[sk] = b
-            order.append(sk)
-        b["shot_count"] += 1
-        b["total_sec"] += float(r.get("effective_dur") or 0.0)
-        act_nm = (r["item"].get("act") or "").strip()
-        if act_nm and act_nm not in b["acts"]:
-            b["acts"].append(act_nm)
+        multi = r.get("all_songs") or []
+        entries = (
+            [
+                (
+                    asi.get("song_key") or "",
+                    asi.get("song_file") or "",
+                    asi.get("song_name") or "",
+                    asi.get("copyright_status") or "",
+                    asi.get("copyright_label") or "Untested",
+                )
+                for asi in multi
+            ]
+            if multi
+            else [
+                (
+                    r.get("song_key") or "",
+                    r.get("song_file") or "",
+                    r.get("song_name") or "",
+                    r.get("copyright_status") or "",
+                    r.get("copyright_label") or "Untested",
+                )
+            ]
+        )
+        for sk, sf, sn, cst, clbl in entries:
+            if not sk:
+                continue
+            b = buckets.get(sk)
+            if b is None:
+                b = {
+                    "song_key": sk,
+                    "song_file": sf,
+                    "song_name": sn,
+                    "shot_count": 0,
+                    "acts": [],
+                    "total_sec": 0.0,
+                    "copyright_status": cst,
+                    "copyright_label": clbl,
+                }
+                buckets[sk] = b
+                order.append(sk)
+            b["shot_count"] += 1
+            b["total_sec"] += float(r.get("effective_dur") or 0.0) / max(1, len(entries))
+            act_nm = (r["item"].get("act") or "").strip()
+            if act_nm and act_nm not in b["acts"]:
+                b["acts"].append(act_nm)
     return [buckets[k] for k in order]
 
 
@@ -1061,21 +1084,69 @@ def compute_timeline(
             prev_song_key = ""
             song_cursor = 0.0
 
-        # Copyright verdict
+        # Multi-song support: collect ALL songs inside the linked Flashback recording!
+        fb_songs_detail = list((panel or {}).get("songs_detail") or [])
+        all_songs_info: list[dict] = []
+        if fb_songs_detail:
+            for sd in fb_songs_detail:
+                sf_i = str(sd.get("file") or "")
+                sn_i = cpy.clean_song_title(str(sd.get("name") or sf_i)) or str(sd.get("name") or "Song")
+                ci_i = cpy.get_status(sf_i or sn_i, cdb)
+                sk_i = _norm_song_key(sf_i, sn_i)
+                if sk_i and sk_i not in seen_song_keys:
+                    seen_song_keys.add(sk_i)
+                    unique_songs.append(sf_i or sn_i)
+                all_songs_info.append({
+                    "song_file": sf_i,
+                    "song_name": sn_i,
+                    "song_key": sk_i,
+                    "range_label": str(sd.get("range_label") or "0:00"),
+                    "start_sec": float(sd.get("start_sec") or 0.0),
+                    "end_sec": sd.get("end_sec"),
+                    "start_tick": int(sd.get("start_tick") or 0),
+                    "copyright_status": ci_i.get("status") or "",
+                    "copyright_label": ci_i.get("label") or "Untested",
+                    "copyright_note": ci_i.get("note") or "",
+                })
+
+        # Copyright verdict (strictest verdict across ALL songs in this recording!)
+        _st_prio = {
+            cpy.STATUS_BLOCKED: 4,
+            cpy.STATUS_REGION_BLOCKED: 3,
+            cpy.STATUS_CLAIMED: 2,
+            cpy.STATUS_SAFE: 1,
+            "": 0,
+        }
         c_info = cpy.get_status(song_file or song_name, cdb) if (song_file or song_name) else {"status": "", "label": "—"}
         c_status = c_info.get("status") or ""
         c_label = c_info.get("label") or ("—" if not (song_file or song_name) else "Untested")
+        c_note = c_info.get("note") or ""
+        for asi in all_songs_info:
+            if _st_prio.get(asi["copyright_status"], 0) > _st_prio.get(c_status, 0):
+                c_status = asi["copyright_status"]
+                c_label = asi["copyright_label"]
+                c_note = asi["copyright_note"]
         if c_status == cpy.STATUS_BLOCKED:
             blocked_count += 1
+
+        # Display string for Song & Split column (shows ALL songs when a recording has multiple!)
+        if len(all_songs_info) > 1:
+            others = ", ".join(x["song_name"][:20] for x in all_songs_info[1:3])
+            more_tail = f" +{len(all_songs_info) - 3}" if len(all_songs_info) > 3 else ""
+            song_col_label = f"{all_songs_info[0]['song_name']} [{all_songs_info[0]['range_label']}]  + {len(all_songs_info) - 1} more ({others}{more_tail})"
+        elif song_name:
+            song_col_label = f"{song_name}  [{song_part_label}]"
+        else:
+            song_col_label = "— (pick song)"
 
         # Live editing status + warnings
         warns: list[str] = []
         if c_status == cpy.STATUS_BLOCKED:
             warns.append("Blocked worldwide on YouTube")
         elif c_status == cpy.STATUS_REGION_BLOCKED:
-            terr = c_info.get("note") or "some countries"
+            terr = c_note or "some countries"
             warns.append(f"Blocked in {terr} (playable elsewhere)")
-        if song_dur_s > 0 and song_end_s > song_dur_s + 2.0:
+        if len(all_songs_info) <= 1 and song_dur_s > 0 and song_end_s > song_dur_s + 2.0:
             warns.append(f"Song ends at {_fmt_mmss(song_dur_s)} (clip runs to {_fmt_mmss(song_end_s)})")
 
         if item.get("done"):
@@ -1127,6 +1198,9 @@ def compute_timeline(
             "song_end_sec": round(song_end_s, 1),
             "song_dur_sec": round(song_dur_s, 1),
             "song_part_label": song_part_label,
+            "song_col_label": song_col_label,
+            "all_songs": all_songs_info,
+            "song_count": max(len(all_songs_info), 1 if skey else 0),
             "is_continued": is_cont,
             "live_music_from_fb": live_music_from_fb,
             "dur_from_fb": dur_from_fb,

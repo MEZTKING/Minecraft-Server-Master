@@ -4600,6 +4600,15 @@ public final class McsmPanel {
                 String.format(Locale.ROOT, "[OK] Video: %dx%d · %d FPS · MP4 · H264 · %dm · SSAA %s",
                         cfg.width, cfg.height, cfg.fps, cfg.bitrate_mbps, cfg.ssaa ? "ON" : "OFF"));
 
+        int[] natRes = ExportCutWarmup.detectNativeResolution();
+        int natBr = ExportCutWarmup.recommendedBitrateFor(natRes[0], natRes[1]);
+        boolean isNative = (cfg.width == natRes[0] && cfg.height == natRes[1]);
+        String natLbl = (isNative ? "[" : "") + "Native " + natRes[0] + "x" + natRes[1] + " (" + natBr + "m)" + (isNative ? "]" : "") + "##exp_nat";
+        if (ImGuiBridge.smallButton(natLbl)) {
+            cfg.width = natRes[0]; cfg.height = natRes[1]; cfg.fps = 60; cfg.bitrate_mbps = natBr; cfg.ssaa = false;
+            ExportHelper.saveConfig(cfg);
+        }
+        ImGuiBridge.sameLine();
         if (ImGuiBridge.smallButton(cfg.width == 1920 && cfg.height == 1080 ? "[1080p60 (45m)]" : "1080p60 (45m)")) {
             cfg.width = 1920; cfg.height = 1080; cfg.fps = 60; cfg.bitrate_mbps = 45; cfg.ssaa = false;
             ExportHelper.saveConfig(cfg);
@@ -4615,10 +4624,37 @@ public final class McsmPanel {
             ExportHelper.saveConfig(cfg);
         }
 
+        // Check 6: Anti-Gap World Pre-Render on Camera Cuts / Timelapses
+        if (cfg.anti_gap_cuts) {
+            ImGuiBridge.textColored(0.45f, 0.92f, 0.55f, 1.0f,
+                    String.format(Locale.ROOT, "[OK] Anti-Gap Cuts: ON (%d warmup frames on jumps + Fully Blocking chunks)",
+                            cfg.cut_warmup_frames));
+        } else {
+            ImGuiBridge.textColored(0.95f, 0.78f, 0.35f, 1.0f, "[Note] Anti-Gap Cuts: OFF (camera jumps may show brief chunk gaps)");
+        }
+        if (ImGuiBridge.checkbox("Auto pre-render world on cuts & jumps (no chunk gaps)##exp_antigap", cfg.anti_gap_cuts)) {
+            cfg.anti_gap_cuts = !cfg.anti_gap_cuts;
+            ExportHelper.saveConfig(cfg);
+        }
+
         if (ImGuiBridge.checkbox("More export options", showExportAdvanced)) {
             showExportAdvanced = !showExportAdvanced;
         }
         if (showExportAdvanced) {
+            ImGuiBridge.text("Cut warmup frames:");
+            int[] cwOpts = {6, 10, 16, 24};
+            for (int cw : cwOpts) {
+                ImGuiBridge.sameLine();
+                String cl = (cfg.cut_warmup_frames == cw ? "[" + cw + "]" : String.valueOf(cw)) + "##exp_cw_" + cw;
+                if (ImGuiBridge.smallButton(cl)) { cfg.cut_warmup_frames = cw; ExportHelper.saveConfig(cfg); }
+            }
+            ImGuiBridge.text("Every-frame dummy:");
+            int[] dfOpts = {0, 1, 2, 4};
+            for (int df : dfOpts) {
+                ImGuiBridge.sameLine();
+                String dl = (cfg.export_dummy_frames == df ? "[" + df + "]" : String.valueOf(df)) + "##exp_df_" + df;
+                if (ImGuiBridge.smallButton(dl)) { cfg.export_dummy_frames = df; ExportHelper.saveConfig(cfg); }
+            }
             ImGuiBridge.text("Bitrate:");
             int[] brOpts = {30, 45, 65, 90, 120};
             for (int b : brOpts) {

@@ -1153,7 +1153,12 @@ class App(ttk.Frame):
                         )
                     except tk.TclError:
                         pass
-                elif isinstance(c, tk.Canvas) and c not in (getattr(self, "fm_canvas", None), getattr(self, "mp_arc_canvas", None)):
+                elif isinstance(c, tk.Canvas) and c not in (
+                    getattr(self, "fm_canvas", None),
+                    getattr(self, "mp_arc_canvas", None),
+                    getattr(self, "mp_rec_canvas", None),
+                    getattr(self, "vid_rec_canvas", None),
+                ):
                     try:
                         c.configure(background=pal["bg"])
                     except tk.TclError:
@@ -2495,11 +2500,26 @@ class App(ttk.Frame):
         self.vid_detail_txt = tk.Text(det, height=3, wrap="word", state="disabled",
                                       background="#f6f7f9", foreground="#1f2328",
                                       relief="solid", borderwidth=1, font=("Segoe UI", 9))
-        self.vid_detail_txt.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+        self.vid_detail_txt.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+
+        # Visual Inside-Recording Multi-Track Timeline (Music, Timelapses, Keyframes, Markers & Captions)
+        self.vid_rec_hdr_var = tk.StringVar(value="Recording Timeline — select a replay above to inspect all songs, timelapses, keyframes & markers without opening Flashback")
+        ttk.Label(det, textvariable=self.vid_rec_hdr_var, foreground="gray", font=("Segoe UI", 8)).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(0, 2)
+        )
+        self.vid_rec_canvas = tk.Canvas(
+            det, height=84, bg="#111622", highlightthickness=1, highlightbackground="#30363d", cursor="crosshair",
+        )
+        self.vid_rec_canvas.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+        self._vid_rec_tl_data: dict | None = None
+        self.vid_rec_canvas.bind("<Configure>", lambda _e: self._draw_recording_timeline(
+            self.vid_rec_canvas, self._vid_rec_tl_data, self.vid_rec_hdr_var))
+        self.vid_rec_canvas.bind("<Motion>", lambda ev: self._recording_timeline_hover(
+            self.vid_rec_canvas, self._vid_rec_tl_data, self.vid_rec_hdr_var, ev.x))
 
         from . import fbpanel as _fbp
         nrow = ttk.Frame(det)
-        nrow.grid(row=1, column=0, columnspan=3, sticky="ew")
+        nrow.grid(row=3, column=0, columnspan=3, sticky="ew")
         nrow.columnconfigure(5, weight=1)
         ttk.Label(nrow, text="Seq #:").grid(row=0, column=0, sticky="w", padx=(0, 4))
         seq_bar = ttk.Frame(nrow)
@@ -3771,6 +3791,9 @@ class App(ttk.Frame):
                 self.vid_seq_var.set("0")
             nbox.delete("1.0", "end")
             self.vid_note_saved_var.set("")
+            self._vid_rec_tl_data = None
+            if hasattr(self, "vid_rec_canvas"):
+                self._draw_recording_timeline(self.vid_rec_canvas, None, self.vid_rec_hdr_var)
             return
         self._vid_active_key = f"{pick['flashback']}|{pick['uuid']}"
         kind = "Safe Copy" if pick["copy"] else "Original (protected)"
@@ -3818,6 +3841,15 @@ class App(ttk.Frame):
             nbox.insert("1.0", pick["note"])
         self._vid_note_dirty = False
         self.vid_note_saved_var.set("Saved ✓" if (pick.get("note") or pick.get("status")) else "")
+        if hasattr(self, "vid_rec_canvas"):
+            try:
+                from . import fbpanel as _fbp
+                self._vid_rec_tl_data = _fbp.recording_timeline_data(
+                    pick["flashback"], pick["uuid"], total_ticks=int(pick.get("total_ticks") or 0),
+                )
+            except Exception:
+                self._vid_rec_tl_data = None
+            self._draw_recording_timeline(self.vid_rec_canvas, self._vid_rec_tl_data, self.vid_rec_hdr_var)
         self._niche_sync_target_dropdown()
 
     def _vid_selected_panel(self) -> dict | None:
@@ -8198,6 +8230,28 @@ class App(ttk.Frame):
         no_gui_var = tk.BooleanVar(value=bool(cfg.get("no_gui", False)))
         ssaa_var = tk.BooleanVar(value=bool(cfg.get("ssaa", False)))
         rng_var = tk.BooleanVar(value=bool(cfg.get("reset_rng", False)))
+        antigap_var = tk.BooleanVar(value=bool(cfg.get("anti_gap_cuts", True)))
+
+        # Detect native display resolution (true physical pixels on Windows)
+        nat_w, nat_h = 1920, 1080
+        try:
+            nat_w = int(self.root.winfo_screenwidth())
+            nat_h = int(self.root.winfo_screenheight())
+            if os.name == "nt":
+                import ctypes as _ct
+                try:
+                    _ct.windll.shcore.SetProcessDpiAwareness(2)
+                except Exception:
+                    pass
+                sw = int(_ct.windll.user32.GetSystemMetrics(0))
+                sh = int(_ct.windll.user32.GetSystemMetrics(1))
+                if sw >= 640 and sh >= 360:
+                    nat_w, nat_h = sw, sh
+        except Exception:
+            pass
+        nat_w, nat_h = (nat_w // 2) * 2, (nat_h // 2) * 2
+        nat_px = nat_w * nat_h
+        nat_br = 45 if nat_px <= 1920 * 1080 + 100_000 else (65 if nat_px <= 2560 * 1440 + 200_000 else (75 if nat_px <= 3440 * 1440 + 300_000 else 90))
 
         # Quality preset pills
         qrow = ttk.Frame(set_box)
@@ -8209,7 +8263,8 @@ class App(ttk.Frame):
             max_br_var.set(False); cont_var.set("MP4"); vcodec_var.set("H264"); ssaa_var.set(False)
             _refresh_preview()
 
-        ttk.Button(qrow, text="1080p60 (45m) ★", command=lambda: _apply_preset(1920, 1080, 60, 45)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text=f"Native {nat_w}×{nat_h} ({nat_br}m) ★", command=lambda: _apply_preset(nat_w, nat_h, 60, nat_br)).pack(side="left", padx=(0, 4))
+        ttk.Button(qrow, text="1080p60 (45m)", command=lambda: _apply_preset(1920, 1080, 60, 45)).pack(side="left", padx=(0, 4))
         ttk.Button(qrow, text="1440p60 (65m)", command=lambda: _apply_preset(2560, 1440, 60, 65)).pack(side="left", padx=(0, 4))
         ttk.Button(qrow, text="4K60 (90m)", command=lambda: _apply_preset(3840, 2160, 60, 90)).pack(side="left", padx=(0, 4))
 
@@ -8248,7 +8303,8 @@ class App(ttk.Frame):
         ttk.Checkbutton(vrow3, text="Stereo (2ch)", variable=stereo_var).pack(side="left", padx=(0, 10))
         ttk.Checkbutton(vrow3, text="No GUI", variable=no_gui_var, command=lambda: _refresh_preview()).pack(side="left", padx=(0, 10))
         ttk.Checkbutton(vrow3, text="SSAA (slow)", variable=ssaa_var).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(vrow3, text="Reset RNG", variable=rng_var).pack(side="left")
+        ttk.Checkbutton(vrow3, text="Reset RNG", variable=rng_var).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(vrow3, text="Anti-Gap Cuts (auto pre-render world)", variable=antigap_var).pack(side="left")
 
         # Optional Start/End tick override (for single clip)
         start_tick_var = tk.StringVar(value="" if first.get("export_start") is None else str(first["export_start"]))
@@ -8444,6 +8500,7 @@ class App(ttk.Frame):
                 "no_gui": jobs[0]["no_gui"],
                 "ssaa": jobs[0]["ssaa"],
                 "reset_rng": jobs[0]["reset_rng"],
+                "anti_gap_cuts": bool(antigap_var.get()),
                 "auto_number": bool(auto_num_var.get()),
                 "auto_handoff_song": jobs[0]["auto_handoff"],
                 "auto_mark_exported": jobs[0]["auto_mark_exported"],
@@ -10293,7 +10350,7 @@ class App(ttk.Frame):
     def _tab_master_plan(self, nb) -> ttk.Frame:
         f = ttk.Frame(nb, padding=10)
         f.columnconfigure(0, weight=1)
-        f.rowconfigure(3, weight=1, minsize=220)
+        f.rowconfigure(4, weight=1, minsize=180)
 
         # Row 0: Year filter, Master Plan selector, Auto-Build Draft, Rename/Organize, Lock Order
         top = ttk.Frame(f)
@@ -10325,15 +10382,35 @@ class App(ttk.Frame):
 
         # Row 1: Story Arc & Continuous Music Strip (visual energy curve + song blocks + Act dividers)
         self.mp_arc_canvas = tk.Canvas(
-            f, height=70, bg="#141923", highlightthickness=1, highlightbackground="#30363d", cursor="hand2",
+            f, height=66, bg="#141923", highlightthickness=1, highlightbackground="#30363d", cursor="hand2",
         )
-        self.mp_arc_canvas.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.mp_arc_canvas.grid(row=1, column=0, sticky="ew", pady=(0, 3))
         self.mp_arc_canvas.bind("<Configure>", lambda _e: self._mp_draw_arc())
         self.mp_arc_canvas.bind("<Button-1>", self._mp_arc_click)
 
-        # Row 2: Ideation, Act Organization & Reordering toolbar
+        # Row 1b: Inside-Recording Multi-Track Mini-Timeline (shows ALL songs, timelapses, keyframes, markers & captions of selected shot!)
+        rec_box = ttk.Frame(f)
+        rec_box.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        rec_box.columnconfigure(0, weight=1)
+        self.mp_rec_hdr_var = tk.StringVar(
+            value="Selected Recording Timeline — click any shot below to inspect all its songs, timelapses, keyframes, markers & captions"
+        )
+        ttk.Label(rec_box, textvariable=self.mp_rec_hdr_var, foreground="gray", font=("Segoe UI", 8)).grid(
+            row=0, column=0, sticky="w", pady=(0, 2)
+        )
+        self.mp_rec_canvas = tk.Canvas(
+            rec_box, height=84, bg="#111622", highlightthickness=1, highlightbackground="#30363d", cursor="crosshair",
+        )
+        self.mp_rec_canvas.grid(row=1, column=0, sticky="ew")
+        self._mp_rec_tl_data: dict | None = None
+        self.mp_rec_canvas.bind("<Configure>", lambda _e: self._draw_recording_timeline(
+            self.mp_rec_canvas, self._mp_rec_tl_data, self.mp_rec_hdr_var))
+        self.mp_rec_canvas.bind("<Motion>", lambda ev: self._recording_timeline_hover(
+            self.mp_rec_canvas, self._mp_rec_tl_data, self.mp_rec_hdr_var, ev.x))
+
+        # Row 3: Ideation, Act Organization & Reordering toolbar
         act = ttk.Frame(f)
-        act.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        act.grid(row=3, column=0, sticky="ew", pady=(0, 5))
         ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Discord…", command=self._mp_add_from_discord).pack(side="left", padx=(0, 3))
@@ -10355,9 +10432,9 @@ class App(ttk.Frame):
         self.mp_act_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._mp_render())
         ttk.Button(act, text="📂 Manage Acts…", command=self._mp_manage_acts_dialog).pack(side="left")
 
-        # Row 3: Fixed Master Sequence table (multi-select enabled for bulk music/act changes!)
+        # Row 4: Fixed Master Sequence table (multi-select enabled for bulk music/act changes!)
         twrap = ttk.Frame(f)
-        twrap.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
+        twrap.grid(row=4, column=0, sticky="nsew", pady=(0, 6))
         twrap.columnconfigure(0, weight=1)
         twrap.rowconfigure(0, weight=1)
         cols = ("num", "act", "kind", "title", "vibe", "len", "movie_at", "song", "yt", "status", "cam")
@@ -10388,16 +10465,16 @@ class App(ttk.Frame):
         tree.bind("<Button-3>", self._mp_context_menu)
         self.mp_tree = tree
 
-        # Row 4: Live selected-shot details & warnings
+        # Row 5: Live selected-shot details & warnings
         det = ttk.LabelFrame(f, text="Selected Shot Details & Continuity Check", padding=(8, 4))
-        det.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        det.grid(row=5, column=0, sticky="ew", pady=(0, 6))
         det.columnconfigure(0, weight=1)
         self.mp_detail_var = tk.StringVar(value="Select any shot above to see exact movie timestamps, song continuity, camera notes, and warnings.")
         ttk.Label(det, textvariable=self.mp_detail_var, wraplength=1120).grid(row=0, column=0, sticky="w")
 
-        # Row 5: Fixed-Order Sync & Export Footer
+        # Row 6: Fixed-Order Sync & Export Footer
         bot = ttk.Frame(f)
-        bot.grid(row=5, column=0, sticky="ew")
+        bot.grid(row=6, column=0, sticky="ew")
         ttk.Button(bot, text="📌 Apply Order → Flashback", command=self._mp_apply_to_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="🔄 Sync from Flashback", command=self._mp_sync_from_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="🎞 Sync → Montage", command=self._mp_sync_to_montage).pack(side="left", padx=(0, 5))
@@ -10564,10 +10641,17 @@ class App(ttk.Frame):
             b_range = f"{mp_mod._fmt_mmss(b_rows[0]['movie_start_sec'])}–{mp_mod._fmt_mmss(b_rows[-1]['movie_end_sec'])}" if b_rows else "—"
             b_songs = []
             for x in b_rows:
-                sn = x.get("song_name") or ""
-                if sn and sn not in b_songs:
-                    b_songs.append(sn)
-            song_sum = (", ".join(b_songs[:2]) + (f" (+{len(b_songs) - 2})" if len(b_songs) > 2 else "")) if b_songs else ("Empty Act — move shots here!" if not b_rows else "No song yet")
+                multi = x.get("all_songs") or []
+                if multi:
+                    for asi in multi:
+                        sn = asi.get("song_name") or ""
+                        if sn and sn not in b_songs:
+                            b_songs.append(sn)
+                else:
+                    sn = x.get("song_name") or ""
+                    if sn and sn not in b_songs:
+                        b_songs.append(sn)
+            song_sum = (", ".join(b_songs[:3]) + (f" (+{len(b_songs) - 3})" if len(b_songs) > 3 else "")) if b_songs else ("Empty Act — move shots here!" if not b_rows else "No song yet")
             hdr_iid = f"__act__::{b_idx}::{act_name}"
             tree.insert("", "end", iid=hdr_iid, values=(
                 "━━",
@@ -10585,7 +10669,7 @@ class App(ttk.Frame):
 
             for r in b_rows:
                 it = r["item"]
-                song_disp = f"{r['song_name']}  [{r['song_part_label']}]" if r["song_name"] else "— (pick song)"
+                song_disp = r.get("song_col_label") or (f"{r['song_name']}  [{r['song_part_label']}]" if r["song_name"] else "— (pick song)")
                 cam_disp = it.get("camera_notes") or it.get("notes") or "—"
                 tags: tuple[str, ...] = ()
                 if r["copyright_status"] == "blocked":
@@ -10679,18 +10763,36 @@ class App(ttk.Frame):
                     (x0 + x1) / 2, y0 + bh / 2,
                     text=f"#{r['order']}", fill="#ffffff", font=("Segoe UI", 8, "bold"),
                 )
-            # Bottom continuous music strip
-            sk = r.get("song_key") or ""
-            if sk:
-                if sk not in song_color_map:
-                    song_color_map[sk] = song_palette[len(song_color_map) % len(song_palette)]
-                scol = "#ef4444" if r.get("copyright_status") == "blocked" else song_color_map[sk]
-                cv.create_rectangle(x0 + (0 if r["is_continued"] else 1), bar_bottom + 3, x1 - 1, h - 3, fill=scol, outline="")
-                if not r["is_continued"] and x1 - x0 >= 44:
-                    cv.create_text(
-                        x0 + 4, bar_bottom + 9, anchor="w",
-                        text=f"♪ {r['song_name'][:18]}", fill="#ffffff", font=("Segoe UI", 7),
-                    )
+            # Bottom continuous music strip (splits into colour-coded segments when a recording has multiple songs!)
+            multi_s = r.get("all_songs") or []
+            if len(multi_s) > 1:
+                n_ms = len(multi_s)
+                seg_w = max(2.0, (x1 - x0) / n_ms)
+                for si, asi in enumerate(multi_s):
+                    sx0 = x0 + si * seg_w
+                    sx1 = x0 + (si + 1) * seg_w if si < n_ms - 1 else x1
+                    msk = asi.get("song_key") or asi.get("song_name") or str(si)
+                    if msk not in song_color_map:
+                        song_color_map[msk] = song_palette[len(song_color_map) % len(song_palette)]
+                    scol = "#ef4444" if asi.get("copyright_status") == "blocked" else song_color_map[msk]
+                    cv.create_rectangle(sx0 + 1, bar_bottom + 3, max(sx0 + 2, sx1 - 1), h - 3, fill=scol, outline="")
+                    if sx1 - sx0 >= 38:
+                        cv.create_text(
+                            sx0 + 3, bar_bottom + 9, anchor="w",
+                            text=f"♪ {asi['song_name'][:14]}", fill="#ffffff", font=("Segoe UI", 7),
+                        )
+            else:
+                sk = r.get("song_key") or ""
+                if sk:
+                    if sk not in song_color_map:
+                        song_color_map[sk] = song_palette[len(song_color_map) % len(song_palette)]
+                    scol = "#ef4444" if r.get("copyright_status") == "blocked" else song_color_map[sk]
+                    cv.create_rectangle(x0 + (0 if r["is_continued"] else 1), bar_bottom + 3, x1 - 1, h - 3, fill=scol, outline="")
+                    if not r["is_continued"] and x1 - x0 >= 44:
+                        cv.create_text(
+                            x0 + 4, bar_bottom + 9, anchor="w",
+                            text=f"♪ {r['song_name'][:18]}", fill="#ffffff", font=("Segoe UI", 7),
+                        )
             self._mp_arc_rects.append((x0, x1, r["item"]["id"]))
 
     def _mp_arc_click(self, ev) -> None:
@@ -10750,13 +10852,23 @@ class App(ttk.Frame):
         idx, r = self._mp_selected_row()
         if r is None:
             self.mp_detail_var.set("Select any shot or Act header above to inspect movie timestamps, song split continuity, camera notes, and warnings.")
+            self._mp_rec_tl_data = None
+            if hasattr(self, "mp_rec_canvas"):
+                self._draw_recording_timeline(self.mp_rec_canvas, None, self.mp_rec_hdr_var)
             return
         it = r["item"]
         parts = [
             f"#{r['order']:02d} [{it.get('act')}]  {it.get('title')}",
             f"Movie @ {r['movie_range_label']} ({r['effective_dur']:.0f}s) · {r['vibe_badge']} · Transition: {it.get('transition') or '—'}",
         ]
-        if r["song_name"]:
+        all_s = r.get("all_songs") or []
+        if len(all_s) > 1:
+            s_lines = [
+                f"{i}. {asi['song_name']} [{asi['range_label']}] ({asi['copyright_label']})"
+                for i, asi in enumerate(all_s, 1)
+            ]
+            parts.append(f"Songs in Recording ({len(all_s)}): " + "  •  ".join(s_lines))
+        elif r["song_name"]:
             live_tag = " · ⚡ Live from Flashback" if r.get("live_music_from_fb") else ""
             parts.append(f"Song: {r['song_name']}  ({r['song_part_label']}{live_tag}, YouTube: {r['copyright_label']})")
         else:
@@ -10767,6 +10879,197 @@ class App(ttk.Frame):
             parts.append("⚠ Checks: " + " | ".join(r["warnings"]))
         self.mp_detail_var.set("   |   ".join(parts[:2]) + "\n" + "   |   ".join(parts[2:]))
         self._mp_draw_arc()
+
+        # Populate the Inside-Recording Multi-Track Timeline for this shot (without opening Flashback!)
+        if hasattr(self, "mp_rec_canvas"):
+            panel = r.get("panel")
+            if panel and panel.get("flashback") and panel.get("uuid"):
+                try:
+                    from . import fbpanel as _fbp
+                    tl_d = _fbp.recording_timeline_data(
+                        panel["flashback"], panel["uuid"], total_ticks=int(panel.get("total_ticks") or 0),
+                    )
+                    tl_d["shot_label"] = f"#{r['order']:02d} {it.get('title') or panel.get('name')}"
+                    self._mp_rec_tl_data = tl_d
+                except Exception:
+                    self._mp_rec_tl_data = None
+            else:
+                self._mp_rec_tl_data = None
+            self._draw_recording_timeline(
+                self.mp_rec_canvas,
+                self._mp_rec_tl_data,
+                self.mp_rec_hdr_var,
+                empty_msg=(
+                    f"#{r['order']:02d} '{it.get('title')}' is not linked to a Flashback recording yet "
+                    "(open in Flashback or link a recording to inspect its internal timeline here)."
+                ),
+            )
+
+    def _draw_recording_timeline(
+        self,
+        cv: tk.Canvas,
+        tl_data: dict | None,
+        hdr_var: tk.StringVar | None = None,
+        *,
+        empty_msg: str = "Select a recording to inspect all its songs, timelapses, keyframes, markers & captions here.",
+    ) -> None:
+        """Render a crisp 4-track visual mini-timeline of everything inside a single Flashback recording."""
+        if not cv or not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = max(320, cv.winfo_width())
+        h = max(78, cv.winfo_height())
+        if not tl_data:
+            if hdr_var is not None:
+                hdr_var.set("Recording Timeline — no Flashback recording selected")
+            cv.create_text(w // 2, h // 2, text=empty_msg, fill="#8b949e", font=("Segoe UI", 9))
+            return
+
+        songs = tl_data.get("songs") or []
+        timelapses = tl_data.get("timelapses") or []
+        keyframes = tl_data.get("keyframes") or []
+        markers = tl_data.get("markers") or []
+        captions = tl_data.get("captions") or []
+        events = tl_data.get("events") or []
+        total_ticks = max(20, int(tl_data.get("total_ticks") or 20))
+        exp_s = tl_data.get("export_start")
+        exp_e = tl_data.get("export_end")
+
+        def _fmt_tk(t: int) -> str:
+            s = max(0, int(round(t / 20.0)))
+            hh, rem = divmod(s, 3600)
+            mm_, ss = divmod(rem, 60)
+            return f"{hh}:{mm_:02d}:{ss:02d}" if hh else f"{mm_}:{ss:02d}"
+
+        if hdr_var is not None:
+            exp_txt = f"Export {_fmt_tk(exp_s)}→{_fmt_tk(exp_e)}" if (exp_s is not None and exp_e is not None) else f"Full {_fmt_tk(total_ticks)}"
+            lbl = tl_data.get("shot_label") or tl_data.get("name") or tl_data.get("uid") or "Recording"
+            hdr_var.set(
+                f"Inside Recording: {lbl}  |  {exp_txt} ({tl_data.get('real_total_sec', 0):.0f}s real)  ·  "
+                f"♪ {len(songs)} song(s)  ·  ⏩ {len(timelapses)} timelapse(s)  ·  🎬 {len(keyframes)} kf  ·  "
+                f"📍 {len(markers)} marker(s)  ·  💬 {len(captions)} caption(s)  ·  ⚡ {len(events)} event(s)"
+            )
+
+        left_pad = 78
+        right_pad = 10
+        usable_w = max(120, w - left_pad - right_pad)
+
+        def tx(tick: int) -> float:
+            frac = max(0.0, min(1.0, float(tick) / float(total_ticks)))
+            return left_pad + frac * usable_w
+
+        # Row geometry: Ruler (0..14), Music (15..34), Timelapses (35..51), Keyframes (52..67), Markers/Caps (68..83)
+        y_ruler_b = 14
+        row_bands = [
+            ("♪ Music", 15, 34, "#161d2c"),
+            ("⏩ Speed", 35, 50, "#121826"),
+            ("🎬 Keys", 51, 66, "#161d2c"),
+            ("📍 Marks", 67, h - 2, "#121826"),
+        ]
+        for lbl, y0, y1, bgc in row_bands:
+            cv.create_rectangle(0, y0, w, y1, fill=bgc, outline="")
+            cv.create_line(0, y0, w, y0, fill="#243044")
+            cv.create_text(6, (y0 + y1) / 2, anchor="w", text=lbl, fill="#94a3b8", font=("Segoe UI", 7, "bold"))
+        cv.create_line(left_pad, 0, left_pad, h, fill="#334155")
+
+        # Ruler ticks (5 evenly spaced timestamps)
+        for step in range(5):
+            tk_val = int(round(total_ticks * step / 4.0))
+            xx = tx(tk_val)
+            cv.create_line(xx, 10, xx, h, fill="#1f2937")
+            anc = "w" if step == 0 else ("e" if step == 4 else "center")
+            cv.create_text(xx, 7, anchor=anc, text=_fmt_tk(tk_val), fill="#64748b", font=("Segoe UI", 7))
+
+        # Shaded Export In -> Out band
+        if exp_s is not None and exp_e is not None and exp_e > exp_s:
+            ex0, ex1 = tx(exp_s), tx(exp_e)
+            cv.create_rectangle(ex0, y_ruler_b, ex1, h, fill="", outline="#22c55e", width=1, dash=(3, 2))
+            cv.create_line(ex0, 0, ex0, h, fill="#22c55e", width=2)
+            cv.create_line(ex1, 0, ex1, h, fill="#22c55e", width=2)
+
+        # Track 1: Music clips (ALL songs in this recording!)
+        song_palette = ("#059669", "#2563eb", "#7c3aed", "#d97706", "#db2777", "#0891b2")
+        yt_dot_col = {"safe": "#22c55e", "claimed": "#f59e0b", "region_blocked": "#fb923c", "blocked": "#ef4444"}
+        if not songs:
+            cv.create_text(left_pad + 8, 24, anchor="w", text="(no music in this recording)", fill="#475569", font=("Segoe UI", 7, "italic"))
+        for idx, s in enumerate(songs):
+            sx0, sx1 = tx(s["start_tick"]), tx(s["end_tick"])
+            if sx1 - sx0 < 8:
+                sx1 = min(w - right_pad, sx0 + 8)
+            col = "#dc2626" if s.get("yt_status") == "blocked" else song_palette[idx % len(song_palette)]
+            cv.create_rectangle(sx0, 17, sx1, 32, fill=col, outline="#e2e8f0", width=1)
+            dot_c = yt_dot_col.get(s.get("yt_status") or "", "#94a3b8")
+            cv.create_oval(sx0 + 3, 22, sx0 + 8, 27, fill=dot_c, outline="")
+            avail = sx1 - sx0 - 12
+            if avail >= 26:
+                txt = f"{s['name']} [{s['range_label']}]"
+                max_ch = max(4, int(avail / 5.4))
+                cv.create_text(sx0 + 11, 24.5, anchor="w", text=txt[:max_ch], fill="#ffffff", font=("Segoe UI", 7, "bold"))
+
+        # Track 2: Timelapses & Speed ramps
+        for tl in timelapses:
+            lx0, lx1 = tx(tl["start_tick"]), tx(tl["end_tick"])
+            if lx1 - lx0 < 5:
+                lx1 = min(w - right_pad, lx0 + 5)
+            col = "#ea580c" if tl.get("kind") == "TIMELAPSE" else "#0284c7"
+            cv.create_rectangle(lx0, 37, lx1, 48, fill=col, outline="#fed7aa", width=1)
+            if lx1 - lx0 >= 30:
+                sp_txt = f"{tl.get('speed_x', 1):.1f}× ({tl.get('output_sec', 0):.0f}s)"
+                cv.create_text(lx0 + 3, 42.5, anchor="w", text=sp_txt[:max(4, int((lx1 - lx0) / 5.5))], fill="#ffffff", font=("Segoe UI", 7))
+
+        # Track 3: Camera / Orbit / FOV / Shake / Time keyframes
+        for kf in keyframes:
+            kx = tx(kf["tick"])
+            kc = kf.get("color") or "#38bdf8"
+            cv.create_polygon(kx, 54, kx + 3, 58.5, kx, 63, kx - 3, 58.5, fill=kc, outline="")
+
+        # Track 4: Captions (spans), MCSM Markers (coloured pins), Server Events (subtle ticks)
+        for ev in events:
+            ex = tx(ev["tick"])
+            cv.create_line(ex, 70, ex, h - 3, fill="#64748b", width=1)
+        for cp in captions:
+            cx0, cx1 = tx(cp["start_tick"]), tx(cp["end_tick"])
+            if cx1 - cx0 < 4:
+                cx1 = min(w - right_pad, cx0 + 4)
+            cv.create_rectangle(cx0, 74, cx1, h - 4, fill="#4f46e5", outline="#a5b4fc", width=1)
+        for mk in markers:
+            mx = tx(mk["tick"])
+            mc = mk.get("colour") or "#ffcc33"
+            cv.create_oval(mx - 3.5, 68, mx + 3.5, 75, fill=mc, outline="#0f172a", width=1)
+
+    def _recording_timeline_hover(self, cv: tk.Canvas, tl_data: dict | None, hdr_var: tk.StringVar, mouse_x: int) -> None:
+        """Show exact timestamp, active song, timelapse, nearby markers & captions when hovering the Recording Timeline."""
+        if not tl_data or not cv or not cv.winfo_exists():
+            return
+        w = max(320, cv.winfo_width())
+        left_pad, right_pad = 78, 10
+        usable_w = max(120, w - left_pad - right_pad)
+        if mouse_x < left_pad or mouse_x > w - right_pad:
+            return
+        total_ticks = max(20, int(tl_data.get("total_ticks") or 20))
+        frac = max(0.0, min(1.0, (mouse_x - left_pad) / float(usable_w)))
+        tk_now = int(round(frac * total_ticks))
+        s_now = tk_now // 20
+        ts_str = f"{s_now // 60}:{s_now % 60:02d}"
+
+        bits = [f"@ {ts_str} (tick {tk_now})"]
+        active_songs = [s for s in (tl_data.get("songs") or []) if s["start_tick"] <= tk_now <= s["end_tick"]]
+        if active_songs:
+            bits.append("♪ " + ", ".join(f"{s['name']} [{s['range_label']}]" for s in active_songs[:2]))
+        active_tl = [t for t in (tl_data.get("timelapses") or []) if t["start_tick"] <= tk_now <= t["end_tick"]]
+        if active_tl:
+            bits.append("⏩ " + active_tl[0]["label"])
+        tol = max(40, int(total_ticks * 0.02))
+        near_mk = [m for m in (tl_data.get("markers") or []) if abs(m["tick"] - tk_now) <= tol]
+        if near_mk:
+            bits.append("📍 " + near_mk[0]["title"])
+        near_cp = [c for c in (tl_data.get("captions") or []) if c["start_tick"] - tol <= tk_now <= c["end_tick"] + tol]
+        if near_cp:
+            bits.append(f"💬 \"{near_cp[0]['text'][:28]}\"")
+        near_kf = sum(1 for k in (tl_data.get("keyframes") or []) if abs(k["tick"] - tk_now) <= tol)
+        if near_kf:
+            bits.append(f"🎬 {near_kf} kf nearby")
+        hdr_var.set("  |  ".join(bits))
 
     def _mp_check_unlocked(self, action_desc: str = "change the sequence") -> bool:
         if self.mp_current and self.mp_current.get("locked"):

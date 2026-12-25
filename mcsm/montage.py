@@ -69,6 +69,9 @@ def load_export_config() -> dict:
         "auto_number": True,
         "auto_handoff_song": True,
         "auto_mark_exported": True,
+        "anti_gap_cuts": True,
+        "cut_warmup_frames": 10,
+        "export_dummy_frames": 0,
     }
     p = export_config_path()
     if os.path.isfile(p):
