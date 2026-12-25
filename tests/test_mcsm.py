@@ -8661,7 +8661,12 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             tmcpr += pkt_rec(300, 0x01, boat_body)
             tmcpr += pkt_rec(320, 0x64, m2f._encode_varint(8) + m2f._encode_varint(1) + m2f._encode_varint(7))
             tmcpr += pkt_rec(350, 0x2E, m2f._encode_varint(7) + struct.pack(">hhh?", 4096, 0, 0, True))
-            tmcpr += pkt_rec(350, 0x5C, m2f._encode_varint(7) + b"ENT_META_7")
+            # Initial spawn metadata (index 17 skin layers) + later pose delta (index 0)
+            tmcpr += pkt_rec(350, 0x5C, m2f._encode_varint(7) + b"\x11ENT_META_SKIN")
+            tmcpr += pkt_rec(360, 0x5C, m2f._encode_varint(7) + b"\x00ENT_META_POSE")
+            # Initial multi-slot armour SetEquipment (bit 7 set -> 0x82) followed by single-slot empty hand (0x00)
+            tmcpr += pkt_rec(350, 0x5F, m2f._encode_varint(7) + b"\x82ARMOUR_FULL_GEAR")
+            tmcpr += pkt_rec(370, 0x5F, m2f._encode_varint(7) + b"\x00HAND_EMPTY")
             # Emit several more big chunks across ticks to force >= 3 Flashback chunks
             for i in range(5):
                 tmcpr += pkt_rec(1000 + i * 500, 0x27, struct.pack(">ii", 10 + i, 20) + (b"B" * 350))
@@ -8707,7 +8712,12 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                         self.assertIn(b"PLAYER_ADD_PAYLOAD", snap_bytes)
                         self.assertIn(b"ACTIVE_CHUNK_34___", snap_bytes)
                         self.assertNotIn(b"FORGOTTEN_CHUNK_12", snap_bytes)
-                        self.assertIn(b"ENT_META_7", snap_bytes)
+                        self.assertIn(b"ENT_META_SKIN", snap_bytes)
+                        self.assertIn(b"ENT_META_POSE", snap_bytes)
+                        self.assertLess(snap_bytes.index(b"ENT_META_SKIN"), snap_bytes.index(b"ENT_META_POSE"))
+                        self.assertIn(b"ARMOUR_FULL_GEAR", snap_bytes)
+                        self.assertIn(b"HAND_EMPTY", snap_bytes)
+                        self.assertLess(snap_bytes.index(b"ARMOUR_FULL_GEAR"), snap_bytes.index(b"HAND_EMPTY"))
                         self.assertIn(b"\x64\x08\x01\x07", snap_bytes)
 
                     next_ticks = 0

@@ -330,8 +330,15 @@ def convert_mcpr_to_flashback(
         player_info_pkts: list[bytes] = []
         loaded_chunks: dict[tuple[int, int], bytes] = {}
         entity_spawn_pkts: dict[int, bytes] = {}
-        entity_meta_pkts: dict[int, bytes] = {}
-        entity_equip_pkts: dict[int, bytes] = {}
+        # Per-entity metadata history: eid -> {key: (seq, pkt)} where key=-1 is initial spawn metadata
+        # and key=first_entry_idx (0..254) is latest delta for that index (preserves skin layers, mob variants, pose).
+        entity_meta_pkts: dict[int, dict[int, tuple[int, bytes]]] = {}
+        # Per-entity equipment history:
+        #   entity_equip_slots[eid][slot] = (seq, pkt) for single-slot updates (bit 7 clear)
+        #   entity_equip_multi[eid]       = list[(seq, pkt)] for multi-slot updates (initial full gear + damage updates)
+        entity_equip_slots: dict[int, dict[int, tuple[int, bytes]]] = {}
+        entity_equip_multi: dict[int, list[tuple[int, bytes]]] = {}
+        state_seq = 0
         entity_passengers_pkts: dict[int, bytes] = {}
         vehicle_passengers: dict[int, list[int]] = {}
 
@@ -374,10 +381,24 @@ def convert_mcpr_to_flashback(
                 mv = _encode_move_entities_action(current_dim, set(entities.keys()), entities)
                 if mv:
                     buf += mv
-            for mpkt in entity_meta_pkts.values():
-                buf += b"\x01" + pack_u32(len(mpkt)) + mpkt
-            for epkt in entity_equip_pkts.values():
-                buf += b"\x01" + pack_u32(len(epkt)) + epkt
+            for meta_map in entity_meta_pkts.values():
+                seen_seq: set[int] = set()
+                for seq, mpkt in sorted(meta_map.values(), key=lambda x: x[0]):
+                    if seq not in seen_seq:
+                        seen_seq.add(seq)
+                        buf += b"\x01" + pack_u32(len(mpkt)) + mpkt
+            for eid in entity_spawn_pkts:
+                eq_items: list[tuple[int, bytes]] = []
+                ml = entity_equip_multi.get(eid)
+                if ml:
+                    eq_items.extend(ml)
+                sm = entity_equip_slots.get(eid)
+                if sm:
+                    eq_items.extend(sm.values())
+                if eq_items:
+                    eq_items.sort(key=lambda x: x[0])
+                    for _seq, epkt in eq_items:
+                        buf += b"\x01" + pack_u32(len(epkt)) + epkt
             for ppkt in entity_passengers_pkts.values():
                 buf += b"\x01" + pack_u32(len(ppkt)) + ppkt
             return buf
@@ -604,6 +625,9 @@ def convert_mcpr_to_flashback(
                             try:
                                 eid, q = _read_varint_pos(pkt, p_body)
                                 entity_spawn_pkts[eid] = pkt
+                                entity_meta_pkts.pop(eid, None)
+                                entity_equip_slots.pop(eid, None)
+                                entity_equip_multi.pop(eid, None)
                                 q += 16  # UUID
                                 _etype, q = _read_varint_pos(pkt, q)
                                 x, y, z, pb, yb, hyb = unpack_add_xyz(pkt, q)
@@ -622,16 +646,40 @@ def convert_mcpr_to_flashback(
                                 pass
                         elif pid == set_entity_data_pid:
                             try:
-                                eid, _q = _read_varint_pos(pkt, p_body)
-                                if eid in entity_spawn_pkts:
-                                    entity_meta_pkts[eid] = pkt
+                                eid, q = _read_varint_pos(pkt, p_body)
+                                if eid in entity_spawn_pkts and q < len(pkt):
+                                    state_seq += 1
+                                    first_idx = pkt[q]
+                                    mm = entity_meta_pkts.get(eid)
+                                    if mm is None:
+                                        mm = {-1: (state_seq, pkt)}
+                                        entity_meta_pkts[eid] = mm
+                                    mm[first_idx] = (state_seq, pkt)
                             except (struct.error, IndexError):
                                 pass
                         elif pid == set_equipment_pid:
                             try:
-                                eid, _q = _read_varint_pos(pkt, p_body)
-                                if eid in entity_spawn_pkts:
-                                    entity_equip_pkts[eid] = pkt
+                                eid, q = _read_varint_pos(pkt, p_body)
+                                if eid in entity_spawn_pkts and q < len(pkt):
+                                    state_seq += 1
+                                    sb = pkt[q]
+                                    if (sb & 0x80) == 0:
+                                        # Single-slot update: preserve per-slot without wiping armour slots!
+                                        sm = entity_equip_slots.get(eid)
+                                        if sm is None:
+                                            sm = {}
+                                            entity_equip_slots[eid] = sm
+                                        sm[sb & 0x7F] = (state_seq, pkt)
+                                    else:
+                                        # Multi-slot update (e.g. spawn full gear or armour durability update):
+                                        # keep first full packet + most recent 6 multi-slot packets in order.
+                                        ml = entity_equip_multi.get(eid)
+                                        if ml is None:
+                                            ml = []
+                                            entity_equip_multi[eid] = ml
+                                        ml.append((state_seq, pkt))
+                                        if len(ml) > 7:
+                                            del ml[1]
                             except (struct.error, IndexError):
                                 pass
                         elif pid == set_passengers_pid:
@@ -668,7 +716,8 @@ def convert_mcpr_to_flashback(
                                     dirty_entities.discard(eid)
                                     entity_spawn_pkts.pop(eid, None)
                                     entity_meta_pkts.pop(eid, None)
-                                    entity_equip_pkts.pop(eid, None)
+                                    entity_equip_slots.pop(eid, None)
+                                    entity_equip_multi.pop(eid, None)
                                     entity_passengers_pkts.pop(eid, None)
                                     vehicle_passengers.pop(eid, None)
                             except (struct.error, IndexError):
@@ -684,7 +733,8 @@ def convert_mcpr_to_flashback(
                             dirty_entities.clear()
                             entity_spawn_pkts.clear()
                             entity_meta_pkts.clear()
-                            entity_equip_pkts.clear()
+                            entity_equip_slots.clear()
+                            entity_equip_multi.clear()
                             entity_passengers_pkts.clear()
                             vehicle_passengers.clear()
 
