@@ -20,7 +20,8 @@
     "FlashbackTimelineOverlayMixin",
     "LocalTimeChristmasMixin",
     "ReplaySummaryMixin",
-    "SelectReplayScreenMixin"
+    "SelectReplayScreenMixin",
+    "SoundManagerTickMixin"
   ],
   "injectors": {
     "defaultRequire": 0

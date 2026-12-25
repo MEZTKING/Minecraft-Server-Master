@@ -16,10 +16,11 @@ import java.lang.reflect.Method;
  * </ul>
  */
 public final class ReplaySoundSync {
-    private static boolean wePausedSound = false;
+    private static volatile boolean wePausedSound = false;
     private static boolean lastPaused = false;
     private static boolean hadReplay = false;
     private static int lastTick = -1;
+    private static long lastTickNanos = 0L;
 
     private static boolean reflInit = false;
     private static Method mPauseAllExcept = null;
@@ -29,6 +30,15 @@ public final class ReplaySoundSync {
 
     private ReplaySoundSync() {}
 
+    /**
+     * Used by {@code SoundManagerTickMixin} to pass {@code paused = true} into {@code SoundManager.tick(boolean)}
+     * while Flashback is paused (just like vanilla Minecraft's Esc pause menu), preventing
+     * {@code SoundEngine.tickNonPaused()} from pruning paused jukebox/world channels.
+     */
+    public static boolean isWorldSoundPaused() {
+        return wePausedSound;
+    }
+
     public static void tick(boolean enabled) {
         boolean inReplay = FlashbackBridge.isReplayOpen() && !FlashbackBridge.isExporting();
         if (!enabled || !inReplay) {
@@ -37,27 +47,40 @@ public final class ReplaySoundSync {
             }
             hadReplay = false;
             lastTick = -1;
+            lastTickNanos = 0L;
             return;
         }
 
         boolean pausedNow = FlashbackBridge.isPaused();
         int curTick = FlashbackBridge.currentTick();
+        long now = System.nanoTime();
 
         if (!hadReplay) {
             hadReplay = true;
             lastPaused = pausedNow;
             lastTick = curTick;
+            lastTickNanos = now;
             if (pausedNow) {
                 pauseWorldSound();
             }
             return;
         }
 
-        // 1) Scrub / jump detection -> stop any stale Jukebox (RECORDS) stream from the old timestamp
-        if (lastTick >= 0 && Math.abs(curTick - lastTick) > 25) {
-            stopJukeboxRecords();
+        // 1) True user scrub detection -> stop stale Jukebox (RECORDS) ONLY on backward scrubs,
+        //    paused jumps (>60 ticks), or huge single-frame teleports (>250 ticks), NEVER on normal
+        //    forward playback, timelapses, or brief frame stalls!
+        long dtMs = (lastTickNanos > 0L) ? ((now - lastTickNanos) / 1_000_000L) : 0L;
+        if (lastTick >= 0) {
+            int delta = curTick - lastTick;
+            boolean backwardScrub = delta < -10;
+            boolean pausedScrub = pausedNow && Math.abs(delta) > 60;
+            boolean instantForwardTeleport = !pausedNow && dtMs < 400L && delta > 250;
+            if (backwardScrub || pausedScrub || instantForwardTeleport) {
+                stopJukeboxRecords();
+            }
         }
         lastTick = curTick;
+        lastTickNanos = now;
 
         // 2) Play <-> Pause transition -> freeze/resume Jukebox & world sound cleanly in sync!
         if (pausedNow != lastPaused) {
