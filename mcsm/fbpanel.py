@@ -1359,6 +1359,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "offset": float(mus.get("offset", 0.0)) if mus else None,
                 "added_at": added_at,
                 "captions": len(doc.get("captions") or []),
+                "markers": len(doc.get("markers") or []),
                 "groups": len(doc.get("groups") or []),
                 "events": len(doc.get("events") or []),
                 "moments": len(doc.get("moments") or []),

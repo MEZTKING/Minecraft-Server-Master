@@ -294,6 +294,7 @@ BUTTON_TIPS = {
     "🎬 Render Re-creation Clip (.mp4)": "Render a ready-to-edit 1080p H.264 MP4 re-creation clip with smooth Ken Burns motion, Minecraft event/chat overlay, and optional music.",
     "Copy /tp Command": "Copy the exact Minecraft teleport command (extracted from the closest backup's playerdata) to your clipboard.",
     "📍 View Markers": "Switch to the Markers tab pre-filtered to all timeline markers for the selected Flashback recording.",
+    "📊 Project Stats": "Open the Project Stats dashboard showing total keyframes (by type), shots breakdown, recordings, songs, captions, and markers across the entire project.",
     "▶ Open in Flashback @ Marker": "Open this recording directly inside Flashback and jump the playhead straight to this marker's exact timestamp!",
     "+ Add Marker…": "Add a new timeline marker (timestamp, category, title & note) to any Flashback recording — appears live on Flashback's timeline ruler too!",
     "✏ Edit Marker…": "Edit the selected timeline marker's timestamp, category/colour, title, or note.",
@@ -2566,7 +2567,8 @@ class App(ttk.Frame):
         tools = ttk.Frame(f)
         tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 2))
         ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 8))
-        ttk.Button(tools, text="📍 View Markers", command=self._vid_open_markers_tab).pack(side="left", padx=(0, 10))
+        ttk.Button(tools, text="📍 View Markers", command=self._vid_open_markers_tab).pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="📊 Project Stats", command=self._show_project_stats_dialog).pack(side="left", padx=(0, 10))
         ttk.Label(tools, text="Need Part 2/3 copies, Volume Equaliser, Lyric-Keyframe Sync, Add-on install or Join/Live Editor? See the 'Extra / Niche' tab.",
                   foreground="gray", font=("Segoe UI", 8)).pack(side="left")
         self.vid_info = None
@@ -3509,7 +3511,17 @@ class App(ttk.Frame):
                 yk = r.get("year") or "?"
                 by_yr[yk] = by_yr.get(yk, 0) + 1
             yr_summary = ", ".join(f"{k}: {by_yr[k]}" for k in sorted(by_yr.keys()))
-            self.vid_count_var.set(f"{len(filtered)}/{len(rows)} shown" + (f" ({yr_summary})" if yr_summary else ""))
+            tot_kf = sum(int(r.get("keyframes_total") or 0) for r in filtered)
+            tot_songs = sum(int(r.get("song_count") or (1 if r.get("has_music") else 0)) for r in filtered)
+            tot_caps = sum(int(r.get("captions") or 0) for r in filtered)
+            tot_mks = sum(int(r.get("markers") or 0) for r in filtered)
+            self.vid_count_var.set(
+                f"{len(filtered)}/{len(rows)} shown"
+                + (f" ({yr_summary})" if yr_summary else "")
+                + f"  ·  🎬 {tot_kf:,} kf  ·  ♪ {tot_songs} song(s)"
+                + (f"  ·  💬 {tot_caps} cap(s)" if tot_caps else "")
+                + (f"  ·  📍 {tot_mks} marker(s)" if tot_mks else "")
+            )
 
         if keep_uid and tree.exists(keep_uid):
             tree.selection_set(keep_uid)
@@ -10481,6 +10493,7 @@ class App(ttk.Frame):
         ttk.Button(bot, text="🛡 Copyright Test Plan", command=lambda: self._open_copyright_test_dialog(source="masterplan")).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="▶ Open in Flashback", command=self._mp_open_in_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📄 Export Shot Sheet…", command=self._mp_export_sheet).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="📊 Project Stats", command=self._show_project_stats_dialog).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="Refresh", command=self._mp_refresh_live).pack(side="left", padx=(0, 10))
         self.mp_status_var = tk.StringVar(value="")
         ttk.Label(bot, textvariable=self.mp_status_var, foreground="gray").pack(side="left", fill="x", expand=True)
@@ -10701,9 +10714,17 @@ class App(ttk.Frame):
             tree.see(valid_keep[0])
         lock_s = "🔒 LOCKED" if plan.get("locked") else (plan.get("group") or "Draft")
         warn_s = f" · ⚠ {tl['warnings_count']} check(s)" if tl["warnings_count"] else " · ✓ Clean"
+        sk = tl.get("shots_by_kind") or {}
+        kind_bits = []
+        for k_id, k_ic in (("existing_edit", "🎬"), ("moment", "⭐"), ("discord", "📸"), ("custom_shot", "🎥")):
+            if sk.get(k_id):
+                kind_bits.append(f"{k_ic}{sk[k_id]}")
+        kind_s = f" ({' '.join(kind_bits)})" if kind_bits else ""
+        kf_tot = int(tl.get("total_keyframes") or 0)
+        kf_s = f" · 🎬 {kf_tot:,} kf" if kf_tot else ""
         self.mp_summary_var.set(
-            f"{lock_s} · {len(acts_list)} act(s) · {tl['total_shots']} shots ({tl['exported_count']} done) · "
-            f"{tl['total_label']} · {len(tl['unique_songs'])} song(s){warn_s}"
+            f"{lock_s} · {len(acts_list)} act(s) · {tl['total_shots']} shots{kind_s} ({tl['exported_count']} done) · "
+            f"{tl['total_label']}{kf_s} · ♪ {len(tl['unique_songs'])} song(s){warn_s}"
         )
         self._mp_draw_arc()
         self._mp_on_select()
@@ -11070,6 +11091,152 @@ class App(ttk.Frame):
         if near_kf:
             bits.append(f"🎬 {near_kf} kf nearby")
         hdr_var.set("  |  ".join(bits))
+
+    def _show_project_stats_dialog(self) -> None:
+        """Display a full project-wide dashboard of total keyframes, shots, songs, captions & markers."""
+        from . import fbpanel, masterplan as mp_mod
+
+        panels = list(self.fb_panel_rows) if getattr(self, "fb_panel_rows", None) else fbpanel.list_panels()
+        all_plans = mp_mod.list_plans()
+
+        # Aggregate across ALL Flashback recordings on this PC
+        all_kf_total = 0
+        all_kf_by_type: dict[str, int] = {}
+        all_copies = 0
+        all_originals = 0
+        all_done_fb = 0
+        all_caps = 0
+        all_mks = 0
+        all_song_clips = 0
+        all_unique_songs: set[str] = set()
+        total_export_sec = 0.0
+
+        for r in panels:
+            if r.get("copy"):
+                all_copies += 1
+            else:
+                all_originals += 1
+            if str(r.get("status") or "").strip().lower() in ("done", "exported"):
+                all_done_fb += 1
+            all_kf_total += int(r.get("keyframes_total") or 0)
+            for kt, kc in (r.get("keyframes_by_type") or {}).items():
+                all_kf_by_type[kt] = all_kf_by_type.get(kt, 0) + int(kc or 0)
+            all_caps += int(r.get("captions") or 0)
+            all_mks += int(r.get("markers") or 0)
+            sd_list = r.get("songs_detail") or []
+            if sd_list:
+                all_song_clips += len(sd_list)
+                for sd in sd_list:
+                    sk = (sd.get("file") or sd.get("name") or "").strip().lower()
+                    if sk:
+                        all_unique_songs.add(sk)
+            elif r.get("has_music"):
+                all_song_clips += 1
+                if r.get("music_name"):
+                    all_unique_songs.add(str(r["music_name"]).strip().lower())
+            if r.get("export_sec"):
+                total_export_sec += float(r["export_sec"])
+
+        # Active Master Plan breakdown
+        cur_plan = getattr(self, "mp_current", None)
+        cur_tl = getattr(self, "mp_timeline", None) or (mp_mod.compute_timeline(cur_plan, panels=panels) if cur_plan else None)
+
+        win = tk.Toplevel(self.root)
+        win.title("Project Stats — Keyframes, Shots & Progress")
+        win.transient(self.root)
+        win.geometry("640x560")
+        pal = _DARK if _DARK_ACTIVE else _LIGHT
+        win.configure(bg=pal["bg"])
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(2, weight=1)
+
+        # Headline KPI strip
+        kpi = ttk.LabelFrame(frm, text="Entire Project Totals (All Flashback Recordings)", padding=(10, 6))
+        kpi.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(
+            kpi,
+            text=(
+                f"🎬 {all_kf_total:,} Total Keyframes   ·   "
+                f"🎞 {len(panels)} Recordings ({all_copies} Safe Copies, {all_originals} Originals, {all_done_fb} Done/Exported)\n"
+                f"♪ {len(all_unique_songs)} Unique Songs ({all_song_clips} placements)   ·   "
+                f"💬 {all_caps} Captions   ·   📍 {all_mks} Timeline Markers   ·   "
+                f"⏱ {mp_mod._fmt_mmss(total_export_sec)} set in Export In→Out"
+            ),
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor="w")
+
+        # Active Master Plan Shots Breakdown
+        mp_box = ttk.LabelFrame(
+            frm,
+            text=f"Master Plan Shots — {(cur_plan.get('name') if cur_plan else 'None')} ({len(all_plans)} total plans saved)",
+            padding=(10, 6),
+        )
+        mp_box.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        if cur_plan and cur_tl:
+            sk = cur_tl.get("shots_by_kind") or {}
+            ttk.Label(
+                mp_box,
+                text=(
+                    f"Total Shots: {cur_tl['total_shots']}  ({cur_tl['exported_count']} Done/Exported, "
+                    f"{cur_tl['total_shots'] - cur_tl['exported_count']} Remaining)  ·  "
+                    f"Runtime: {cur_tl['total_label']}  ·  "
+                    f"Keyframes in Plan: {int(cur_tl.get('total_keyframes') or 0):,}\n"
+                    f"Breakdown:  🎬 {sk.get('existing_edit', 0)} Flashback Edits   ·   "
+                    f"⭐ {sk.get('moment', 0)} Server Moments   ·   "
+                    f"📸 {sk.get('discord', 0)} Discord Shots   ·   "
+                    f"🎥 {sk.get('custom_shot', 0)} Custom Shots / Pans"
+                ),
+                font=("Segoe UI", 9),
+            ).pack(anchor="w")
+        else:
+            ttk.Label(mp_box, text="No Master Plan selected yet.").pack(anchor="w")
+
+        # Two side-by-side detail tables: Keyframes by Type + Top Edited Recordings
+        mid = ttk.Frame(frm)
+        mid.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        mid.columnconfigure(0, weight=1)
+        mid.columnconfigure(1, weight=2)
+        mid.rowconfigure(0, weight=1)
+
+        kf_box = ttk.LabelFrame(mid, text="Keyframes by Type", padding=(6, 4))
+        kf_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        kf_box.columnconfigure(0, weight=1)
+        kf_box.rowconfigure(0, weight=1)
+        kf_tree = ttk.Treeview(kf_box, columns=("type", "cnt"), show="headings", height=10)
+        kf_tree.heading("type", text="Keyframe Type")
+        kf_tree.heading("cnt", text="Count")
+        kf_tree.column("type", width=130, anchor="w")
+        kf_tree.column("cnt", width=65, anchor="e")
+        for kt, kc in sorted(all_kf_by_type.items(), key=lambda x: (-x[1], x[0])):
+            kf_tree.insert("", "end", values=(kt, f"{kc:,}"))
+        kf_tree.grid(row=0, column=0, sticky="nsew")
+
+        top_box = ttk.LabelFrame(mid, text="Most-Edited Recordings (by Keyframes)", padding=(6, 4))
+        top_box.grid(row=0, column=1, sticky="nsew")
+        top_box.columnconfigure(0, weight=1)
+        top_box.rowconfigure(0, weight=1)
+        top_tree = ttk.Treeview(top_box, columns=("rec", "kf", "songs", "exp"), show="headings", height=10)
+        top_tree.heading("rec", text="Recording")
+        top_tree.heading("kf", text="Keyframes")
+        top_tree.heading("songs", text="Songs")
+        top_tree.heading("exp", text="Export")
+        top_tree.column("rec", width=210, anchor="w")
+        top_tree.column("kf", width=66, anchor="e")
+        top_tree.column("songs", width=48, anchor="center")
+        top_tree.column("exp", width=55, anchor="e")
+        for r in sorted(panels, key=lambda x: int(x.get("keyframes_total") or 0), reverse=True)[:15]:
+            kft = int(r.get("keyframes_total") or 0)
+            if kft <= 0:
+                continue
+            scnt = int(r.get("song_count") or (1 if r.get("has_music") else 0))
+            top_tree.insert("", "end", values=(r.get("name") or r.get("uuid"), f"{kft:,}", scnt or "—", r.get("export_label") or "—"))
+        top_tree.grid(row=0, column=0, sticky="nsew")
+
+        ttk.Button(frm, text="Close", command=win.destroy).grid(row=3, column=0, sticky="e")
+        add_button_tips(win)
 
     def _mp_check_unlocked(self, action_desc: str = "change the sequence") -> bool:
         if self.mp_current and self.mp_current.get("locked"):

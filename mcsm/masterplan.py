@@ -1020,6 +1020,12 @@ def compute_timeline(
     blocked_count = 0
     unique_songs: list[str] = []
     seen_song_keys: set[str] = set()
+    total_keyframes = 0
+    keyframes_by_type: dict[str, int] = {}
+    shots_by_kind: dict[str, int] = {}
+    total_captions = 0
+    total_markers = 0
+    seen_panel_uids: set[str] = set()
 
     for idx_i, item in enumerate(plan.get("items") or [], 1):
         panel = _match_panel_for_item(item, p_rows, by_uid, by_name)
@@ -1183,6 +1189,18 @@ def compute_timeline(
         movie_cursor = m_end
 
         v_info = VIBE_ENERGY.get(item.get("vibe") or "adventure", VIBE_ENERGY["adventure"])
+        ikind = item.get("kind") or KIND_CUSTOM
+        shots_by_kind[ikind] = shots_by_kind.get(ikind, 0) + 1
+        if panel:
+            puid = str(panel.get("uuid") or "")
+            if not puid or puid not in seen_panel_uids:
+                if puid:
+                    seen_panel_uids.add(puid)
+                total_keyframes += int(panel.get("keyframes_total") or 0)
+                total_captions += int(panel.get("captions") or 0)
+                total_markers += int(panel.get("markers") or 0)
+                for k_lbl, k_cnt in (panel.get("keyframes_by_type") or {}).items():
+                    keyframes_by_type[k_lbl] = keyframes_by_type.get(k_lbl, 0) + int(k_cnt or 0)
         rows.append({
             "order": idx_i,
             "item": item,
@@ -1224,6 +1242,11 @@ def compute_timeline(
         "unique_songs": unique_songs,
         "warnings_count": warnings_total,
         "blocked_count": blocked_count,
+        "total_keyframes": total_keyframes,
+        "keyframes_by_type": keyframes_by_type,
+        "shots_by_kind": shots_by_kind,
+        "total_captions": total_captions,
+        "total_markers": total_markers,
     }
 
 
