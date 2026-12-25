@@ -47,6 +47,8 @@ public final class ExportHelper {
         public boolean auto_enable_music_tracks = true;
         public boolean timelapse_safe_music = true;
         public float timelapse_game_vol = 0.0f;
+        public boolean normalize_game_sfx = true; // dynamically normalize Minecraft SFX (footsteps/jukebox/explosions) independently of music
+        public float normal_game_vol = 0.65f;     // balanced Minecraft SFX level on normal (non-timelapse) exports (0..1.5)
         public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
         public boolean anti_gap_cuts = true;     // auto warmup frames on camera cuts/jumps + Fully Blocking chunks during export
         public boolean prewarm_chunks_live = true; // keep Nearby/Blocking chunk builds + jump pre-warm active during replay editing
@@ -70,6 +72,8 @@ public final class ExportHelper {
             if (bitrate_mbps < 5 || bitrate_mbps > 250) bitrate_mbps = 45;
             if (cut_warmup_frames < 0 || cut_warmup_frames > 30) cut_warmup_frames = 10;
             if (export_dummy_frames < 0 || export_dummy_frames > 12) export_dummy_frames = 0;
+            if (timelapse_game_vol < 0.0f || timelapse_game_vol > 2.0f) timelapse_game_vol = 0.0f;
+            if (normal_game_vol < 0.0f || normal_game_vol > 2.0f) normal_game_vol = 0.65f;
             if (christmas_chests == null) christmas_chests = "off";
             String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);
             if (!"off".equals(xc) && !"auto".equals(xc) && !"on".equals(xc)) xc = "off";

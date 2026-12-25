@@ -856,7 +856,26 @@ public final class AudioProcessor {
      *
      * @return {@code ""} on success, or an error description on failure.
      */
+    /** Dynamic normalization filter chain for Minecraft Game SFX (ignores silence < -40 dB, lifts footsteps/jukebox, tames explosions). */
+    private static String gameSfxFilterChain(float gameAudioVolume, boolean normalizeGameSfx) {
+        float vol = Math.max(0.0f, Math.min(2.0f, gameAudioVolume));
+        if (normalizeGameSfx) {
+            return String.format(java.util.Locale.ROOT,
+                    "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                            + "highpass=f=35,dynaudnorm=f=200:g=15:p=0.72:m=5.0:r=0.5:t=0.01,volume=%.3f[ga];",
+                    vol);
+        }
+        return String.format(java.util.Locale.ROOT,
+                "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%.3f[ga];",
+                vol);
+    }
+
     public static String muxRealTimeMusicOntoMp4(Path mp4Path, List<RealTimeTrack> tracks, float gameAudioVolume) {
+        return muxRealTimeMusicOntoMp4(mp4Path, tracks, gameAudioVolume, true);
+    }
+
+    public static String muxRealTimeMusicOntoMp4(Path mp4Path, List<RealTimeTrack> tracks,
+                                                 float gameAudioVolume, boolean normalizeGameSfx) {
         if (mp4Path == null || !Files.isRegularFile(mp4Path)) return "Exported MP4 not found";
         List<RealTimeTrack> valid = new java.util.ArrayList<>();
         if (tracks != null) {
@@ -888,9 +907,7 @@ public final class AudioProcessor {
             StringBuilder fc = new StringBuilder();
             List<String> mixLabels = new java.util.ArrayList<>();
             if (includeGame) {
-                fc.append(String.format(java.util.Locale.ROOT,
-                        "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%.3f[ga];",
-                        Math.max(0.0f, Math.min(2.0f, gameAudioVolume))));
+                fc.append(gameSfxFilterChain(gameAudioVolume, normalizeGameSfx));
                 mixLabels.add("[ga]");
             }
             for (int i = 0; i < valid.size(); i++) {
@@ -964,9 +981,60 @@ public final class AudioProcessor {
      *
      * @return {@code ""} on success, or an error description on failure.
      */
+    /** Normalizes pure Minecraft game audio in an exported MP4 (lossless video copy, 320k AAC). */
+    public static String normalizeMp4GameAudio(Path mp4Path, float gameAudioVolume) {
+        if (mp4Path == null || !Files.isRegularFile(mp4Path)) return "Exported MP4 not found";
+        String ffmpeg = findFfmpeg();
+        if (ffmpeg == null) return "ffmpeg not found for game audio normalization";
+        if (!mp4HasAudioStream(ffmpeg, mp4Path)) return "";
+
+        Path tmpOut = mp4Path.resolveSibling(mp4Path.getFileName().toString() + ".norm.mp4");
+        try {
+            float vol = Math.max(0.0f, Math.min(2.0f, gameAudioVolume));
+            String af = String.format(java.util.Locale.ROOT,
+                    "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                            + "highpass=f=35,dynaudnorm=f=200:g=15:p=0.72:m=5.0:r=0.5:t=0.01,"
+                            + "volume=%.3f,alimiter=limit=0.97",
+                    vol);
+            ProcessBuilder pb = new ProcessBuilder(
+                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", mp4Path.toAbsolutePath().toString(),
+                    "-map", "0:v:0", "-map", "0:a:0",
+                    "-c:v", "copy",
+                    "-af", af,
+                    "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
+                    "-movflags", "+faststart",
+                    tmpOut.toAbsolutePath().toString()
+            );
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            String errOut = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int code = proc.waitFor();
+            if (code != 0 || !Files.isRegularFile(tmpOut) || Files.size(tmpOut) < 4096L) {
+                try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+                return "Game SFX normalize failed (" + code + "): " + errOut.trim();
+            }
+            try {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Throwable ignored) {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return "";
+        } catch (Throwable t) {
+            try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+            return "Game SFX normalize error: " + t.getMessage();
+        }
+    }
+
     public static String concatSegmentsAndMuxMusic(List<Path> segmentMp4s, Path finalOutPath,
                                                    List<RealTimeTrack> tracks, float gameAudioVolume,
                                                    boolean recordAudio) {
+        return concatSegmentsAndMuxMusic(segmentMp4s, finalOutPath, tracks, gameAudioVolume, recordAudio, true);
+    }
+
+    public static String concatSegmentsAndMuxMusic(List<Path> segmentMp4s, Path finalOutPath,
+                                                   List<RealTimeTrack> tracks, float gameAudioVolume,
+                                                   boolean recordAudio, boolean normalizeGameSfx) {
         if (segmentMp4s == null || segmentMp4s.isEmpty() || finalOutPath == null) {
             return "No rendered segments to stitch";
         }
@@ -1007,10 +1075,29 @@ public final class AudioProcessor {
             cmd.add("-i"); cmd.add(listFile.toAbsolutePath().toString());
 
             if (validTracks.isEmpty()) {
-                // Pure lossless stitch (video + Flashback audio copied directly)
-                cmd.add("-c"); cmd.add("copy");
-                cmd.add("-movflags"); cmd.add("+faststart");
-                cmd.add(tmpOut.toAbsolutePath().toString());
+                boolean hasAud = recordAudio && mp4HasAudioStream(ffmpeg, segmentMp4s.get(0));
+                if (hasAud && normalizeGameSfx) {
+                    float vol = Math.max(0.0f, Math.min(2.0f, gameAudioVolume));
+                    String af = String.format(java.util.Locale.ROOT,
+                            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                                    + "highpass=f=35,dynaudnorm=f=200:g=15:p=0.72:m=5.0:r=0.5:t=0.01,"
+                                    + "volume=%.3f,alimiter=limit=0.97", vol);
+                    cmd.add("-map"); cmd.add("0:v:0");
+                    cmd.add("-map"); cmd.add("0:a:0");
+                    cmd.add("-c:v"); cmd.add("copy");
+                    cmd.add("-af"); cmd.add(af);
+                    cmd.add("-c:a"); cmd.add("aac");
+                    cmd.add("-b:a"); cmd.add("320k");
+                    cmd.add("-ar"); cmd.add("48000");
+                    cmd.add("-ac"); cmd.add("2");
+                    cmd.add("-movflags"); cmd.add("+faststart");
+                    cmd.add(tmpOut.toAbsolutePath().toString());
+                } else {
+                    // Pure lossless stitch (video + Flashback audio copied directly)
+                    cmd.add("-c"); cmd.add("copy");
+                    cmd.add("-movflags"); cmd.add("+faststart");
+                    cmd.add(tmpOut.toAbsolutePath().toString());
+                }
             } else {
                 for (RealTimeTrack rt : validTracks) {
                     cmd.add("-i"); cmd.add(rt.wavPath.toAbsolutePath().toString());
@@ -1021,9 +1108,7 @@ public final class AudioProcessor {
                 StringBuilder fc = new StringBuilder();
                 List<String> mixLabels = new java.util.ArrayList<>();
                 if (includeGame) {
-                    fc.append(String.format(java.util.Locale.ROOT,
-                            "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%.3f[ga];",
-                            Math.max(0.0f, Math.min(2.0f, gameAudioVolume))));
+                    fc.append(gameSfxFilterChain(gameAudioVolume, normalizeGameSfx));
                     mixLabels.add("[ga]");
                 }
                 for (int i = 0; i < validTracks.size(); i++) {

@@ -64,6 +64,8 @@ public final class ExportCutWarmup {
     private static List<AudioProcessor.RealTimeTrack> jobRealTimeTracks = Collections.emptyList();
     private static Path jobOutputPath = null;
     private static float jobTimelapseGameVol = 0.0f;
+    private static boolean jobNormalizeGameSfx = true;
+    private static boolean jobNormalizeOnly = false;
 
     private ExportCutWarmup() {}
 
@@ -79,6 +81,8 @@ public final class ExportCutWarmup {
         jobRealTimeTracks = Collections.emptyList();
         jobOutputPath = null;
         jobTimelapseGameVol = 0.0f;
+        jobNormalizeGameSfx = true;
+        jobNormalizeOnly = false;
 
         try {
             // When CutManager's Smart Multi-Segment Export is running, it renders kept segments cleanly
@@ -93,14 +97,25 @@ public final class ExportCutWarmup {
             Object es = invokeObj(settings, "editorState");
 
             ExportHelper.Config cfg = ExportHelper.loadConfig();
-            if (!recordAudio || !cfg.timelapse_safe_music || outPath == null) return;
+            if (!recordAudio || outPath == null) return;
 
             SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
-            if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
-
+            boolean hasSongs = doc != null && doc.songs != null && !doc.songs.isEmpty();
             boolean hasTl = (es != null && FlashbackBridge.hasTimelapseOrSpeedKeyframesOnState(es))
                     || FlashbackBridge.hasTimelapseOrSpeedKeyframes();
-            if (!hasTl) return;
+
+            boolean want1xTimelapseMux = hasTl && cfg.timelapse_safe_music && hasSongs;
+            boolean wantIndependentNormMux = cfg.normalize_game_sfx && hasSongs;
+            if (!want1xTimelapseMux && !wantIndependentNormMux) {
+                if (cfg.normalize_game_sfx) {
+                    // Pure Minecraft audio clip (no MCSM songs): normalize Game SFX cleanly after export!
+                    jobOutputPath = outPath;
+                    jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
+                    jobNormalizeGameSfx = true;
+                    jobNormalizeOnly = true;
+                }
+                return;
+            }
 
             double expStartVidSec = FlashbackBridge.videoSecondsAt(startTick);
             double expEndVidSec = endTick > startTick ? FlashbackBridge.videoSecondsAt(endTick) : Double.POSITIVE_INFINITY;
@@ -138,14 +153,21 @@ public final class ExportCutWarmup {
                 FlashbackBridge.stopFlashbackAudio();
                 jobRealTimeTracks = built;
                 jobOutputPath = outPath;
-                jobTimelapseGameVol = cfg.timelapse_game_vol;
+                jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
+                jobNormalizeGameSfx = cfg.normalize_game_sfx;
+                jobNormalizeOnly = false;
+            } else if (cfg.normalize_game_sfx) {
+                jobOutputPath = outPath;
+                jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
+                jobNormalizeGameSfx = true;
+                jobNormalizeOnly = true;
             }
         } catch (Throwable ignored) {}
     }
 
     /**
      * Called at {@code ExportJob.run()} RETURN once Flashback has finished writing and closing the MP4.
-     * Restores muted timeline tracks and losslessly muxes the untouched 1.0x real-time music onto the MP4.
+     * Restores muted timeline tracks and losslessly muxes untouched 1.0x music + normalized Game SFX.
      */
     public static void onExportJobFinish(Object exportJob) {
         final Object es = jobSettingsEditorState;
@@ -154,12 +176,15 @@ public final class ExportCutWarmup {
         final List<AudioProcessor.RealTimeTrack> rt = jobRealTimeTracks;
         final Path outPath = jobOutputPath;
         final float gameVol = jobTimelapseGameVol;
+        final boolean normSfx = jobNormalizeGameSfx;
+        final boolean normOnly = jobNormalizeOnly;
 
         jobSettingsEditorState = null;
         jobMutedSettingsTracks = Collections.emptyList();
         jobMutedLiveTracks = Collections.emptyList();
         jobRealTimeTracks = Collections.emptyList();
         jobOutputPath = null;
+        jobNormalizeOnly = false;
 
         try {
             if (es != null && !mutedS.isEmpty()) {
@@ -170,7 +195,7 @@ public final class ExportCutWarmup {
             }
         } catch (Throwable ignored) {}
 
-        if (outPath == null || rt.isEmpty()) return;
+        if (outPath == null || (rt.isEmpty() && !normOnly)) return;
 
         MUX_WORKER.execute(() -> {
             try {
@@ -181,15 +206,25 @@ public final class ExportCutWarmup {
                 }
                 if (!Files.isRegularFile(outPath) || Files.size(outPath) < 4096L) return;
                 Thread.sleep(200L);
-                String err = AudioProcessor.muxRealTimeMusicOntoMp4(outPath, rt, gameVol);
-                if (err.isEmpty()) {
-                    McsmPanel.postExportToast(
-                            "1x Timelapse-Safe music muxed onto " + outPath.getFileName() + " (0 speed-up!)", false);
+                if (normOnly) {
+                    String err = AudioProcessor.normalizeMp4GameAudio(outPath, gameVol);
+                    if (err.isEmpty()) {
+                        McsmPanel.postExportToast("Normalized Minecraft SFX in " + outPath.getFileName() + "!", false);
+                    } else {
+                        McsmPanel.postExportToast("Game SFX normalize warning: " + err, true);
+                    }
                 } else {
-                    McsmPanel.postExportToast("1x music mux warning: " + err, true);
+                    String err = AudioProcessor.muxRealTimeMusicOntoMp4(outPath, rt, gameVol, normSfx);
+                    if (err.isEmpty()) {
+                        McsmPanel.postExportToast(
+                                (normSfx ? "1x music + balanced Minecraft SFX muxed onto " : "1x music muxed onto ")
+                                        + outPath.getFileName() + "!", false);
+                    } else {
+                        McsmPanel.postExportToast("1x music mux warning: " + err, true);
+                    }
                 }
             } catch (Throwable t) {
-                McsmPanel.postExportToast("1x music mux error: " + t.getMessage(), true);
+                McsmPanel.postExportToast("Post-export audio error: " + t.getMessage(), true);
             }
         });
     }

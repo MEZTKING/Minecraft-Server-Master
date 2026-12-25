@@ -50,6 +50,7 @@ public final class CutManager {
         final boolean markSidecar;
         final boolean recordAudio;
         final float gameVol;
+        final boolean normalizeGameSfx;
         int currentSegIdx = 0;
         boolean sawRunning = false;
         boolean muxing = false;
@@ -59,7 +60,7 @@ public final class CutManager {
         SmartExportSession(SidecarData.PanelDoc doc, ExportHelper.Config cfg, Path finalOutPath,
                            Path tempDir, List<int[]> segments, List<Path> segFiles,
                            List<AudioProcessor.RealTimeTrack> rtTracks, List<String> mutedTracks,
-                           boolean markSidecar, boolean recordAudio, float gameVol) {
+                           boolean markSidecar, boolean recordAudio, float gameVol, boolean normalizeGameSfx) {
             this.doc = doc;
             this.cfg = cfg;
             this.finalOutPath = finalOutPath;
@@ -71,6 +72,7 @@ public final class CutManager {
             this.markSidecar = markSidecar;
             this.recordAudio = recordAudio;
             this.gameVol = gameVol;
+            this.normalizeGameSfx = normalizeGameSfx;
         }
     }
 
@@ -305,11 +307,11 @@ public final class CutManager {
         }
 
         boolean hasTl = FlashbackBridge.hasTimelapseOrSpeedKeyframes();
-        float gameVol = rtTracks.isEmpty() ? 1.0f : (hasTl ? cfg.timelapse_game_vol : 1.0f);
+        float gameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
 
         SmartExportSession sess = new SmartExportSession(
                 doc, cfg, outPath, tempDir, segs, segFiles, rtTracks, muted,
-                markSidecar, cfg.record_audio, gameVol);
+                markSidecar, cfg.record_audio, gameVol, cfg.normalize_game_sfx);
         activeSession = sess;
 
         String err = launchSegment(sess, 0);
@@ -408,7 +410,8 @@ public final class CutManager {
                 // Brief settle for final MP4 handle release on Windows
                 Thread.sleep(250L);
                 String err = AudioProcessor.concatSegmentsAndMuxMusic(
-                        sess.segFiles, sess.finalOutPath, sess.rtTracks, sess.gameVol, sess.recordAudio);
+                        sess.segFiles, sess.finalOutPath, sess.rtTracks,
+                        sess.gameVol, sess.recordAudio, sess.normalizeGameSfx);
                 Minecraft.getInstance().execute(() -> {
                     cleanupSession(sess, true);
                     if (err.isEmpty()) {

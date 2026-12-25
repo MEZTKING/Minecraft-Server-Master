@@ -5214,6 +5214,28 @@ public final class McsmPanel {
             ExportHelper.saveConfig(cfg);
         }
 
+        if (cfg.record_audio) {
+            if (ImGuiBridge.checkbox("Normalize Minecraft SFX (balance footsteps/jukebox/explosions)##exp_norm_sfx", cfg.normalize_game_sfx)) {
+                cfg.normalize_game_sfx = !cfg.normalize_game_sfx;
+                ExportHelper.saveConfig(cfg);
+            }
+            ImGuiBridge.tooltip("Runs smooth dynamic normalization (high-pass + dynaudnorm, silence-safe) on Minecraft's game audio independently of your music so footsteps & jukeboxes are clear and explosions never clip.");
+            if (cfg.normalize_game_sfx) {
+                ImGuiBridge.textColored(0.75f, 0.88f, 1.0f, 1.0f, "  Normal Game SFX level:");
+                float[] ngOpts = {0.0f, 0.35f, 0.65f, 1.0f};
+                String[] ngLbls = {"Mute 0%", "35%", "65%", "100%"};
+                for (int ni = 0; ni < ngOpts.length; ni++) {
+                    ImGuiBridge.sameLine();
+                    boolean nsel = Math.abs(cfg.normal_game_vol - ngOpts[ni]) < 0.06f;
+                    String nl = (nsel ? "[" + ngLbls[ni] + "]" : ngLbls[ni]) + "##exp_ngv_" + ni;
+                    if (ImGuiBridge.smallButton(nl)) {
+                        cfg.normal_game_vol = ngOpts[ni];
+                        ExportHelper.saveConfig(cfg);
+                    }
+                }
+            }
+        }
+
         boolean hasTimeWarp = FlashbackBridge.hasTimelapseOrSpeedKeyframes();
         java.util.List<FlashbackBridge.TimelapseSpan> expTimelapses = FlashbackBridge.listTimelapses();
         if (hasMcsmSongs || hasTimeWarp) {
