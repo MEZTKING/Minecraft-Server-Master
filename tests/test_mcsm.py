@@ -7803,6 +7803,34 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertIn("Intro pan", md_txt)
             self.assertTrue(fbpanel.delete_marker(tmp, "uid-abc", m2["id"]))
             self.assertEqual(len(fbpanel.read_panel(tmp, "uid-abc")["markers"]), 1)
+
+            # Verify scan_all_markers discovers both MCSM markers and native zip markers + year filter
+            replays_dir = os.path.join(tmp, "replays")
+            os.makedirs(replays_dir, exist_ok=True)
+            zpath = os.path.join(replays_dir, "2025-05-01--12-00-00.zip")
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("metadata.json", json.dumps({
+                    "uuid": "uid-abc",
+                    "name": "2025-05-01 Test",
+                    "total_ticks": 3000,
+                    "markers": {"2400": {"colour": 0x55FF55, "description": "Native zip marker"}},
+                }))
+            scanned = fbpanel.scan_all_markers(
+                year="2025",
+                include_native=True,
+                flashback_dirs=[{"path": tmp, "name": "Flashback 1.21.5", "mc": "1.21.5"}],
+            )
+            titles = [m["title"] for m in scanned]
+            self.assertIn("Bridge explosion", titles)
+            self.assertIn("Native zip marker", titles)
+            self.assertEqual(
+                fbpanel.scan_all_markers(
+                    year="2026",
+                    include_native=True,
+                    flashback_dirs=[{"path": tmp, "name": "Flashback 1.21.5", "mc": "1.21.5"}],
+                ),
+                [],
+            )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -2755,24 +2755,30 @@ def _read_native_zip_markers(zip_path: str) -> list[dict]:
     return out
 
 
-def scan_all_markers(year: str | None = None, include_native: bool = True) -> list[dict]:
+def scan_all_markers(
+    year: str | None = None,
+    include_native: bool = True,
+    flashback_dirs: list[dict] | list[str] | None = None,
+) -> list[dict]:
     """Scan every Flashback instance and return all timeline markers organized with replay metadata."""
-    panels = scan_panels()
+    panels = list_panels(flashback_dirs)
     yr_filter = str(year).strip() if year and str(year).strip() not in ("", "All years", "All") else ""
     out: list[dict] = []
 
     for p in panels:
         fb_dir = p.get("flashback") or ""
-        uid = p.get("uid") or ""
+        uid = p.get("uuid") or p.get("uid") or ""
         rname = p.get("name") or p.get("file") or uid
         rfile = p.get("file") or ""
         inst = p.get("instance") or ""
-        date_str = str(p.get("date") or "")
-        yr = date_str[:4] if len(date_str) >= 4 and date_str[:4].isdigit() else ""
+        date_str = str(p.get("date_label") or p.get("date") or "")
+        yr = str(p.get("year") or "").strip()
+        if not yr and len(date_str) >= 4 and date_str[:4].isdigit():
+            yr = date_str[:4]
         if yr_filter and yr != yr_filter:
             continue
         seq = int(p.get("seq_order") or 0)
-        is_copy = bool(p.get("is_copy"))
+        is_copy = bool(p.get("copy") or p.get("is_copy"))
         doc = read_panel(fb_dir, uid) if (fb_dir and uid) else {}
         mcsm_ticks: set[int] = set()
 

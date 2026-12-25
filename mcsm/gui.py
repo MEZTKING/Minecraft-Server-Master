@@ -14008,7 +14008,7 @@ class App(ttk.Frame):
 
     def _mk_add_dialog(self) -> None:
         from . import fbpanel as _fbp
-        panels = _fbp.scan_panels()
+        panels = _fbp.list_panels()
         if not panels:
             messagebox.showinfo(APP_NAME, "No Flashback recordings found yet.")
             return
@@ -14046,7 +14046,7 @@ class App(ttk.Frame):
             labels = []
             default_lbl = ""
             for p in panels:
-                lbl = f"{p.get('date') or 'Undated'} — {p.get('name') or p.get('file')} ({p.get('instance') or ''})"
+                lbl = f"{p.get('date_label') or p.get('date') or 'Undated'} — {p.get('name') or p.get('file')} ({p.get('instance') or ''})"
                 rec_map[lbl] = p
                 labels.append(lbl)
                 if preselect_rec and preselect_rec != "All recordings" and (p.get("name") == preselect_rec or p.get("file") == preselect_rec):
@@ -14100,7 +14100,7 @@ class App(ttk.Frame):
                 if not p:
                     return
                 fb_dir = p.get("flashback") or ""
-                uid = p.get("uid") or ""
+                uid = p.get("uuid") or p.get("uid") or ""
                 rname = p.get("name") or ""
                 rfile = p.get("file") or ""
                 mid = ""
