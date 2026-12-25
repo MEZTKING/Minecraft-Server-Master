@@ -10016,5 +10016,16 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertIn("Far Horizons", yt["text"])
             self.assertIn("Blocked Anthem", yt["text"])
             self.assertEqual(yt["song_count"], 2)
+
+            # 5. Act Breakdown summary (songs used, shots range, movie %, copyright status)
+            tl = mp_mod.compute_timeline(plan, panels=[], cpy_db=cpy_db)
+            act1 = mp_mod.summarize_act(tl, "Act I: Beginning")
+            self.assertEqual(act1["shot_count"], 2)
+            self.assertEqual(act1["shots_range_label"], "#01–#02")
+            self.assertEqual(act1["song_count"], 1)
+            self.assertEqual(act1["songs"][0]["song_name"], "Far Horizons")
+            self.assertEqual(act1["songs"][0]["shots_label"], "#01–#02")
+            self.assertEqual(act1["songs"][0]["copyright_status"], cpy.STATUS_SAFE)
+            self.assertGreater(act1["movie_pct"], 50.0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

@@ -10483,12 +10483,14 @@ class App(ttk.Frame):
         tree.bind("<Button-3>", self._mp_context_menu)
         self.mp_tree = tree
 
-        # Row 5: Live selected-shot details & warnings
-        det = ttk.LabelFrame(f, text="Selected Shot Details & Continuity Check", padding=(8, 4))
+        # Row 5: Live selected-shot / selected-Act details & warnings
+        det = ttk.LabelFrame(f, text="Selected Shot / Act Details & Continuity Check", padding=(8, 4))
         det.grid(row=5, column=0, sticky="ew", pady=(0, 6))
         det.columnconfigure(0, weight=1)
-        self.mp_detail_var = tk.StringVar(value="Select any shot above to see exact movie timestamps, song continuity, camera notes, and warnings.")
-        ttk.Label(det, textvariable=self.mp_detail_var, wraplength=1120).grid(row=0, column=0, sticky="w")
+        self.mp_detail_var = tk.StringVar(value="Select any shot or Act header above to see exact movie timestamps, songs used, keyframes, camera notes, and warnings.")
+        ttk.Label(det, textvariable=self.mp_detail_var, wraplength=1040, justify="left").grid(row=0, column=0, sticky="w")
+        self.mp_act_detail_btn = ttk.Button(det, text="🔍 Full Act Breakdown…", command=self._mp_show_act_details_dialog)
+        self.mp_act_detail_btn.grid(row=0, column=1, sticky="ne", padx=(8, 0))
 
         # Row 6: Fixed-Order Sync & Export Footer
         bot = ttk.Frame(f)
@@ -10869,13 +10871,55 @@ class App(ttk.Frame):
         sel = self.mp_tree.selection()
         if sel and sel[0].startswith("__act__::"):
             act_nm = self._mp_selected_act()
-            rows_in = [r for r in ((self.mp_timeline or {}).get("rows") or []) if (r["item"].get("act") or "").strip() == act_nm]
-            tot_s = sum(float(r.get("effective_dur") or 0.0) for r in rows_in)
             from . import masterplan as mp_mod
-            self.mp_detail_var.set(
-                f"Act / Chapter: {act_nm}  —  {len(rows_in)} shot(s), {mp_mod._fmt_mmss(tot_s)} total.\n"
-                "Tip: Double-click this Act header (or click '✏ Rename Act…') to rename it, or right-click to move the whole Act up/down or pick a song for it."
-            )
+            info = mp_mod.summarize_act(self.mp_timeline, act_nm)
+
+            # Line 1: Timing, shot range, completion, date span
+            hdr_bits = [
+                f"📁 {act_nm}",
+                f"{info['shot_count']} shot(s) ({info['shots_range_label']})",
+                f"Movie @ {info['movie_range_label']} ({info['total_label']} · {info['movie_pct']:.1f}% of movie)",
+                f"Progress: {info['done_count']}/{info['shot_count']} done"
+                + (f" ({info['editing_count']} editing, {info['planned_count']} planned)" if info["shot_count"] > info["done_count"] else " ✅"),
+            ]
+            if info["date_range"]:
+                hdr_bits.append(f"Dates: {info['date_range']}")
+
+            # Line 2: Every song used in this Act (with spans, shot numbers & YouTube verdicts)
+            if info["songs"]:
+                song_bits = []
+                for si, s in enumerate(info["songs"], 1):
+                    sp = f" [{', '.join(s['split_ranges'][:2])}]" if s.get("split_ranges") else ""
+                    song_bits.append(f"{si}. {s['song_name']}{sp} ({s['shots_label']} · {s['total_label']} · {s['copyright_label']})")
+                song_line = f"♪ Songs Used ({info['song_count']}): " + "  •  ".join(song_bits)
+                if info["unassigned_song_shots"]:
+                    song_line += f"  •  ⚠ {info['unassigned_song_shots']} shot(s) without music"
+            else:
+                song_line = "♪ Songs Used: None assigned yet — right-click this Act to pick/suggest a song!"
+
+            # Line 3: Types, keyframes, markers, captions, vibes, instances, warnings
+            meta_bits = []
+            if info["kinds"]:
+                meta_bits.append("Types: " + ", ".join(f"{cnt} {k}" for k, cnt in info["kinds"]))
+            if info["total_keyframes"] > 0:
+                kf_top = ", ".join(f"{k} {v}" for k, v in sorted(info["keyframes_by_type"].items(), key=lambda kv: -kv[1])[:4])
+                meta_bits.append(f"🎬 {info['total_keyframes']} kf" + (f" ({kf_top})" if kf_top else ""))
+            if info["total_markers"] or info["total_captions"]:
+                meta_bits.append(f"📍 {info['total_markers']} markers · 💬 {info['total_captions']} captions")
+            if info["vibes"]:
+                meta_bits.append("Vibes: " + ", ".join(f"{v} ({c})" for v, c in info["vibes"][:4]))
+            if info["instances"]:
+                meta_bits.append("Instances: " + ", ".join(info["instances"]))
+            if info["warnings"]:
+                meta_bits.append(f"⚠ {len(info['warnings'])} check(s)")
+            else:
+                meta_bits.append("✅ 0 checks")
+
+            self.mp_detail_var.set("  |  ".join(hdr_bits) + "\n" + song_line + "\n" + "  |  ".join(meta_bits))
+            self._mp_draw_arc()
+            if hasattr(self, "mp_rec_canvas"):
+                self._mp_rec_tl_data = None
+                self._draw_act_mini_timeline(self.mp_rec_canvas, info, self.mp_rec_hdr_var)
             return
         idx, r = self._mp_selected_row()
         if r is None:
@@ -10932,6 +10976,221 @@ class App(ttk.Frame):
                     "(open in Flashback or link a recording to inspect its internal timeline here)."
                 ),
             )
+
+    def _draw_act_mini_timeline(self, cv: tk.Canvas, act_info: dict, hdr_var: tk.StringVar | None = None) -> None:
+        """Render a crisp 2-track visual timeline for a selected Act (Track 1: Shots, Track 2: Songs used)."""
+        if not cv or not cv.winfo_exists():
+            return
+        from . import masterplan as mp_mod
+        cv.delete("all")
+        w = max(320, cv.winfo_width())
+        h = max(78, cv.winfo_height())
+        rows = act_info.get("rows") or []
+        songs = act_info.get("songs") or []
+        if not rows:
+            if hdr_var is not None:
+                hdr_var.set(f"Act Overview: {act_info.get('act_name')} — empty Act (no shots yet)")
+            cv.create_text(w // 2, h // 2, text="Empty Act — add shots or drag/move shots into this Act.", fill="#8b949e", font=("Segoe UI", 9))
+            return
+
+        if hdr_var is not None:
+            hdr_var.set(
+                f"Act Timeline: {act_info['act_name']}  |  {act_info['movie_range_label']} ({act_info['total_label']})  ·  "
+                f"{act_info['shot_count']} shot(s)  ·  ♪ {act_info['song_count']} song(s)  ·  "
+                f"🎬 {act_info['total_keyframes']} kf  ·  📍 {act_info['total_markers']} markers  ·  💬 {act_info['total_captions']} captions"
+            )
+
+        left_pad = 78
+        right_pad = 10
+        usable_w = max(120, w - left_pad - right_pad)
+        t_start = float(act_info.get("movie_start_sec") or 0.0)
+        t_end = max(t_start + 1.0, float(act_info.get("movie_end_sec") or (t_start + 1.0)))
+        span = t_end - t_start
+
+        def sx(sec: float) -> float:
+            return left_pad + max(0.0, min(1.0, (sec - t_start) / span)) * usable_w
+
+        bands = [
+            ("🎞 Shots", 15, 45, "#161d2c"),
+            ("♪ Songs", 46, h - 2, "#121826"),
+        ]
+        for lbl, y0, y1, bgc in bands:
+            cv.create_rectangle(0, y0, w, y1, fill=bgc, outline="")
+            cv.create_line(0, y0, w, y0, fill="#243044")
+            cv.create_text(6, (y0 + y1) / 2, anchor="w", text=lbl, fill="#94a3b8", font=("Segoe UI", 7, "bold"))
+        cv.create_line(left_pad, 0, left_pad, h, fill="#334155")
+
+        for step in range(5):
+            sec_v = t_start + span * step / 4.0
+            xx = sx(sec_v)
+            cv.create_line(xx, 10, xx, h, fill="#1f2937")
+            anc = "w" if step == 0 else ("e" if step == 4 else "center")
+            cv.create_text(xx, 7, anchor=anc, text=mp_mod._fmt_mmss(sec_v), fill="#64748b", font=("Segoe UI", 7))
+
+        # Track 1: Shots color-coded by vibe
+        for r in rows:
+            x0 = sx(float(r.get("movie_start_sec") or t_start))
+            x1 = sx(float(r.get("movie_end_sec") or t_start))
+            if x1 - x0 < 5:
+                x1 = min(w - right_pad, x0 + 5)
+            col = r.get("vibe_color") or "#3b82f6"
+            cv.create_rectangle(x0, 18, x1, 42, fill=col, outline="#0f172a", width=1)
+            bw = x1 - x0
+            if bw >= 26:
+                lbl = f"#{r['order']:02d}" + (f" {(r['item'].get('title') or '')[:int(bw // 7)]}" if bw >= 68 else "")
+                cv.create_text(x0 + 4, 30, anchor="w", text=lbl, fill="#ffffff", font=("Segoe UI", 7, "bold"))
+
+        # Track 2: Songs used across this Act
+        song_palette = ("#059669", "#2563eb", "#7c3aed", "#d97706", "#db2777", "#0891b2")
+        yt_dot_col = {"safe": "#22c55e", "claimed": "#f59e0b", "region_blocked": "#fb923c", "blocked": "#ef4444"}
+        if not songs:
+            cv.create_text(left_pad + 8, (46 + h) / 2, anchor="w", text="(no songs assigned in this Act yet)", fill="#64748b", font=("Segoe UI", 8, "italic"))
+        for idx, s in enumerate(songs):
+            x0 = sx(float(s.get("movie_start_sec") or t_start))
+            x1 = sx(float(s.get("movie_end_sec") or t_end))
+            if x1 - x0 < 10:
+                x1 = min(w - right_pad, x0 + 10)
+            col = "#dc2626" if s.get("copyright_status") == "blocked" else song_palette[idx % len(song_palette)]
+            cv.create_rectangle(x0, 49, x1, h - 5, fill=col, outline="#e2e8f0", width=1)
+            dot_c = yt_dot_col.get(s.get("copyright_status") or "", "#94a3b8")
+            cy = (49 + h - 5) / 2
+            cv.create_oval(x0 + 4, cy - 3, x0 + 10, cy + 3, fill=dot_c, outline="")
+            bw = x1 - x0
+            if bw >= 42:
+                max_ch = max(4, int((bw - 18) // 6))
+                cv.create_text(x0 + 14, cy, anchor="w", text=s["song_name"][:max_ch], fill="#ffffff", font=("Segoe UI", 7, "bold"))
+
+    def _mp_show_act_details_dialog(self, act_name: str | None = None) -> None:
+        from . import masterplan as mp_mod
+        act_nm = (act_name or self._mp_selected_act() or "").strip()
+        if not act_nm:
+            messagebox.showinfo(APP_NAME, "Select an Act header (or any shot inside an Act) first.")
+            return
+        info = mp_mod.summarize_act(self.mp_timeline, act_nm)
+
+        win = tk.Toplevel(self)
+        win.title(f"Act Breakdown — {act_nm}")
+        win.geometry("980x640")
+        win.transient(self.winfo_toplevel())
+
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        frm.rowconfigure(2, weight=1)
+        frm.rowconfigure(4, weight=2)
+
+        # Summary Card
+        top = ttk.LabelFrame(frm, text=f"📁 {act_nm}", padding=(10, 6))
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        kf_detail = ", ".join(f"{k}: {v}" for k, v in sorted(info["keyframes_by_type"].items(), key=lambda kv: -kv[1])) or "None yet"
+        vibe_detail = ", ".join(f"{v} ({c})" for v, c in info["vibes"]) or "—"
+        kind_detail = ", ".join(f"{c} {k}" for k, c in info["kinds"]) or "—"
+        summary_lines = [
+            f"Shots: {info['shot_count']} ({info['shots_range_label']})   ·   Movie @ {info['movie_range_label']} ({info['total_label']} — {info['movie_pct']:.1f}% of movie)   ·   Progress: {info['done_count']}/{info['shot_count']} done ({info['exported_count']} exported, {info['editing_count']} editing, {info['planned_count']} planned)",
+            f"Dates: {info['date_range'] or 'Undated'}   ·   Instances: {', '.join(info['instances']) or '—'}   ·   Types: {kind_detail}",
+            f"Keyframes: {info['total_keyframes']} ({kf_detail})   ·   Markers: {info['total_markers']}   ·   Captions: {info['total_captions']}   ·   Vibes: {vibe_detail}",
+        ]
+        ttk.Label(top, text="\n".join(summary_lines), justify="left", wraplength=920).pack(anchor="w")
+
+        # Songs Used Section
+        ttk.Label(
+            frm,
+            text=f"🎵 Songs Used in This Act ({info['song_count']} unique"
+                 + (f", ⚠ {info['unassigned_song_shots']} shot(s) without music" if info["unassigned_song_shots"] else "")
+                 + ")",
+            font=("Segoe UI", 9, "bold"),
+        ).grid(row=1, column=0, sticky="w", pady=(2, 3))
+
+        swrap = ttk.Frame(frm)
+        swrap.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        swrap.columnconfigure(0, weight=1)
+        swrap.rowconfigure(0, weight=1)
+        stree = ttk.Treeview(swrap, columns=("song", "shots", "splits", "dur", "movie", "yt", "file"), show="headings", height=5)
+        for cid, hd, w in (
+            ("song", "Song", 210),
+            ("shots", "Shots", 85),
+            ("splits", "Song Split(s)", 135),
+            ("dur", "Total Len", 68),
+            ("movie", "Movie @", 90),
+            ("yt", "YouTube", 110),
+            ("file", "File Path", 230),
+        ):
+            stree.heading(cid, text=hd)
+            stree.column(cid, width=w, stretch=(cid in ("song", "file")))
+        for s in info["songs"]:
+            stree.insert("", "end", values=(
+                s["song_name"],
+                s["shots_label"],
+                ", ".join(s["split_ranges"]) or "—",
+                s["total_label"],
+                s["movie_range_label"],
+                s["copyright_label"],
+                s["song_file"] or "(not linked on disk)",
+            ))
+        stree.grid(row=0, column=0, sticky="nsew")
+        ssb = ttk.Scrollbar(swrap, orient="vertical", command=stree.yview)
+        ssb.grid(row=0, column=1, sticky="ns")
+        stree.configure(yscrollcommand=ssb.set)
+
+        # Shots in Act Section
+        ttk.Label(frm, text=f"🎞 Shots in This Act ({info['shot_count']})", font=("Segoe UI", 9, "bold")).grid(row=3, column=0, sticky="w", pady=(2, 3))
+        rwrap = ttk.Frame(frm)
+        rwrap.grid(row=4, column=0, sticky="nsew", pady=(0, 8))
+        rwrap.columnconfigure(0, weight=1)
+        rwrap.rowconfigure(0, weight=1)
+        rtree = ttk.Treeview(rwrap, columns=("num", "movie", "type", "title", "vibe", "len", "song", "kf", "status", "warn"), show="headings", height=8)
+        for cid, hd, w in (
+            ("num", "#", 40),
+            ("movie", "Movie @", 85),
+            ("type", "Type", 92),
+            ("title", "Shot / Moment", 210),
+            ("vibe", "Vibe", 85),
+            ("len", "Len", 52),
+            ("song", "Song & Split", 170),
+            ("kf", "KF", 44),
+            ("status", "Status", 95),
+            ("warn", "Checks", 110),
+        ):
+            rtree.heading(cid, text=hd)
+            rtree.column(cid, width=w, stretch=(cid in ("title", "song", "warn")))
+        for r in info["rows"]:
+            it = r["item"]
+            panel = r.get("panel") or {}
+            rtree.insert("", "end", values=(
+                f"#{r['order']:02d}",
+                r["movie_range_label"],
+                r["kind_label"],
+                it.get("title") or "",
+                r["vibe_badge"],
+                mp_mod._fmt_mmss(r["effective_dur"]),
+                r.get("song_col_label") or r.get("song_name") or "—",
+                str(panel.get("keyframes_total") or 0) if panel else "—",
+                r["live_status"],
+                "; ".join(r.get("warnings") or []) or "✅ OK",
+            ))
+        rtree.grid(row=0, column=0, sticky="nsew")
+        rsb = ttk.Scrollbar(rwrap, orient="vertical", command=rtree.yview)
+        rsb.grid(row=0, column=1, sticky="ns")
+        rtree.configure(yscrollcommand=rsb.set)
+
+        # Bottom Actions
+        bot = ttk.Frame(frm)
+        bot.grid(row=5, column=0, sticky="ew")
+
+        def _copy_summary():
+            lines = [f"=== {act_nm} ==="] + summary_lines + ["", "Songs Used:"]
+            for si, s in enumerate(info["songs"], 1):
+                lines.append(f"  {si}. {s['song_name']} | Shots {s['shots_label']} | {s['movie_range_label']} ({s['total_label']}) | {s['copyright_label']}")
+            lines += ["", "Shots:"]
+            for r in info["rows"]:
+                lines.append(f"  #{r['order']:02d} [{r['movie_range_label']}] {r['item'].get('title')} — {r.get('song_col_label') or r.get('song_name') or 'No song'}")
+            win.clipboard_clear()
+            win.clipboard_append("\n".join(lines))
+
+        ttk.Button(bot, text="🎵 Pick / Change Song for Act…", command=lambda: (win.destroy(), self._mp_pick_song(target_act=act_nm))).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="📋 Copy Act Breakdown", command=_copy_summary).pack(side="left", padx=(0, 6))
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right")
+        self._style_toplevel(win)
 
     def _draw_recording_timeline(
         self,
@@ -12844,6 +13103,8 @@ class App(ttk.Frame):
         menu = tk.Menu(self.root, tearoff=0)
         if iid and iid.startswith("__act__::"):
             act_nm = self._mp_selected_act()
+            menu.add_command(label="🔍 Full Act Breakdown (Songs, Shots & Stats)…", command=lambda: self._mp_show_act_details_dialog(act_nm))
+            menu.add_separator()
             menu.add_command(label="🎵 Pick / Suggest Song for Entire Act…", command=lambda: self._mp_pick_song(target_act=act_nm))
             menu.add_command(label="🗑 Clear Song from Entire Act", command=lambda: self._mp_clear_song(target_act=act_nm))
             menu.add_separator()

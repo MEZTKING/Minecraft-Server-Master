@@ -2490,3 +2490,204 @@ def generate_youtube_description(
         "song_count": len(credits),
         "flagged_credits": flagged_credits,
     }
+
+
+def _fmt_shot_orders(orders: list[int]) -> str:
+    if not orders:
+        return "—"
+    s = sorted(set(int(x) for x in orders))
+    ranges: list[str] = []
+    start = prev = s[0]
+    for x in s[1:]:
+        if x == prev + 1:
+            prev = x
+        else:
+            ranges.append(f"#{start:02d}" if start == prev else f"#{start:02d}–#{prev:02d}")
+            start = prev = x
+    ranges.append(f"#{start:02d}" if start == prev else f"#{start:02d}–#{prev:02d}")
+    return ", ".join(ranges)
+
+
+def summarize_act(timeline: dict | None, act_name: str) -> dict:
+    """Compute a complete, detailed breakdown for a single Act / Chapter from *compute_timeline()*."""
+    tl = timeline or {}
+    all_rows = tl.get("rows") or []
+    target = str(act_name or "").strip()
+    rows_in = [r for r in all_rows if (r["item"].get("act") or "").strip() == target]
+    total_movie_sec = float(tl.get("total_sec") or 0.0)
+
+    total_sec = sum(float(r.get("effective_dur") or 0.0) for r in rows_in)
+    m_start = float(rows_in[0].get("movie_start_sec") or 0.0) if rows_in else 0.0
+    m_end = float(rows_in[-1].get("movie_end_sec") or (m_start + total_sec)) if rows_in else 0.0
+    movie_pct = round((total_sec / total_movie_sec) * 100.0, 1) if total_movie_sec > 0 else 0.0
+
+    done_count = 0
+    exported_count = 0
+    editing_count = 0
+    planned_count = 0
+    unassigned_song_shots = 0
+
+    total_keyframes = 0
+    keyframes_by_type: dict[str, int] = {}
+    total_captions = 0
+    total_markers = 0
+
+    vibe_counts: dict[str, int] = {}
+    kind_counts: dict[str, int] = {}
+    dates: list[str] = []
+    instances: set[str] = set()
+    warnings_list: list[dict] = []
+
+    # Aggregate EVERY song used in this Act (including multi-song Flashback recordings!)
+    songs_map: dict[str, dict] = {}
+    songs_order: list[str] = []
+
+    def _add_song_entry(
+        skey: str, sname: str, sfile: str, c_stat: str, c_lbl: str,
+        order_n: int, shot_m0: float, shot_m1: float, shot_dur: float, split_lbl: str,
+    ) -> None:
+        k = (skey or sname.lower()).strip()
+        if not k:
+            return
+        if k not in songs_map:
+            songs_order.append(k)
+            songs_map[k] = {
+                "song_key": k,
+                "song_name": sname or os.path.basename(sfile) or "Unknown Song",
+                "song_file": sfile,
+                "copyright_status": c_stat,
+                "copyright_label": c_lbl or "Untested",
+                "shot_orders": [],
+                "movie_start_sec": shot_m0,
+                "movie_end_sec": shot_m1,
+                "total_sec": 0.0,
+                "split_ranges": [],
+            }
+        ent = songs_map[k]
+        if order_n not in ent["shot_orders"]:
+            ent["shot_orders"].append(order_n)
+        ent["movie_start_sec"] = min(ent["movie_start_sec"], shot_m0)
+        ent["movie_end_sec"] = max(ent["movie_end_sec"], shot_m1)
+        ent["total_sec"] += max(0.0, shot_dur)
+        if sfile and not ent["song_file"]:
+            ent["song_file"] = sfile
+        if split_lbl and split_lbl not in ("—", "") and split_lbl not in ent["split_ranges"]:
+            ent["split_ranges"].append(split_lbl)
+        # Keep strictest copyright verdict if same song appears with differing info
+        prio = {"blocked": 4, "region_blocked": 3, "claimed": 2, "safe": 1, "": 0}
+        if prio.get(c_stat, 0) > prio.get(ent["copyright_status"], 0):
+            ent["copyright_status"] = c_stat
+            ent["copyright_label"] = c_lbl or ent["copyright_label"]
+
+    for r in rows_in:
+        it = r["item"]
+        panel = r.get("panel") or {}
+        ord_n = int(r.get("order") or 0)
+        eff_dur = float(r.get("effective_dur") or 0.0)
+        r_m0 = float(r.get("movie_start_sec") or 0.0)
+        r_m1 = float(r.get("movie_end_sec") or (r_m0 + eff_dur))
+
+        st_low = str(r.get("live_status") or "").lower()
+        if it.get("done") or "done" in st_low or "exported" in st_low:
+            done_count += 1
+        if "exported" in st_low or (panel.get("exported_file") and os.path.isfile(str(panel.get("exported_file")))):
+            exported_count += 1
+        if "editing" in st_low or "in flashback" in st_low:
+            editing_count += 1
+        elif not (it.get("done") or "done" in st_low or "exported" in st_low):
+            planned_count += 1
+
+        vb = str(r.get("vibe_badge") or it.get("vibe") or "Adventure")
+        vibe_counts[vb] = vibe_counts.get(vb, 0) + 1
+        kd = str(r.get("kind_label") or "Shot")
+        kind_counts[kd] = kind_counts.get(kd, 0) + 1
+
+        dt = str(panel.get("date_label") or it.get("date") or "").strip()
+        if dt and len(dt) >= 10 and dt[:4].isdigit():
+            dates.append(dt[:10])
+        inst = str(panel.get("instance") or it.get("instance") or "").strip()
+        if inst:
+            instances.add(inst)
+
+        if panel:
+            total_keyframes += int(panel.get("keyframes_total") or 0)
+            total_captions += int(panel.get("captions") or 0)
+            total_markers += int(panel.get("markers") or 0)
+            for k_lbl, k_cnt in (panel.get("keyframes_by_type") or {}).items():
+                keyframes_by_type[k_lbl] = keyframes_by_type.get(k_lbl, 0) + int(k_cnt or 0)
+
+        all_s = r.get("all_songs") or []
+        if all_s:
+            for asi in all_s:
+                _add_song_entry(
+                    str(asi.get("song_key") or ""),
+                    str(asi.get("song_name") or ""),
+                    str(asi.get("song_file") or ""),
+                    str(asi.get("copyright_status") or ""),
+                    str(asi.get("copyright_label") or "Untested"),
+                    ord_n, r_m0, r_m1,
+                    float(asi.get("dur_sec") or eff_dur),
+                    str(asi.get("range_label") or ""),
+                )
+        elif r.get("song_name") or r.get("song_file"):
+            _add_song_entry(
+                str(r.get("song_key") or ""),
+                str(r.get("song_name") or ""),
+                str(r.get("song_file") or ""),
+                str(r.get("copyright_status") or ""),
+                str(r.get("copyright_label") or "Untested"),
+                ord_n, r_m0, r_m1, eff_dur,
+                str(r.get("song_part_label") or ""),
+            )
+        else:
+            unassigned_song_shots += 1
+
+        for w in (r.get("warnings") or []):
+            warnings_list.append({"order": ord_n, "title": it.get("title") or f"Shot #{ord_n}", "message": str(w)})
+
+    songs_out: list[dict] = []
+    for k in songs_order:
+        ent = songs_map[k]
+        ent["shots_label"] = _fmt_shot_orders(ent["shot_orders"])
+        ent["shot_count"] = len(ent["shot_orders"])
+        ent["movie_range_label"] = f"{_fmt_mmss(ent['movie_start_sec'])}–{_fmt_mmss(ent['movie_end_sec'])}"
+        ent["total_label"] = _fmt_mmss(ent["total_sec"])
+        songs_out.append(ent)
+
+    dates_sorted = sorted(set(dates))
+    date_range = (
+        f"{dates_sorted[0]} → {dates_sorted[-1]}"
+        if len(dates_sorted) > 1
+        else (dates_sorted[0] if dates_sorted else "")
+    )
+
+    return {
+        "act_name": target,
+        "shot_count": len(rows_in),
+        "first_order": int(rows_in[0]["order"]) if rows_in else 0,
+        "last_order": int(rows_in[-1]["order"]) if rows_in else 0,
+        "shots_range_label": _fmt_shot_orders([int(r["order"]) for r in rows_in]),
+        "movie_start_sec": round(m_start, 1),
+        "movie_end_sec": round(m_end, 1),
+        "movie_range_label": f"{_fmt_mmss(m_start)}–{_fmt_mmss(m_end)}" if rows_in else "—",
+        "total_sec": round(total_sec, 1),
+        "total_label": _fmt_mmss(total_sec),
+        "movie_pct": movie_pct,
+        "done_count": done_count,
+        "exported_count": exported_count,
+        "editing_count": editing_count,
+        "planned_count": planned_count,
+        "songs": songs_out,
+        "song_count": len(songs_out),
+        "unassigned_song_shots": unassigned_song_shots,
+        "total_keyframes": total_keyframes,
+        "keyframes_by_type": keyframes_by_type,
+        "total_captions": total_captions,
+        "total_markers": total_markers,
+        "vibes": sorted(vibe_counts.items(), key=lambda kv: (-kv[1], kv[0])),
+        "kinds": sorted(kind_counts.items(), key=lambda kv: (-kv[1], kv[0])),
+        "date_range": date_range,
+        "instances": sorted(instances),
+        "warnings": warnings_list,
+        "rows": rows_in,
+    }
