@@ -8654,9 +8654,12 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             tmcpr += pkt_rec(200, 0x27, chunk_3_4)
             # ChunkPos long = (z << 32) | (x & 0xffffffff) -> big-endian (cz=2, cx=1)
             tmcpr += pkt_rec(250, 0x21, struct.pack(">ii", 2, 1))
-            # Spawn entity 7 and move it
+            # Spawn entity 7 (player) + entity 8 (boat), move boat, mount player into boat (SetPassengers 0x64)
             add_body = m2f._encode_varint(7) + b"\x00" * 16 + m2f._encode_varint(148) + struct.pack(">dddbbb", 10.0, 64.0, -5.0, 0, 0, 0)
+            boat_body = m2f._encode_varint(8) + b"\x01" * 16 + m2f._encode_varint(14) + struct.pack(">dddbbb", 50.0, 63.0, 20.0, 0, 0, 0)
             tmcpr += pkt_rec(300, 0x01, add_body)
+            tmcpr += pkt_rec(300, 0x01, boat_body)
+            tmcpr += pkt_rec(320, 0x64, m2f._encode_varint(8) + m2f._encode_varint(1) + m2f._encode_varint(7))
             tmcpr += pkt_rec(350, 0x2E, m2f._encode_varint(7) + struct.pack(">hhh?", 4096, 0, 0, True))
             tmcpr += pkt_rec(350, 0x5C, m2f._encode_varint(7) + b"ENT_META_7")
             # Emit several more big chunks across ticks to force >= 3 Flashback chunks
@@ -8700,11 +8703,12 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                     self.assertEqual(pos, snap_end)
 
                     if idx >= 1:
-                        # Continuation chunk snapshot must include active state and omit forgotten chunk (1, 2)
+                        # Continuation chunk snapshot must include active state, boat passengers, and omit forgotten chunk (1, 2)
                         self.assertIn(b"PLAYER_ADD_PAYLOAD", snap_bytes)
                         self.assertIn(b"ACTIVE_CHUNK_34___", snap_bytes)
                         self.assertNotIn(b"FORGOTTEN_CHUNK_12", snap_bytes)
                         self.assertIn(b"ENT_META_7", snap_bytes)
+                        self.assertIn(b"\x64\x08\x01\x07", snap_bytes)
 
                     next_ticks = 0
                     while pos < len(raw):

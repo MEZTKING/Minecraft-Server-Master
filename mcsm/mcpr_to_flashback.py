@@ -76,6 +76,7 @@ PROTOCOL_SPECS: dict[int, dict] = {
         "rotate_head_pid": 0x4C,
         "set_entity_data_pid": 0x5C,
         "set_equipment_pid": 0x5F,
+        "set_passengers_pid": 0x64,
         "set_time_pid": 0x6A,
     },
 }
@@ -298,6 +299,7 @@ def convert_mcpr_to_flashback(
     player_info_pid = spec.get("player_info_update_pid", -1)
     set_entity_data_pid = spec.get("set_entity_data_pid", -1)
     set_equipment_pid = spec.get("set_equipment_pid", -1)
+    set_passengers_pid = spec.get("set_passengers_pid", -1)
     set_time_pid = spec.get("set_time_pid", -1)
 
     max_end_ms = int(round(max_end_sec * 1000)) if (max_end_sec is not None and max_end_sec > 0) else None
@@ -330,6 +332,8 @@ def convert_mcpr_to_flashback(
         entity_spawn_pkts: dict[int, bytes] = {}
         entity_meta_pkts: dict[int, bytes] = {}
         entity_equip_pkts: dict[int, bytes] = {}
+        entity_passengers_pkts: dict[int, bytes] = {}
+        vehicle_passengers: dict[int, list[int]] = {}
 
         def _write_chunk_file(idx_num: int, snap_payload: bytes | bytearray, src_tmp: str, dur_ticks: int) -> None:
             cname = f"c{idx_num}.flashback"
@@ -357,6 +361,15 @@ def convert_mcpr_to_flashback(
                 buf += b"\x01" + pack_u32(len(cpkt)) + cpkt
             for spkt in entity_spawn_pkts.values():
                 buf += b"\x01" + pack_u32(len(spkt)) + spkt
+            # Keep riding passengers (boats, minecarts, horses) synced to their vehicle's current position!
+            for veh_id, pax_ids in vehicle_passengers.items():
+                veh_ent = entities.get(veh_id)
+                if veh_ent is None:
+                    continue
+                for pax_id in pax_ids:
+                    pax_ent = entities.get(pax_id)
+                    if pax_ent is not None:
+                        pax_ent[0], pax_ent[1], pax_ent[2] = veh_ent[0], veh_ent[1], veh_ent[2]
             if entities:
                 mv = _encode_move_entities_action(current_dim, set(entities.keys()), entities)
                 if mv:
@@ -365,6 +378,8 @@ def convert_mcpr_to_flashback(
                 buf += b"\x01" + pack_u32(len(mpkt)) + mpkt
             for epkt in entity_equip_pkts.values():
                 buf += b"\x01" + pack_u32(len(epkt)) + epkt
+            for ppkt in entity_passengers_pkts.values():
+                buf += b"\x01" + pack_u32(len(ppkt)) + ppkt
             return buf
 
         state = "LOGIN"
@@ -619,6 +634,22 @@ def convert_mcpr_to_flashback(
                                     entity_equip_pkts[eid] = pkt
                             except (struct.error, IndexError):
                                 pass
+                        elif pid == set_passengers_pid:
+                            try:
+                                veh_id, q = _read_varint_pos(pkt, p_body)
+                                pcnt, q = _read_varint_pos(pkt, q)
+                                p_ids: list[int] = []
+                                for _ in range(pcnt):
+                                    pid_ent, q = _read_varint_pos(pkt, q)
+                                    p_ids.append(pid_ent)
+                                if p_ids and veh_id in entity_spawn_pkts:
+                                    entity_passengers_pkts[veh_id] = pkt
+                                    vehicle_passengers[veh_id] = p_ids
+                                else:
+                                    entity_passengers_pkts.pop(veh_id, None)
+                                    vehicle_passengers.pop(veh_id, None)
+                            except (struct.error, IndexError):
+                                pass
                         elif pid == rotate_head_pid:
                             try:
                                 eid, q = _read_varint_pos(pkt, p_body)
@@ -638,6 +669,8 @@ def convert_mcpr_to_flashback(
                                     entity_spawn_pkts.pop(eid, None)
                                     entity_meta_pkts.pop(eid, None)
                                     entity_equip_pkts.pop(eid, None)
+                                    entity_passengers_pkts.pop(eid, None)
+                                    vehicle_passengers.pop(eid, None)
                             except (struct.error, IndexError):
                                 pass
                         elif pid == respawn_pid:
@@ -652,6 +685,8 @@ def convert_mcpr_to_flashback(
                             entity_spawn_pkts.clear()
                             entity_meta_pkts.clear()
                             entity_equip_pkts.clear()
+                            entity_passengers_pkts.clear()
+                            vehicle_passengers.clear()
 
                         if in_snapshot:
                             # The very first Play packet (Login / JoinGame 0x2b) finishes the initial snapshot.

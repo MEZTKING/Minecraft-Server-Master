@@ -66,7 +66,8 @@ import java.util.regex.Pattern;
  * the request fails with a message instead of the game crashing.
  */
 public class McsmLink implements ClientModInitializer {
-    static final String VERSION = "0.8.33";
+    static final String VERSION = FabricLoader.getInstance().getModContainer("mcsm-link")
+            .map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("0.8.38");
     static String token;
     static int port = -1;
     static final SecureRandom RANDOM = new SecureRandom();

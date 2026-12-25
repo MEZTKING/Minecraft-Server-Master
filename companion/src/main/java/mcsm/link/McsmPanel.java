@@ -3743,6 +3743,11 @@ public final class McsmPanel {
                     String pathStr = wav.toAbsolutePath().toString();
                     net.minecraft.client.Minecraft.getInstance().execute(() -> {
                         String err = FlashbackBridge.putAudioOnTrack(track, pathStr, targetTick, false);
+                        if (err.isEmpty() && live1xPreviewOn) {
+                            ensureLive1xTracksMuted(doc);
+                            MusicPlayer.invalidateCachedFile(pathStr);
+                            MusicPlayer.preloadAll(collectSongWavs(doc));
+                        }
                         timelineAudioMsg = err.isEmpty()
                                 ? String.format(Locale.ROOT, "Re-attached rest @ %s on SAME track '%s' at %s!",
                                         fmtSecDec(rest.offset), track, fmtTick(targetTick))
@@ -3974,16 +3979,20 @@ public final class McsmPanel {
                 net.minecraft.client.Minecraft.getInstance().execute(() -> {
                     m.timeline_file = pathStr;
                     TimelineMusicOverlay.invalidateDurationCache(pathStr);
-                    if (live1xPreviewOn) {
-                        MusicPlayer.stopAndUnload();
-                        MusicPlayer.preload(pathStr);
-                    }
+                    MusicPlayer.invalidateCachedFile(pathStr);
                     WorldCaptionManager.saveNow();
                     String err = keepExistingTicks
                             ? FlashbackBridge.updateAudioPathOnTrack(track, pathStr)
                             : FlashbackBridge.putAudioOnTrack(track, pathStr, tick, replaceMcsm);
                     if (err.isEmpty()) {
                         autoResyncSongLyrics(doc, m);
+                        if (live1xPreviewOn) {
+                            // CRITICAL: Immediately mute the newly added/updated Flashback audio track
+                            // so Flashback + 1x Preview NEVER play double audio!
+                            ensureLive1xTracksMuted(doc);
+                            live1xLastModCount = Integer.MIN_VALUE;
+                            MusicPlayer.preloadAll(collectSongWavs(doc));
+                        }
                     }
                     timelineAudioMsg = err.isEmpty()
                             ? (keepExistingTicks ? "Updated '" + track + "' (waveform & export updated!)" : ("Placed '" + track + "' at tick " + tick))
@@ -4275,6 +4284,33 @@ public final class McsmPanel {
                 }
             }
         }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.button("Cut / Skip Section (No Blur)##tl_skip")) {
+            if (tlStartTick < 0 || tlEndTick < 0) {
+                tlStatusIsError = true;
+                tlStatusMsg = "Scrub to start -> click 'Set TL Start', scrub to end -> click 'Set TL End' first!";
+            } else {
+                String serr = FlashbackBridge.addSkipCutSpan(tlStartTick, tlEndTick);
+                if (!serr.isEmpty()) {
+                    tlStatusIsError = true;
+                    tlStatusMsg = serr;
+                } else {
+                    boolean hasAnySong = doc != null && doc.songs != null && !doc.songs.isEmpty();
+                    if (hasAnySong && !live1xPreviewOn) {
+                        startLive1xPreview(doc);
+                    } else if (live1xPreviewOn) {
+                        live1xLastModCount = Integer.MIN_VALUE;
+                    }
+                    tlStatusIsError = false;
+                    tlStatusMsg = String.format(Locale.ROOT, "Added instant Skip / Cut (%s -> %s)! Skips section cleanly with 1.0x music intact.",
+                            fmtTick(tlStartTick), fmtTick(tlEndTick));
+                    camKeyToast = tlStatusMsg;
+                    camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
+                    tlStartTick = -1;
+                    tlEndTick = -1;
+                }
+            }
+        }
 
         java.util.List<FlashbackBridge.TimelapseSpan> spans = FlashbackBridge.listTimelapses();
         if (!spans.isEmpty()) {
@@ -4290,11 +4326,16 @@ public final class McsmPanel {
             }
             for (int i = 0; i < spans.size(); i++) {
                 FlashbackBridge.TimelapseSpan sp = spans.get(i);
-                boolean isFake1x = !sp.isSoft && sp.speedFactor >= 0.95 && sp.speedFactor <= 1.05;
-                String spdInfo = sp.isSoft
-                        ? String.format(Locale.ROOT, "%.1fx peak | %s", sp.peakSpeedFactor, sp.styleNote)
-                        : String.format(Locale.ROOT, "%.1fx", sp.speedFactor);
-                ImGuiBridge.text(String.format(Locale.ROOT, "  #%d  %s -> %s  (%.1fs => %.1fs | %s)",
+                boolean isSkip = !sp.isSoft && sp.outputTicks <= 2;
+                boolean isFake1x = !isSkip && !sp.isSoft && sp.speedFactor >= 0.95 && sp.speedFactor <= 1.05;
+                String spdInfo = isSkip
+                        ? "SKIP / JUMP CUT"
+                        : (sp.isSoft
+                            ? String.format(Locale.ROOT, "%.1fx peak | %s", sp.peakSpeedFactor, sp.styleNote)
+                            : String.format(Locale.ROOT, "%.1fx", sp.speedFactor));
+                ImGuiBridge.text(String.format(Locale.ROOT,
+                        isSkip ? "  #%d  %s -> %s  [SKIP %.1fs | instant cut]"
+                               : "  #%d  %s -> %s  (%.1fs => %.1fs | %s)",
                         i + 1, fmtTick(sp.startTick), fmtTick(sp.endTick), sp.replaySec, sp.outputSec, spdInfo));
                 if (isFake1x) {
                     ImGuiBridge.sameLine();
@@ -4442,8 +4483,17 @@ public final class McsmPanel {
             }
             if (live1xPreviewOn) {
                 ImGuiBridge.sameLine();
-                ImGuiBridge.textColored(0.45f, 0.95f, 0.60f, 1.0f,
-                        "PLAYING AT 1.0x EXPORT SPEED — press P to preview! (" + MusicPlayer.getStatusText() + ")");
+                String engTxt = MusicPlayer.getEngineSummary(doc.songs.size());
+                boolean engOk = MusicPlayer.isEngineWarm();
+                ImGuiBridge.textColored(engOk ? 0.45f : 1.0f, engOk ? 0.95f : 0.82f, engOk ? 0.60f : 0.35f, 1.0f,
+                        engTxt + " (" + MusicPlayer.getStatusText() + ")");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Reload Sound##tl_reload_snd")) {
+                    ensureLive1xTracksMuted(doc);
+                    MusicPlayer.resetAndReload(collectSongWavs(doc));
+                    camKeyToast = "Sound Engine reloaded & primed all " + doc.songs.size() + " track(s) into RAM!";
+                    camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                }
             }
             SidecarData.MusicConfig selSong = findSelectedSong(doc.songs);
             if (selSong != null) {
@@ -5255,7 +5305,19 @@ public final class McsmPanel {
         ImGuiBridge.separator();
     }
 
-    private static void startLive1xPreview(SidecarData.PanelDoc doc) {
+    private static java.util.List<String> collectSongWavs(SidecarData.PanelDoc doc) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (doc == null || doc.songs == null) return out;
+        for (SidecarData.MusicConfig s : doc.songs) {
+            if (s == null) continue;
+            String wav = (s.timeline_file != null && !s.timeline_file.isBlank()) ? s.timeline_file
+                    : ((s.wav != null && !s.wav.isBlank()) ? s.wav : s.file);
+            if (wav != null && !wav.isBlank()) out.add(wav);
+        }
+        return out;
+    }
+
+    private static void ensureLive1xTracksMuted(SidecarData.PanelDoc doc) {
         if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
         java.util.List<String> trackNames = new java.util.ArrayList<>();
         for (SidecarData.MusicConfig s : doc.songs) {
@@ -5263,21 +5325,28 @@ public final class McsmPanel {
             String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
             trackNames.add(tr);
         }
+        java.util.List<String> newlyMuted = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
+        if (!newlyMuted.isEmpty()) {
+            java.util.Set<String> merged = new java.util.LinkedHashSet<>(live1xMutedTracks);
+            merged.addAll(newlyMuted);
+            live1xMutedTracks = new java.util.ArrayList<>(merged);
+            FlashbackBridge.stopFlashbackAudio();
+        }
+    }
+
+    private static void startLive1xPreview(SidecarData.PanelDoc doc) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
         refreshLive1xSongStarts(doc);
-        live1xMutedTracks = FlashbackBridge.setAudioTracksEnabled(trackNames, false);
+        live1xMutedTracks = new java.util.ArrayList<>();
+        ensureLive1xTracksMuted(doc);
         FlashbackBridge.stopFlashbackAudio();
         live1xReplayUuid = FlashbackBridge.currentReplayUuid() != null ? FlashbackBridge.currentReplayUuid() : "";
         live1xPreviewOn = true;
         live1xLastModCount = FlashbackBridge.editorModCount();
-        // Immediately preload & prime the audio device BEFORE the user presses Play so the intro is never clipped!
-        SidecarData.MusicConfig first = doc.songs.get(0);
-        if (first != null) {
-            String wav = (first.timeline_file != null && !first.timeline_file.isBlank()) ? first.timeline_file
-                    : ((first.wav != null && !first.wav.isBlank()) ? first.wav : first.file);
-            MusicPlayer.preload(wav);
-        }
+        // Preload ALL songs in this replay into RAM so Song 1 -> Song 2 transitions have 0ms gap!
+        MusicPlayer.preloadAll(collectSongWavs(doc));
         tlStatusIsError = false;
-        tlStatusMsg = "1x Export Preview ON — press P to hear your exact 1.0x exported music through all timelapses & normal gaps!";
+        tlStatusMsg = "1x Export Preview ON — all Flashback music tracks muted & preloaded into RAM!";
         camKeyToast = "1x Export Music Preview ON — press P to play!";
         camKeyToastUntilMs = System.currentTimeMillis() + 3500L;
     }
@@ -5304,6 +5373,8 @@ public final class McsmPanel {
         int curMod = FlashbackBridge.editorModCount();
         if (curMod != live1xLastModCount) {
             refreshLive1xSongStarts(doc);
+            // Guarantee no newly added/re-enabled Flashback music track can ever double-play during 1x preview!
+            ensureLive1xTracksMuted(doc);
         }
         // Pick the song active at the current real output video second
         SidecarData.MusicConfig active = null;
@@ -5311,7 +5382,7 @@ public final class McsmPanel {
         for (SidecarData.MusicConfig s : doc.songs) {
             if (s == null) continue;
             double st = live1xSongStartVidSec.getOrDefault(s.id, 0.0);
-            if (videoSec >= st - 0.05 && (active == null || st >= activeStart)) {
+            if (videoSec >= st - 0.06 && (active == null || st >= activeStart)) {
                 active = s;
                 activeStart = st;
             }

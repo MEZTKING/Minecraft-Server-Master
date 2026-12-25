@@ -2509,6 +2509,76 @@ public final class FlashbackBridge {
     }
 
     /**
+     * Adds an instant Skip / Jump Cut span (1 output tick = 0.05s jump!) that skips straight over
+     * a boring section WITHOUT fast-forward timelapse blur, while keeping 1.0x music unbroken and
+     * letting {@link ExportCutWarmup} pre-warm chunks on the cut frame.
+     */
+    @SuppressWarnings("unchecked")
+    public static String addSkipCutSpan(int startTick, int endTick) {
+        ensureResolved();
+        if (mAcquireWrite == null || ctorKeyframeTrack == null
+                || ctorTimelapseKeyframe == null || timelapseKfTypeInstance == null) {
+            return "Skip Cut API not available in this Flashback version";
+        }
+        if (endTick <= startTick + 10) {
+            return "Skip End must be after Skip Start (at least 0.5s apart)";
+        }
+        java.util.List<TimelapseSpan> existing = listTimelapses();
+        for (TimelapseSpan ex : existing) {
+            if (startTick < ex.endTick && startTick >= ex.endTick - 10 && endTick > ex.endTick) {
+                startTick = ex.endTick;
+            }
+            if (endTick > ex.startTick && endTick <= ex.startTick + 10 && startTick < ex.startTick) {
+                endTick = ex.startTick;
+            }
+        }
+        for (TimelapseSpan ex : existing) {
+            if (startTick < ex.endTick && endTick > ex.startTick) {
+                return "Overlaps an existing timelapse/skip! Move Start/End outside existing spans.";
+            }
+        }
+        Object es = editorState();
+        if (es == null) return "No Flashback editor state open";
+
+        int skipCount = 1;
+        for (TimelapseSpan ex : existing) {
+            if (ex.outputTicks <= 2) skipCount++;
+        }
+        int sSec = Math.max(0, (int) Math.round((endTick - startTick) / 20.0));
+        String skipLbl = String.format(java.util.Locale.ROOT, "Skip #%d (-%d:%02d)", skipCount, sSec / 60, sSec % 60);
+
+        long stamp = 0L;
+        try {
+            Object kfStart = ctorTimelapseKeyframe.newInstance(0);
+            Object kfEnd = ctorTimelapseKeyframe.newInstance(1); // 1 tick = instant jump cut!
+            Object tr = ctorKeyframeTrack.newInstance(timelapseKfTypeInstance);
+            fTrackCustomName.set(tr, skipLbl);
+            fTrackEnabled.setBoolean(tr, true);
+            java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(tr);
+            kfs.put(Math.max(0, startTick), kfStart);
+            kfs.put(Math.max(startTick + 10, endTick), kfEnd);
+
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return "No active scene";
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            tracks.add(tr);
+            mMarkDirty.invoke(es);
+        } catch (Throwable t) {
+            return "Failed to add skip cut: " + t.getMessage();
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        if (mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        TimelineMusicOverlay.invalidateDurationCache(null);
+        return "";
+    }
+
+    /**
      * Adds an independent Timelapse span on its own Flashback track (either instant {@code TIMELAPSE}
      * or smooth cubic {@code EASE_IN_OUT} {@code SPEED} ramp when {@code softStartSec > 0} or
      * {@code softEndSec > 0}), hitting {@code outputSec} accurately while letting normal 1.0x

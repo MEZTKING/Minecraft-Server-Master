@@ -8,24 +8,59 @@ import javax.sound.sampled.SourceDataLine;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Plays the sidecar music track inside Flashback synced to <b>export video time</b>
+ * Plays the sidecar music tracks inside Flashback synced to <b>export video time</b>
  * (not raw replay ticks), so music never speeds up or warps during Flashback timelapses.
  *
- * <p>Uses an always-warm, low-latency {@link SourceDataLine} PCM streaming thread that feeds
- * silence whenever paused or before song start, so hitting Play at the start of a song outputs
- * sample #0 immediately with <b>zero Windows DirectSound wake-up cut-off</b>.
+ * <p>Uses an always-warm, low-latency {@link SourceDataLine} PCM streaming thread plus a small
+ * in-memory decoded PCM cache (up to 4 tracks) so transitioning from Song #1 -&gt; Song #2 or
+ * pressing Play at {@code 0:00} outputs sample #0 in <b>0.0 ms</b> with zero wake-up cut-off.
  */
 public final class MusicPlayer {
+    private static final int MAX_CACHED_TRACKS = 4;
+
     private static final ExecutorService LOADER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "mcsm-music-loader");
         t.setDaemon(true);
         return t;
     });
+
+    private static final class DecodedTrack {
+        final String cacheKey;
+        final String path;
+        final byte[] pcm;
+        final AudioFormat format;
+        final int bytesPerFrame;
+        final double bytesPerSec;
+        final double durationSec;
+
+        DecodedTrack(String cacheKey, String path, byte[] pcm, AudioFormat format,
+                     int bytesPerFrame, double bytesPerSec, double durationSec) {
+            this.cacheKey = cacheKey;
+            this.path = path;
+            this.pcm = pcm;
+            this.format = format;
+            this.bytesPerFrame = bytesPerFrame;
+            this.bytesPerSec = bytesPerSec;
+            this.durationSec = durationSec;
+        }
+    }
+
+    // Small LRU cache of decoded WAV tracks so multi-song timelines switch in 0.0ms!
+    private static final LinkedHashMap<String, DecodedTrack> PCM_CACHE =
+            new LinkedHashMap<>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, DecodedTrack> eldest) {
+                    return size() > MAX_CACHED_TRACKS;
+                }
+            };
 
     private static volatile boolean audioSupported = true;
     // Default OFF so adding audio to Flashback's timeline never causes double playback
@@ -34,11 +69,12 @@ public final class MusicPlayer {
     private static final AtomicInteger LOAD_GEN = new AtomicInteger(0);
 
     private static volatile String loadedPath = "";
+    private static volatile String loadingPath = "";
     private static volatile String statusText = "";
-    private static volatile boolean loading = false;
+    private static volatile boolean engineWarm = false;
 
-    // Decoded 16-bit signed little-endian PCM buffer for instant, zero-glitch seeking & 0ms start
-    private static byte[] pcmData = null;
+    // Active decoded 16-bit signed little-endian PCM buffer
+    private static volatile byte[] pcmData = null;
     private static AudioFormat pcmFormat = null;
     private static int bytesPerFrame = 4;
     private static double bytesPerSec = 176400.0;
@@ -72,6 +108,14 @@ public final class MusicPlayer {
         return enabled;
     }
 
+    public static boolean isEngineWarm() {
+        return engineWarm && outThread != null && outThread.isAlive();
+    }
+
+    public static synchronized int cachedTrackCount() {
+        return PCM_CACHE.size();
+    }
+
     public static void setEnabled(boolean on) {
         enabled = on;
         if (!on) pauseStream();
@@ -91,6 +135,19 @@ public final class MusicPlayer {
         return statusText;
     }
 
+    /** Human-readable sound engine health string for the in-game UI. */
+    public static String getEngineSummary(int expectedSongs) {
+        if (!audioSupported) return "Audio Engine: UNSUPPORTED";
+        if (!loadingPath.isEmpty()) return "Sound Engine: LOADING WAV...";
+        if (isEngineWarm()) {
+            int n = cachedTrackCount();
+            String state = activePlay ? "PLAYING" : "WARM & READY";
+            return String.format(java.util.Locale.ROOT, "Sound Engine: %s (%d/%d in RAM)",
+                    state, Math.min(n, Math.max(1, expectedSongs)), Math.max(1, expectedSongs));
+        }
+        return enabled ? "Sound Engine: Starting..." : "Sound Engine: Idle (1x Preview OFF)";
+    }
+
     /** Pre-loads and primes the audio output device immediately (e.g. when clicking Preview 1x Music). */
     public static void preload(String wavPath) {
         if (wavPath == null || wavPath.isEmpty()) return;
@@ -98,14 +155,45 @@ public final class MusicPlayer {
         ensureLoaded(wavPath);
     }
 
+    /**
+     * Pre-decodes every song WAV in the replay into RAM in the background so switching from Song #1
+     * to Song #2 happens in 0.0 ms with zero intro drop!
+     */
+    public static void preloadAll(Collection<String> wavPaths) {
+        if (wavPaths == null || wavPaths.isEmpty()) return;
+        enabled = true;
+        boolean first = true;
+        for (String p : wavPaths) {
+            if (p == null || p.isBlank()) continue;
+            if (first) {
+                first = false;
+                ensureLoaded(p);
+            } else {
+                predecodeToCacheOnly(p);
+            }
+        }
+    }
+
+    /** Force-reloads the audio engine & clears cached buffers (fixes stuck Windows audio devices). */
+    public static synchronized void resetAndReload(Collection<String> wavPaths) {
+        PCM_CACHE.clear();
+        audioSupported = true;
+        stopAndUnload();
+        if (wavPaths != null && !wavPaths.isEmpty()) {
+            preloadAll(wavPaths);
+        }
+    }
+
     public static synchronized void stopAndUnload() {
         LOAD_GEN.incrementAndGet();
         activePlay = false;
         outStopRequested = true;
+        engineWarm = false;
         Thread t = outThread;
         outThread = null;
         if (t != null) t.interrupt();
         loadedPath = "";
+        loadingPath = "";
         statusText = "";
         pcmData = null;
         pcmFormat = null;
@@ -116,9 +204,106 @@ public final class MusicPlayer {
         lastSongSec = -999.0;
     }
 
+    public static synchronized void invalidateCachedFile(String path) {
+        if (path == null || path.isEmpty()) return;
+        PCM_CACHE.entrySet().removeIf(e -> path.equals(e.getValue().path));
+        if (path.equals(loadedPath)) {
+            loadedPath = "";
+        }
+    }
+
     private static synchronized void pauseStream() {
         if (activePlay) {
             activePlay = false;
+            flushLineNow = true;
+        }
+    }
+
+    private static String fileCacheKey(File f) {
+        return f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
+    }
+
+    private static DecodedTrack decodeWavFile(File f, String key) throws Exception {
+        try (AudioInputStream raw = AudioSystem.getAudioInputStream(f)) {
+            AudioFormat base = raw.getFormat();
+            int ch = Math.max(1, Math.min(2, base.getChannels()));
+            float sr = base.getSampleRate() > 0 ? base.getSampleRate() : 44100.0f;
+            AudioFormat pcm = new AudioFormat(
+                    AudioFormat.Encoding.PCM_SIGNED,
+                    sr,
+                    16,
+                    ch,
+                    ch * 2,
+                    sr,
+                    false
+            );
+            byte[] bytes;
+            try (AudioInputStream decoded = AudioSystem.getAudioInputStream(pcm, raw)) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(
+                        Math.max(65536, (int) Math.min(f.length(), 48 * 1024 * 1024)));
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = decoded.read(buf)) >= 0) {
+                    if (n > 0) bos.write(buf, 0, n);
+                }
+                bytes = bos.toByteArray();
+            }
+            int bpf = pcm.getFrameSize();
+            int alignedLen = (bytes.length / bpf) * bpf;
+            if (alignedLen != bytes.length) bytes = Arrays.copyOf(bytes, alignedLen);
+            double bps = pcm.getSampleRate() * bpf;
+            double dur = bps > 0 ? (bytes.length / bps) : 0.0;
+            return new DecodedTrack(key, f.getAbsolutePath(), bytes, pcm, bpf, bps, dur);
+        }
+    }
+
+    private static void predecodeToCacheOnly(String path) {
+        final File f = new File(path);
+        if (!f.isFile()) return;
+        final String key = fileCacheKey(f);
+        synchronized (MusicPlayer.class) {
+            if (PCM_CACHE.containsKey(key)) return;
+        }
+        LOADER.execute(() -> {
+            try {
+                synchronized (MusicPlayer.class) {
+                    if (PCM_CACHE.containsKey(key)) return;
+                }
+                DecodedTrack tr = decodeWavFile(f, key);
+                synchronized (MusicPlayer.class) {
+                    PCM_CACHE.put(key, tr);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static synchronized void activateTrackLocked(DecodedTrack tr, int gen) {
+        boolean sameFmt = pcmFormat != null
+                && Math.abs(pcmFormat.getSampleRate() - tr.format.getSampleRate()) < 1.0f
+                && pcmFormat.getChannels() == tr.format.getChannels()
+                && outThread != null && outThread.isAlive() && !outStopRequested;
+
+        pcmData = tr.pcm;
+        pcmFormat = tr.format;
+        bytesPerFrame = tr.bytesPerFrame;
+        bytesPerSec = tr.bytesPerSec;
+        clipDurationSec = tr.durationSec;
+        loadedPath = tr.path;
+        loadingPath = "";
+        readBytePos = 0;
+        pendingSeekByte = 0;
+        activePlay = false;
+        lastSongSec = -999.0;
+        statusText = "Ready (" + String.format(java.util.Locale.ROOT, "%.1fs", tr.durationSec) + ")";
+        if (volumeOverride >= 0.0f) currentGain = volumeOverride;
+
+        if (!sameFmt) {
+            outStopRequested = true;
+            Thread prev = outThread;
+            outThread = null;
+            if (prev != null) prev.interrupt();
+            startOutputWorker(gen, tr.format);
+        } else {
             flushLineNow = true;
         }
     }
@@ -128,74 +313,44 @@ public final class MusicPlayer {
             if (!loadedPath.isEmpty()) stopAndUnload();
             return;
         }
-        if (path.equals(loadedPath) || loading) return;
         final File f = new File(path);
         if (!f.isFile()) {
             loadedPath = path;
+            loadingPath = "";
             statusText = "Audio file not found: " + f.getName();
             return;
         }
+        final String key = fileCacheKey(f);
+        synchronized (MusicPlayer.class) {
+            if (path.equals(loadedPath) && pcmData != null && PCM_CACHE.containsKey(key) && isEngineWarm()) {
+                return;
+            }
+            // Instant 0.0ms swap if this track is already decoded in RAM!
+            DecodedTrack cached = PCM_CACHE.get(key);
+            if (cached != null) {
+                int gen = (outThread != null && outThread.isAlive()) ? LOAD_GEN.get() : LOAD_GEN.incrementAndGet();
+                activateTrackLocked(cached, gen);
+                return;
+            }
+            if (path.equals(loadingPath)) return;
+            loadingPath = path;
+            statusText = "Loading audio...";
+        }
+
         final int gen = LOAD_GEN.incrementAndGet();
-        loading = true;
-        loadedPath = path;
-        statusText = "Loading audio...";
         LOADER.execute(() -> {
-            try (AudioInputStream raw = AudioSystem.getAudioInputStream(f)) {
-                AudioFormat base = raw.getFormat();
-                int ch = Math.max(1, Math.min(2, base.getChannels()));
-                float sr = base.getSampleRate() > 0 ? base.getSampleRate() : 44100.0f;
-                AudioFormat pcm = new AudioFormat(
-                        AudioFormat.Encoding.PCM_SIGNED,
-                        sr,
-                        16,
-                        ch,
-                        ch * 2,
-                        sr,
-                        false
-                );
-                byte[] bytes;
-                try (AudioInputStream decoded = AudioSystem.getAudioInputStream(pcm, raw)) {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(65536, (int) Math.min(f.length(), 48 * 1024 * 1024)));
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = decoded.read(buf)) >= 0) {
-                        if (gen != LOAD_GEN.get()) return;
-                        if (n > 0) bos.write(buf, 0, n);
-                    }
-                    bytes = bos.toByteArray();
-                }
-                int bpf = pcm.getFrameSize();
-                int alignedLen = (bytes.length / bpf) * bpf;
-                if (alignedLen != bytes.length) bytes = Arrays.copyOf(bytes, alignedLen);
-                double bps = pcm.getSampleRate() * bpf;
-                double dur = bps > 0 ? (bytes.length / bps) : 0.0;
-
+            try {
+                DecodedTrack tr = decodeWavFile(f, key);
                 synchronized (MusicPlayer.class) {
+                    PCM_CACHE.put(key, tr);
                     if (gen != LOAD_GEN.get() || !enabled) return;
-                    // Stop any previous output thread cleanly before replacing format/buffer
-                    outStopRequested = true;
-                    Thread prev = outThread;
-                    outThread = null;
-                    if (prev != null) prev.interrupt();
-
-                    pcmData = bytes;
-                    pcmFormat = pcm;
-                    bytesPerFrame = bpf;
-                    bytesPerSec = bps;
-                    clipDurationSec = dur;
-                    readBytePos = 0;
-                    pendingSeekByte = -1;
-                    activePlay = false;
-                    statusText = "Ready (" + String.format("%.1fs", dur) + ")";
-                    if (volumeOverride >= 0.0f) currentGain = volumeOverride;
-                    startOutputWorker(gen, pcm);
+                    activateTrackLocked(tr, gen);
                 }
             } catch (Throwable t) {
                 synchronized (MusicPlayer.class) {
-                    statusText = "Needs WAV (set song via mcsm flashback-panel music): " + t.getClass().getSimpleName();
+                    if (path.equals(loadingPath)) loadingPath = "";
+                    statusText = "Needs WAV: " + t.getClass().getSimpleName();
                 }
-            } finally {
-                loading = false;
             }
         });
     }
@@ -219,6 +374,7 @@ public final class MusicPlayer {
                 int bufBytes = chunkBytes * 4;
                 line.open(fmt, bufBytes);
                 line.start();
+                engineWarm = true;
 
                 byte[] silence = new byte[chunkBytes];
                 byte[] outBuf = new byte[chunkBytes];
@@ -273,7 +429,9 @@ public final class MusicPlayer {
                 }
             } catch (Throwable ignored) {
                 audioSupported = false;
+                engineWarm = false;
             } finally {
+                if (gen == LOAD_GEN.get()) engineWarm = false;
                 if (line != null) {
                     try { line.stop(); } catch (Throwable ignored) {}
                     try { line.flush(); } catch (Throwable ignored) {}
@@ -322,7 +480,6 @@ public final class MusicPlayer {
         enabled = true;
         ensureLoaded(wavPath);
         double songSec = videoSec - songStartVideoSec;
-        // timeline_file already has exact MCSM volume, EQ, fades & ducks baked in!
         syncPlayback(paused, songSec, videoSec, 1.0f);
     }
 
@@ -337,13 +494,15 @@ public final class MusicPlayer {
             lastProgressNanos = now;
             return;
         }
-        if (songSec < 0.0 || (clipDurationSec > 0.0 && songSec >= clipDurationSec - 0.04)) {
+        // Small -0.05s tolerance at song start so hovering right on the start tick always triggers immediately
+        if (songSec < -0.05 || (clipDurationSec > 0.0 && songSec >= clipDurationSec - 0.04)) {
             pauseStream();
             lastVideoSec = videoSec;
             lastSongSec = songSec;
             lastProgressNanos = now;
             return;
         }
+        double clampedSongSec = Math.max(0.0, songSec);
 
         // Detect user scrub/jump vs normal forward playback vs chunk-load stall
         double dv = lastVideoSec >= 0.0 ? (videoSec - lastVideoSec) : 0.0;
@@ -353,10 +512,10 @@ public final class MusicPlayer {
         }
         double prevSongSec = lastSongSec;
         lastVideoSec = videoSec;
-        lastSongSec = songSec;
+        lastSongSec = clampedSongSec;
 
-        // If Flashback stalls while loading a chunk (> 0.45s without tick advance), pause smoothly
-        if (activePlay && now - lastProgressNanos > 450_000_000L) {
+        // If Flashback stalls while loading a chunk (> 0.55s without tick advance), pause smoothly
+        if (activePlay && now - lastProgressNanos > 550_000_000L) {
             pauseStream();
             return;
         }
@@ -364,9 +523,8 @@ public final class MusicPlayer {
         currentGain = gain;
 
         if (!activePlay) {
-            // Fresh start! If entering right at the beginning of the track (within 0.18s of 0.0 or
-            // crossing from <0 into >=0), snap cleanly to 0.000s so the intro is NEVER clipped!
-            double startSec = (songSec <= 0.18 || (prevSongSec < 0.0 && songSec <= 0.35)) ? 0.0 : songSec;
+            // Fresh start! Snap cleanly to 0.000s when entering the beginning of a track so sample #0 ALWAYS plays!
+            double startSec = (clampedSongSec <= 0.35 || (prevSongSec < 0.0 && clampedSongSec <= 0.65)) ? 0.0 : clampedSongSec;
             int targetByte = secToAlignedByte(startSec, data.length);
             readBytePos = targetByte;
             pendingSeekByte = targetByte;
@@ -374,12 +532,12 @@ public final class MusicPlayer {
             playStartNanos = now;
             lastSeekNanos = now;
         } else {
-            double actualSec = bytesPerSec > 0 ? (readBytePos / bytesPerSec) : songSec;
-            double driftSec = Math.abs(songSec - actualSec);
+            double actualSec = bytesPerSec > 0 ? (readBytePos / bytesPerSec) : clampedSongSec;
+            double driftSec = Math.abs(clampedSongSec - actualSec);
             // 1.0s startup grace window prevents any re-seek hiccup right at the start of the song
             boolean pastStartupGrace = (now - playStartNanos) > 1_000_000_000L;
             if (jumped || (pastStartupGrace && driftSec > 0.40 && (now - lastSeekNanos) > 800_000_000L)) {
-                int targetByte = secToAlignedByte(songSec, data.length);
+                int targetByte = secToAlignedByte(clampedSongSec, data.length);
                 pendingSeekByte = targetByte;
                 lastSeekNanos = now;
             }
