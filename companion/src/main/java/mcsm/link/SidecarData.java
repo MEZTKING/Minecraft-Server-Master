@@ -36,6 +36,7 @@ public final class SidecarData {
         public List<EventItem> events = new ArrayList<>();
         public List<MomentItem> moments = new ArrayList<>();
         public List<MarkerItem> markers = new ArrayList<>();
+        public List<CutSpan> cuts = new ArrayList<>();
         public MusicConfig music = null;
         public List<MusicConfig> songs = new ArrayList<>();
         public List<String> groups = new ArrayList<>();
@@ -61,6 +62,12 @@ public final class SidecarData {
             }
             markers.removeIf(mk -> mk == null);
             markers.sort(java.util.Comparator.comparingInt(mk -> mk.tick));
+            if (cuts == null) cuts = new ArrayList<>();
+            for (CutSpan cs : cuts) {
+                if (cs != null) cs.normalize();
+            }
+            cuts.removeIf(cs -> cs == null || cs.end_tick <= cs.start_tick);
+            cuts.sort(java.util.Comparator.comparingInt(cs -> cs.start_tick));
             if (captions == null) captions = new ArrayList<>();
             if (songs == null) songs = new ArrayList<>();
             if (groups == null) groups = new ArrayList<>();
@@ -244,6 +251,25 @@ public final class SidecarData {
             }
         }
         return MARKER_COLOURS[0];
+    }
+
+    public static final class CutSpan {
+        public String id = "";
+        public int start_tick = 0;
+        public int end_tick = 0;
+        public boolean enabled = true;
+        public String label = "";
+
+        public void normalize() {
+            if (id == null || id.isBlank()) id = UUID.randomUUID().toString().substring(0, 8);
+            if (start_tick < 0) start_tick = 0;
+            if (end_tick < start_tick) {
+                int tmp = start_tick;
+                start_tick = end_tick;
+                end_tick = tmp;
+            }
+            if (label == null) label = "";
+        }
     }
 
     public static final class MarkerItem {

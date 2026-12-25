@@ -958,6 +958,141 @@ public final class AudioProcessor {
         }
     }
 
+    /**
+     * Losslessly concatenates Flashback-rendered kept segment MP4s (zero video re-encoding) and
+     * optionally mixes untouched 1.0x {@link RealTimeTrack} music straight across every cut.
+     *
+     * @return {@code ""} on success, or an error description on failure.
+     */
+    public static String concatSegmentsAndMuxMusic(List<Path> segmentMp4s, Path finalOutPath,
+                                                   List<RealTimeTrack> tracks, float gameAudioVolume,
+                                                   boolean recordAudio) {
+        if (segmentMp4s == null || segmentMp4s.isEmpty() || finalOutPath == null) {
+            return "No rendered segments to stitch";
+        }
+        String ffmpeg = findFfmpeg();
+        if (ffmpeg == null) return "ffmpeg not found for Smart Cut Export stitching";
+
+        List<RealTimeTrack> validTracks = new java.util.ArrayList<>();
+        if (tracks != null) {
+            for (RealTimeTrack rt : tracks) {
+                if (rt != null && rt.wavPath != null && Files.isRegularFile(rt.wavPath)) {
+                    validTracks.add(rt);
+                }
+            }
+        }
+
+        Path parent = finalOutPath.getParent();
+        try {
+            if (parent != null) Files.createDirectories(parent);
+        } catch (Throwable ignored) {}
+
+        Path listFile = segmentMp4s.get(0).resolveSibling("concat_list.txt");
+        Path tmpOut = finalOutPath.resolveSibling(finalOutPath.getFileName().toString() + ".cutstitch.mp4");
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Path seg : segmentMp4s) {
+                String p = seg.toAbsolutePath().toString().replace("\\", "/").replace("'", "'\\''");
+                sb.append("file '").append(p).append("'\n");
+            }
+            Files.writeString(listFile, sb.toString(), java.nio.charset.StandardCharsets.UTF_8);
+
+            List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(ffmpeg);
+            cmd.add("-hide_banner");
+            cmd.add("-loglevel"); cmd.add("error");
+            cmd.add("-y");
+            cmd.add("-f"); cmd.add("concat");
+            cmd.add("-safe"); cmd.add("0");
+            cmd.add("-i"); cmd.add(listFile.toAbsolutePath().toString());
+
+            if (validTracks.isEmpty()) {
+                // Pure lossless stitch (video + Flashback audio copied directly)
+                cmd.add("-c"); cmd.add("copy");
+                cmd.add("-movflags"); cmd.add("+faststart");
+                cmd.add(tmpOut.toAbsolutePath().toString());
+            } else {
+                for (RealTimeTrack rt : validTracks) {
+                    cmd.add("-i"); cmd.add(rt.wavPath.toAbsolutePath().toString());
+                }
+                boolean includeGame = recordAudio && gameAudioVolume > 0.005f
+                        && mp4HasAudioStream(ffmpeg, segmentMp4s.get(0));
+
+                StringBuilder fc = new StringBuilder();
+                List<String> mixLabels = new java.util.ArrayList<>();
+                if (includeGame) {
+                    fc.append(String.format(java.util.Locale.ROOT,
+                            "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=%.3f[ga];",
+                            Math.max(0.0f, Math.min(2.0f, gameAudioVolume))));
+                    mixLabels.add("[ga]");
+                }
+                for (int i = 0; i < validTracks.size(); i++) {
+                    RealTimeTrack rt = validTracks.get(i);
+                    int inIdx = i + 1;
+                    String lbl = "[m" + i + "]";
+                    StringBuilder chain = new StringBuilder();
+                    chain.append("[").append(inIdx).append(":a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo");
+                    if (rt.trimStartSec > 0.01) {
+                        chain.append(String.format(java.util.Locale.ROOT, ",atrim=start=%.3f,asetpts=PTS-STARTPTS", rt.trimStartSec));
+                    }
+                    if (rt.delaySec > 0.01) {
+                        long ms = Math.round(rt.delaySec * 1000.0);
+                        chain.append(",adelay=").append(ms).append("|").append(ms);
+                    }
+                    chain.append(",apad").append(lbl).append(";");
+                    fc.append(chain);
+                    mixLabels.add(lbl);
+                }
+
+                String finalAudioLabel;
+                if (mixLabels.size() == 1) {
+                    finalAudioLabel = mixLabels.get(0);
+                    if (fc.length() > 0 && fc.charAt(fc.length() - 1) == ';') {
+                        fc.setLength(fc.length() - 1);
+                    }
+                } else {
+                    for (String ml : mixLabels) fc.append(ml);
+                    fc.append("amix=inputs=").append(mixLabels.size())
+                            .append(":duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.97[aout]");
+                    finalAudioLabel = "[aout]";
+                }
+
+                cmd.add("-filter_complex"); cmd.add(fc.toString());
+                cmd.add("-map"); cmd.add("0:v:0");
+                cmd.add("-map"); cmd.add(finalAudioLabel);
+                cmd.add("-c:v"); cmd.add("copy");
+                cmd.add("-c:a"); cmd.add("aac");
+                cmd.add("-b:a"); cmd.add("320k");
+                cmd.add("-ar"); cmd.add("48000");
+                cmd.add("-ac"); cmd.add("2");
+                cmd.add("-movflags"); cmd.add("+faststart");
+                cmd.add("-shortest");
+                cmd.add(tmpOut.toAbsolutePath().toString());
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            String errOut = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int code = proc.waitFor();
+            if (code != 0 || !Files.isRegularFile(tmpOut) || Files.size(tmpOut) < 4096L) {
+                try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+                return "ffmpeg stitch failed (" + code + "): " + errOut.trim();
+            }
+            try {
+                Files.move(tmpOut, finalOutPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Throwable ignored) {
+                Files.move(tmpOut, finalOutPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return "";
+        } catch (Throwable t) {
+            try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+            return "Smart Cut stitch error: " + t.getMessage();
+        } finally {
+            try { Files.deleteIfExists(listFile); } catch (Throwable ignored) {}
+        }
+    }
+
     private static boolean mp4HasAudioStream(String ffmpeg, Path mp4Path) {
         try {
             ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", mp4Path.toAbsolutePath().toString());

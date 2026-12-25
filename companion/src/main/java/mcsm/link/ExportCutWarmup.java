@@ -81,6 +81,9 @@ public final class ExportCutWarmup {
         jobTimelapseGameVol = 0.0f;
 
         try {
+            // When CutManager's Smart Multi-Segment Export is running, it renders kept segments cleanly
+            // and runs ONE lossless concat + 1x music mux at the end — skip per-segment muxing here!
+            if (CutManager.isSmartExportActive()) return;
             Object settings = readSettings(exportJob);
             if (settings == null) return;
             boolean recordAudio = invokeBool(settings, "recordAudio", true);

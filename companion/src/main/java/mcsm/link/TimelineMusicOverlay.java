@@ -70,15 +70,34 @@ public final class TimelineMusicOverlay {
         }
     }
 
+    private static final class CachedCut {
+        final int startTick;
+        final int endTick;
+        final boolean enabled;
+        final String label;
+
+        CachedCut(int startTick, int endTick, boolean enabled, String label) {
+            this.startTick = startTick;
+            this.endTick = endTick;
+            this.enabled = enabled;
+            this.label = label;
+        }
+    }
+
     private static final class CachedOverlay {
         final String dayTxt;
         final int dayAccentCol;
         final List<CachedBar> bars;
+        final List<CachedCut> cuts;
+        final int pendingCutInTick;
 
-        CachedOverlay(String dayTxt, int dayAccentCol, List<CachedBar> bars) {
+        CachedOverlay(String dayTxt, int dayAccentCol, List<CachedBar> bars,
+                      List<CachedCut> cuts, int pendingCutInTick) {
             this.dayTxt = dayTxt;
             this.dayAccentCol = dayAccentCol;
             this.bars = bars;
+            this.cuts = cuts;
+            this.pendingCutInTick = pendingCutInTick;
         }
     }
 
@@ -148,7 +167,8 @@ public final class TimelineMusicOverlay {
                 boolean hasExpRange = FlashbackBridge.hasExplicitExportRange()
                         && expRange != null && expRange.length >= 2 && expRange[1] > expRange[0];
                 boolean live1x = McsmPanel.isLive1xPreviewOn();
-                double maxReplayVidSec = FlashbackBridge.videoSecondsAt(totalTicks);
+                List<SidecarData.CutSpan> docCuts = doc.cuts;
+                double maxReplayVidSec = CutManager.cutAdjustedVideoSeconds(docCuts, totalTicks);
 
                 int idx = 0;
                 for (int i = 0; i < doc.songs.size(); i++) {
@@ -160,12 +180,12 @@ public final class TimelineMusicOverlay {
                     if (ticks != null && ticks.length > 0) {
                         startTick = ticks[0];
                     } else if (s.start > 0.001) {
-                        startTick = FlashbackBridge.tickForVideoSeconds(s.start);
+                        startTick = CutManager.tickForCutAdjustedVideoSeconds(docCuts, s.start);
                     } else {
                         startTick = hasExpRange ? expRange[0] : 0;
                     }
 
-                    double startVidSec = FlashbackBridge.videoSecondsAt(startTick);
+                    double startVidSec = CutManager.cutAdjustedVideoSeconds(docCuts, startTick);
                     double realDurSec = resolvePlayableDurationSec(s);
                     if (realDurSec <= 0.1) continue;
 
@@ -173,7 +193,7 @@ public final class TimelineMusicOverlay {
                     boolean clippedByReplayEnd = endVidSec > maxReplayVidSec + 0.05;
                     int endTick = clippedByReplayEnd
                             ? totalTicks
-                            : Math.min(totalTicks, FlashbackBridge.tickForVideoSeconds(endVidSec));
+                            : Math.min(totalTicks, CutManager.tickForCutAdjustedVideoSeconds(docCuts, endVidSec));
                     if (endTick <= startTick) endTick = Math.min(totalTicks, startTick + 1);
 
                     int expCutTick = (hasExpRange && expRange[1] > startTick && expRange[1] < endTick)
@@ -186,7 +206,7 @@ public final class TimelineMusicOverlay {
                         double sp = (s.speed >= 0.5 && s.speed <= 2.0) ? s.speed : 1.0;
                         double dropRelSec = (dropSrcSec - s.offset) / sp;
                         if (dropRelSec > 0.1 && dropRelSec < realDurSec - 0.1) {
-                            dropTick = FlashbackBridge.tickForVideoSeconds(startVidSec + dropRelSec);
+                            dropTick = CutManager.tickForCutAdjustedVideoSeconds(docCuts, startVidSec + dropRelSec);
                         }
                     }
 
@@ -201,7 +221,22 @@ public final class TimelineMusicOverlay {
                     idx++;
                 }
             }
-            cached = new CachedOverlay(dayTxt, dayAccent, bars);
+
+            // 3) MCSM Cut List shaded overlays (zero extra Flashback tracks!)
+            List<CachedCut> cachedCuts = Collections.emptyList();
+            if (doc != null && doc.cuts != null && !doc.cuts.isEmpty()) {
+                cachedCuts = new ArrayList<>(doc.cuts.size());
+                for (int ci = 0; ci < doc.cuts.size(); ci++) {
+                    SidecarData.CutSpan cs = doc.cuts.get(ci);
+                    if (cs == null || cs.end_tick <= cs.start_tick) continue;
+                    double remSec = Math.max(0.0,
+                            FlashbackBridge.videoSecondsAt(cs.end_tick) - FlashbackBridge.videoSecondsAt(cs.start_tick));
+                    String lbl = (cs.enabled ? "[CUT -" : "[OFF -") + fmtMinSec(remSec) + "]";
+                    cachedCuts.add(new CachedCut(cs.start_tick, cs.end_tick, cs.enabled, lbl));
+                }
+            }
+            int pendingCutIn = McsmPanel.getPendingCutInTick();
+            cached = new CachedOverlay(dayTxt, dayAccent, bars, cachedCuts, pendingCutIn);
         } catch (Throwable ignored) {}
     }
 
@@ -287,7 +322,7 @@ public final class TimelineMusicOverlay {
                 mAddText.invoke(drawList, bx1 + 6f, by1 + 1f, 0xFFF5F8FF, snap.dayTxt);
             }
 
-            if (snap.bars.isEmpty()) return;
+            if (snap.bars.isEmpty() && snap.cuts.isEmpty() && snap.pendingCutInTick < 0) return;
 
             float clipLeft = wx + tlOff;
             float clipRight = wx + tlOff + tlW;
@@ -295,9 +330,53 @@ public final class TimelineMusicOverlay {
             float tracksBottom = Math.max(tracksTop + 18f, wy + wh - zbH);
 
             // Dock real-music bar(s) cleanly at the BOTTOM of the timeline track canvas (right above
-            // the zoom scrollbar) so ruler tick marks and keyframes are never overlapped or cluttered!
+            // the zoom scrollbar) and paint translucent crimson [CUT] overlays across the track canvas!
             mPushClipRect.invoke(drawList, clipLeft, tracksTop, clipRight, tracksBottom, true);
             try {
+                // 2a) Red [CUT] zones (drawn underneath the bottom music bar)
+                for (CachedCut c : snap.cuts) {
+                    float cx1 = wx + tlOff + ((c.startTick - minT) / availT) * tlW;
+                    float cx2 = wx + tlOff + ((c.endTick - minT) / availT) * tlW;
+                    if (cx2 < clipLeft - 2f || cx1 > clipRight + 2f) continue;
+                    float visX1 = Math.max(clipLeft, cx1);
+                    float visX2 = Math.min(clipRight, Math.max(cx1 + 3f, cx2));
+
+                    int fillCol = c.enabled ? 0x3E2222EE : 0x26666677;
+                    int edgeCol = c.enabled ? 0xDD4444FF : 0x88888899;
+                    int tagBg = c.enabled ? 0xE61E1438 : 0xCC24262E;
+                    int tagTxt = c.enabled ? 0xFFCCCCFF : 0xFFBBBBCC;
+
+                    mAddRectFilled.invoke(drawList, visX1, tracksTop, visX2, tracksBottom, fillCol);
+                    // Crisp top stripe + start/end boundary lines
+                    mAddRectFilled.invoke(drawList, visX1, tracksTop, visX2, tracksTop + 2.5f, edgeCol);
+                    if (cx1 >= clipLeft && cx1 <= clipRight) {
+                        mAddLine.invoke(drawList, cx1, tracksTop, cx1, tracksBottom, edgeCol, 1.8f);
+                    }
+                    if (cx2 >= clipLeft && cx2 <= clipRight) {
+                        mAddLine.invoke(drawList, cx2, tracksTop, cx2, tracksBottom, edgeCol, 1.8f);
+                    }
+                    // Compact [CUT -M:SS] badge at top of cut zone
+                    float availPx = visX2 - visX1;
+                    if (availPx >= 36f) {
+                        float tagW = Math.min(availPx - 2f, c.label.length() * 6.3f + 8f);
+                        mAddRectFilled.invoke(drawList, visX1 + 1f, tracksTop + 3f, visX1 + 1f + tagW, tracksTop + 16f, tagBg);
+                        if (availPx >= 46f) {
+                            mAddText.invoke(drawList, visX1 + 4f, tracksTop + 3.5f, tagTxt, c.label);
+                        }
+                    }
+                }
+
+                // 2b) Pending Cut Start marker (after pressing I, before pressing O)
+                if (snap.pendingCutInTick >= 0) {
+                    float px = wx + tlOff + ((snap.pendingCutInTick - minT) / availT) * tlW;
+                    if (px >= clipLeft && px <= clipRight) {
+                        mAddLine.invoke(drawList, px, tracksTop, px, tracksBottom, 0xFF3388FF, 2.2f);
+                        mAddRectFilled.invoke(drawList, px + 2f, tracksTop + 3f, px + 54f, tracksTop + 16f, 0xE6142038);
+                        mAddText.invoke(drawList, px + 5f, tracksTop + 3.5f, 0xFF66BBFF, "CUT IN");
+                    }
+                }
+
+                // 2c) Real 1.0x exported music bar(s) docked at the bottom
                 float barH = 15f;
                 for (int i = 0; i < snap.bars.size(); i++) {
                     CachedBar b = snap.bars.get(i);

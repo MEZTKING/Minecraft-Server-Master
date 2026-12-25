@@ -104,6 +104,14 @@ public final class McsmPanel {
     private static String auto1xHandledUuid = "";
     private static String preloadedWavsUuid = "";
     private static long lastBgTickNanos = 0L;
+
+    // True MCSM Cut List state (zero extra Flashback tracks; X = Cut Start, C = Cut End)
+    private static boolean showCutStudio = false;
+    private static int cutInTick = -1;
+    private static int cutOutTick = -1;
+    private static String editingCutId = "";
+    private static String cutStatusMsg = "";
+    private static boolean cutStatusIsError = false;
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -238,6 +246,8 @@ public final class McsmPanel {
                 MusicPlayer.stopAndUnload();
                 auto1xHandledUuid = "";
                 preloadedWavsUuid = "";
+                cutInTick = -1;
+                cutOutTick = -1;
                 ExportCutWarmup.tickLiveChunkPrewarm(false);
                 ReplaySoundSync.tick(false);
                 return;
@@ -250,33 +260,40 @@ public final class McsmPanel {
             if (curUid == null) curUid = "";
             if (live1xPreviewOn && !curUid.equals(live1xReplayUuid)) {
                 stopLive1xPreview();
+                cutInTick = -1;
+                cutOutTick = -1;
             }
+
+            // Smart Multi-Segment Export state machine + Live Auto-Skip over enabled Cuts (works in F1 mode!)
+            CutManager.pollSmartExport();
+            CutManager.tickLiveAutoSkip(doc);
 
             // Live editor Chunk Pre-Warm + Minecraft Jukebox Play/Pause/Scrub Sync
             ExportHelper.Config liveCfg = ExportHelper.loadConfig();
             ExportCutWarmup.tickLiveChunkPrewarm(liveCfg.prewarm_chunks_live);
             ReplaySoundSync.tick(liveCfg.sync_jukebox);
 
-            boolean exportingNow = FlashbackBridge.isExporting();
+            boolean exportingNow = FlashbackBridge.isExporting() || CutManager.isSmartExportActive();
             // 1) Immediately pre-decode all songs in this replay into RAM in the background (0ms transition delay!)
             if (!curUid.isEmpty() && !curUid.equals(preloadedWavsUuid)
                     && doc != null && doc.songs != null && !doc.songs.isEmpty()) {
                 preloadedWavsUuid = curUid;
                 MusicPlayer.warmCacheBackground(collectSongWavs(doc));
             }
-            // 2) Auto-enable 1x Preview by default when opening a replay that has timelapses + songs
+            // 2) Auto-enable 1x Preview by default when opening a replay that has timelapses/cuts + songs
             if (!curUid.isEmpty() && !curUid.equals(auto1xHandledUuid) && !exportingNow) {
                 auto1xHandledUuid = curUid;
                 if (doc != null && doc.songs != null && !doc.songs.isEmpty()
-                        && !live1xPreviewOn && FlashbackBridge.hasTimelapseOrSpeedKeyframes()) {
+                        && !live1xPreviewOn
+                        && (FlashbackBridge.hasTimelapseOrSpeedKeyframes() || CutManager.hasActiveCuts(doc))) {
                     startLive1xPreview(doc);
-                    camKeyToast = "Auto-enabled 1x Export Music Preview (timelapses detected)";
+                    camKeyToast = "Auto-enabled 1x Export Music Preview (timelapses/cuts detected)";
                     camKeyToastUntilMs = System.currentTimeMillis() + 3600L;
                 }
             }
 
             double tick = FlashbackBridge.partialTick();
-            double videoSec = FlashbackBridge.videoSecondsAt(tick);
+            double videoSec = CutManager.cutAdjustedVideoSeconds(doc != null ? doc.cuts : null, tick);
             if (live1xPreviewOn && !exportingNow) {
                 tickLive1xPreview(doc, FlashbackBridge.isPaused(), videoSec);
             } else {
@@ -298,7 +315,7 @@ public final class McsmPanel {
             }
             SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
             double tick = FlashbackBridge.partialTick();
-            double videoSec = FlashbackBridge.videoSecondsAt(tick);
+            double videoSec = CutManager.cutAdjustedVideoSeconds(doc != null ? doc.cuts : null, tick);
 
             // Global True MCSM Undo / Redo hotkeys: Alt+Z (Undo), Alt+Y or Alt+Shift+Z (Redo)
             if (activeKfPopup == null && !ImGuiBridge.wantTextInput()
@@ -317,6 +334,10 @@ public final class McsmPanel {
                     && !ImGuiBridge.isCtrlDown() && !ImGuiBridge.isAltDown() && !ImGuiBridge.isShiftDown()) {
                 if (ImGuiBridge.isKeyPressed(77 /* GLFW_KEY_M */)) {
                     openQuickMarkerAtPlayhead();
+                } else if (ImGuiBridge.isKeyPressed(88 /* GLFW_KEY_X */)) {
+                    markCutInAtPlayhead();
+                } else if (ImGuiBridge.isKeyPressed(67 /* GLFW_KEY_C */)) {
+                    markCutOutAtPlayhead(doc);
                 } else if (ImGuiBridge.isKeyPressed(91 /* GLFW_KEY_LEFT_BRACKET */)) {
                     jumpToAdjacentMarker(doc, -1);
                 } else if (ImGuiBridge.isKeyPressed(93 /* GLFW_KEY_RIGHT_BRACKET */)) {
@@ -556,7 +577,35 @@ public final class McsmPanel {
             camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
         }
         ImGuiBridge.tooltip("Pauses & resumes Minecraft jukebox discs with Flashback Play/Pause and stops stale discs when scrubbing.");
+
+        // True MCSM Cut List quick controls (X = Cut Start, C = Cut End; zero extra Flashback tracks!)
+        int activeCutCount = (doc != null && doc.cuts != null)
+                ? (int) doc.cuts.stream().filter(c -> c != null && c.enabled).count() : 0;
+        int totalCutCount = (doc != null && doc.cuts != null) ? doc.cuts.size() : 0;
+        if (ImGuiBridge.smallButton((cutInTick >= 0 ? ("Cut In: " + fmtTick(cutInTick)) : "Cut In (X)") + "##hdr_cut_in")) {
+            markCutInAtPlayhead();
+        }
+        ImGuiBridge.tooltip("Press X at the start of a boring section to mark Cut Start.");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Cut Out (C)##hdr_cut_out")) {
+            markCutOutAtPlayhead(doc);
+        }
+        ImGuiBridge.tooltip("Press C at the end of the boring section to immediately cut it out (zero extra timeline tracks!).");
+        ImGuiBridge.sameLine();
+        String cutsBtnLbl = (showCutStudio ? "[Cuts (" + activeCutCount + ")]" : "Cuts (" + activeCutCount + (totalCutCount > activeCutCount ? "/" + totalCutCount : "") + ")") + "##hdr_cuts";
+        if (ImGuiBridge.smallButton(cutsBtnLbl)) {
+            showCutStudio = !showCutStudio;
+        }
+        if (activeCutCount > 0) {
+            ImGuiBridge.sameLine();
+            double remSec = CutManager.totalRemovedSec(doc.cuts, 0, Math.max(1, FlashbackBridge.totalTicks()));
+            ImGuiBridge.textColored(1.0f, 0.55f, 0.55f, 1.0f, "-" + fmtSec(remSec));
+        }
+
         drawReplaySwitcherRow();
+        if (showCutStudio) {
+            drawCutStudio(doc);
+        }
         if (showDayHudOpts) {
             drawDayHudOptions(doc);
         }
@@ -4124,6 +4173,7 @@ public final class McsmPanel {
         drawKeyRow("K  (MCSM)", "Drop Camera Keyframe here (all MC vers!)");
         drawKeyRow("P", "Play / Pause replay");
         drawKeyRow("I  /  O", "Mark Export Start (In) / End (Out)");
+        drawKeyRow("X  /  C  (MCSM)", "Cut Start / Cut End (True Cut List, skips cut footage on export!)");
         drawKeyRow("Ctrl + Scrub", "Preview camera live while scrubbing");
         drawKeyRow("= / -  (Scroll)", "Zoom timeline  |  Ctrl+Scroll = pan");
         drawKeyRow("Ctrl+Z / Ctrl+Y", "Undo / Redo Flashback keyframes");
@@ -4750,7 +4800,7 @@ public final class McsmPanel {
     private static double[] computeSongHandoffAtTick(SidecarData.PanelDoc doc, int exportStartTick, int exportEndTick,
                                                      SidecarData.MusicConfig[] outSong) {
         if (doc == null || doc.songs == null || doc.songs.isEmpty()) return null;
-        double endVidSec = FlashbackBridge.videoSecondsAt(exportEndTick);
+        double endVidSec = CutManager.cutAdjustedVideoSeconds(doc.cuts, exportEndTick);
         SidecarData.MusicConfig best = null;
         double bestNextOff = -1.0;
         int bestStartTick = -1;
@@ -4760,7 +4810,7 @@ public final class McsmPanel {
             int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
             int startTick = (ticks != null && ticks.length > 0) ? ticks[0] : exportStartTick;
             if (startTick >= exportEndTick) continue;
-            double startVidSec = FlashbackBridge.videoSecondsAt(startTick);
+            double startVidSec = CutManager.cutAdjustedVideoSeconds(doc.cuts, startTick);
             double playedSec = Math.max(0.0, endVidSec - startVidSec);
             if (m.clip_length > 0.05 && playedSec > m.clip_length) playedSec = m.clip_length;
             double nextOff = m.offset + playedSec * Math.max(0.5, m.speed);
@@ -5205,8 +5255,27 @@ public final class McsmPanel {
             ExportHelper.saveConfig(cfg);
         }
 
+        boolean hasActiveCutsInExp = CutManager.hasActiveCutsInRange(doc, range[0], range[1]);
+        if (hasActiveCutsInExp) {
+            java.util.List<int[]> keptSegs = CutManager.keptSegments(doc.cuts, range[0], range[1]);
+            double cutRemSec = CutManager.totalRemovedSec(doc.cuts, range[0], range[1]);
+            double finalPostCutSec = Math.max(0.0,
+                    CutManager.cutAdjustedVideoSeconds(doc.cuts, range[1])
+                    - CutManager.cutAdjustedVideoSeconds(doc.cuts, range[0]));
+            ImGuiBridge.textColored(1.0f, 0.58f, 0.58f, 1.0f, String.format(Locale.ROOT,
+                    "[SMART CUT EXPORT] Skipping -%s across %d kept segment(s) -> final length %s (0 flash frames!)",
+                    fmtSec(cutRemSec), keptSegs.size(), fmtSec(finalPostCutSec)));
+        }
+        if (CutManager.isSmartExportActive()) {
+            ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f, CutManager.getSmartExportStatus());
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Cancel Smart Cut##exp_cancel_cut")) {
+                CutManager.cancelSmartExport();
+            }
+        }
+
         boolean blockedByOverwrite = fileExists && !exportAllowOverwrite;
-        boolean busy = FlashbackBridge.isExporting() || audioRendering || postExportMuxing;
+        boolean busy = FlashbackBridge.isExporting() || CutManager.isSmartExportActive() || audioRendering || postExportMuxing;
         if (ImGuiBridge.button("Export Clip Now (" + outPath.getFileName() + ")##exp_now")) {
             if (busy) {
                 exportStatusIsError = true;
@@ -5283,9 +5352,249 @@ public final class McsmPanel {
             String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
             int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
             int sTick = (ticks != null && ticks.length > 0) ? ticks[0] : expRange[0];
-            live1xSongStartVidSec.put(s.id, FlashbackBridge.videoSecondsAt(sTick));
+            live1xSongStartVidSec.put(s.id, CutManager.cutAdjustedVideoSeconds(doc.cuts, sTick));
         }
         live1xLastModCount = FlashbackBridge.editorModCount();
+    }
+
+    public static int getPendingCutInTick() {
+        return cutInTick;
+    }
+
+    private static void markCutInAtPlayhead() {
+        cutInTick = Math.max(0, FlashbackBridge.currentTick());
+        cutStatusIsError = false;
+        cutStatusMsg = "Cut Start set @ " + fmtTick(cutInTick) + " — scrub to end & press C (or click Cut Out)!";
+        camKeyToast = cutStatusMsg;
+        camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+        TimelineMusicOverlay.invalidateDurationCache(null);
+    }
+
+    private static void markCutOutAtPlayhead(SidecarData.PanelDoc doc) {
+        int cur = Math.max(0, FlashbackBridge.currentTick());
+        cutOutTick = cur;
+        if (cutInTick < 0) {
+            cutStatusIsError = false;
+            cutStatusMsg = "Cut End set @ " + fmtTick(cur) + " — scrub to start & press X, then click + Add Cut.";
+            camKeyToast = cutStatusMsg;
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+            return;
+        }
+        int s = Math.min(cutInTick, cur);
+        int e = Math.max(cutInTick, cur);
+        addCutSpanToDoc(doc, s, e, "");
+    }
+
+    private static void addCutSpanToDoc(SidecarData.PanelDoc doc, int startTick, int endTick, String label) {
+        if (doc == null) return;
+        if (endTick <= startTick + 5) {
+            cutStatusIsError = true;
+            cutStatusMsg = "Cut must be at least 0.25s long (mark Cut Start and Cut End at different ticks).";
+            camKeyToast = cutStatusMsg;
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+            return;
+        }
+        if (doc.cuts == null) doc.cuts = new java.util.ArrayList<>();
+        WorldCaptionManager.pushUndo("Add Cut " + fmtTick(startTick) + "->" + fmtTick(endTick));
+        SidecarData.CutSpan cs = new SidecarData.CutSpan();
+        cs.start_tick = startTick;
+        cs.end_tick = endTick;
+        cs.enabled = true;
+        cs.label = label == null ? "" : label;
+        cs.normalize();
+        doc.cuts.add(cs);
+        doc.cuts.sort(java.util.Comparator.comparingInt(c -> c.start_tick));
+        WorldCaptionManager.markDirty();
+        cutInTick = -1;
+        cutOutTick = -1;
+        TimelineMusicOverlay.invalidateDurationCache(null);
+        live1xLastModCount = Integer.MIN_VALUE;
+        if (doc.songs != null && !doc.songs.isEmpty() && !live1xPreviewOn) {
+            startLive1xPreview(doc);
+        }
+        double remSec = Math.max(0.0, FlashbackBridge.videoSecondsAt(endTick) - FlashbackBridge.videoSecondsAt(startTick));
+        cutStatusIsError = false;
+        cutStatusMsg = String.format(Locale.ROOT,
+                "Cut #%d added (%s -> %s, -%s) — auto-skips on play & skipped on export! (Alt+Z to undo)",
+                doc.cuts.size(), fmtTick(startTick), fmtTick(endTick), fmtSec(remSec));
+        camKeyToast = cutStatusMsg;
+        camKeyToastUntilMs = System.currentTimeMillis() + 3400L;
+    }
+
+    private static void drawCutStudio(SidecarData.PanelDoc doc) {
+        if (doc == null) return;
+        if (doc.cuts == null) doc.cuts = new java.util.ArrayList<>();
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(1.0f, 0.52f, 0.52f, 1.0f, "TRUE CUT LIST  |  ZERO EXTRA TIMELINE TRACKS");
+
+        if (ImGuiBridge.smallButton("Set Cut In (X)##cs_in")) {
+            markCutInAtPlayhead();
+        }
+        ImGuiBridge.sameLine();
+        ImGuiBridge.text(cutInTick >= 0 ? fmtTick(cutInTick) : "(unset)");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Set Cut Out (C)##cs_out")) {
+            markCutOutAtPlayhead(doc);
+        }
+        ImGuiBridge.sameLine();
+        ImGuiBridge.text(cutOutTick >= 0 ? fmtTick(cutOutTick) : "(unset)");
+        if (cutInTick >= 0 && cutOutTick > cutInTick + 5) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("+ Add Cut##cs_add")) {
+                addCutSpanToDoc(doc, cutInTick, cutOutTick, "");
+            }
+        }
+        if (cutInTick >= 0 || cutOutTick >= 0) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Reset In/Out##cs_rst")) {
+                cutInTick = -1;
+                cutOutTick = -1;
+                TimelineMusicOverlay.invalidateDurationCache(null);
+            }
+        }
+
+        // 1-click migration for any old 1-tick Skip #N Flashback tracks!
+        java.util.List<FlashbackBridge.TimelapseSpan> existingT = FlashbackBridge.listTimelapses();
+        java.util.List<FlashbackBridge.TimelapseSpan> legacySkips = new java.util.ArrayList<>();
+        for (FlashbackBridge.TimelapseSpan ts : existingT) {
+            if (ts != null && ts.outputTicks <= 2) legacySkips.add(ts);
+        }
+        if (!legacySkips.isEmpty()) {
+            if (ImGuiBridge.smallButton("Convert " + legacySkips.size() + " Skip Track(s) -> Clean Cut List##cs_mig")) {
+                WorldCaptionManager.pushUndo("Convert Skip Tracks to Cuts");
+                for (int i = legacySkips.size() - 1; i >= 0; i--) {
+                    FlashbackBridge.TimelapseSpan ts = legacySkips.get(i);
+                    SidecarData.CutSpan cs = new SidecarData.CutSpan();
+                    cs.start_tick = ts.startTick;
+                    cs.end_tick = ts.endTick;
+                    cs.enabled = true;
+                    cs.normalize();
+                    doc.cuts.add(cs);
+                    FlashbackBridge.removeTimelapseTrack(ts.trackIndex);
+                }
+                doc.cuts.sort(java.util.Comparator.comparingInt(c -> c.start_tick));
+                WorldCaptionManager.markDirty();
+                TimelineMusicOverlay.invalidateDurationCache(null);
+                live1xLastModCount = Integer.MIN_VALUE;
+                cutStatusIsError = false;
+                cutStatusMsg = "Converted " + legacySkips.size() + " Skip track(s) into zero-track Cut List!";
+            }
+        }
+
+        int totalT = Math.max(1, FlashbackBridge.totalTicks());
+        double rawDur = FlashbackBridge.videoSecondsAt(totalT);
+        double remSec = CutManager.totalRemovedSec(doc.cuts, 0, totalT);
+        double finalDur = Math.max(0.0, rawDur - remSec);
+        ImGuiBridge.textColored(0.75f, 0.85f, 0.95f, 1.0f, String.format(Locale.ROOT,
+                "Cuts: %d  |  Removed: -%s  |  Final video: %s (from %s)",
+                doc.cuts.size(), fmtSec(remSec), fmtSec(finalDur), fmtSec(rawDur)));
+        if (!doc.cuts.isEmpty()) {
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Clear All##cs_clr")) {
+                WorldCaptionManager.pushUndo("Clear all cuts");
+                doc.cuts.clear();
+                editingCutId = "";
+                WorldCaptionManager.markDirty();
+                TimelineMusicOverlay.invalidateDurationCache(null);
+                live1xLastModCount = Integer.MIN_VALUE;
+            }
+        }
+
+        for (int i = 0; i < doc.cuts.size(); i++) {
+            SidecarData.CutSpan cs = doc.cuts.get(i);
+            if (cs == null) continue;
+            double cRem = Math.max(0.0, FlashbackBridge.videoSecondsAt(cs.end_tick) - FlashbackBridge.videoSecondsAt(cs.start_tick));
+            if (ImGuiBridge.smallButton((cs.enabled ? "[ON]" : "OFF") + "##cs_en_" + i)) {
+                WorldCaptionManager.pushUndo("Toggle Cut #" + (i + 1));
+                cs.enabled = !cs.enabled;
+                WorldCaptionManager.markDirty();
+                TimelineMusicOverlay.invalidateDurationCache(null);
+                live1xLastModCount = Integer.MIN_VALUE;
+            }
+            ImGuiBridge.sameLine();
+            String rowTxt = String.format(Locale.ROOT, "#%d  %s -> %s  (-%s)",
+                    i + 1, fmtTick(cs.start_tick), fmtTick(cs.end_tick), fmtSec(cRem));
+            if (cs.enabled) ImGuiBridge.textColored(1.0f, 0.72f, 0.72f, 1.0f, rowTxt);
+            else ImGuiBridge.textColored(0.58f, 0.62f, 0.68f, 1.0f, rowTxt);
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("In##cs_gi_" + i)) {
+                FlashbackBridge.goToTick(Math.max(0, cs.start_tick - 20));
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Out##cs_go_" + i)) {
+                FlashbackBridge.goToTick(cs.end_tick);
+            }
+            ImGuiBridge.sameLine();
+            boolean isEd = cs.id.equals(editingCutId);
+            if (ImGuiBridge.smallButton((isEd ? "[Done]" : "Edit") + "##cs_ed_" + i)) {
+                editingCutId = isEd ? "" : cs.id;
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("To TL##cs_tl_" + i)) {
+                String terr = FlashbackBridge.addTimelapseSpan(cs.start_tick, cs.end_tick, 15.0, 1.5, 1.5);
+                if (terr.isEmpty()) {
+                    WorldCaptionManager.pushUndo("Convert Cut to Timelapse");
+                    doc.cuts.remove(i);
+                    WorldCaptionManager.markDirty();
+                    TimelineMusicOverlay.invalidateDurationCache(null);
+                    live1xLastModCount = Integer.MIN_VALUE;
+                    cutStatusIsError = false;
+                    cutStatusMsg = "Converted cut into a 15s soft timelapse!";
+                    break;
+                } else {
+                    cutStatusIsError = true;
+                    cutStatusMsg = terr;
+                }
+            }
+            ImGuiBridge.sameLine();
+            if (ImGuiBridge.smallButton("Del##cs_dl_" + i)) {
+                WorldCaptionManager.pushUndo("Delete Cut #" + (i + 1));
+                doc.cuts.remove(i);
+                if (isEd) editingCutId = "";
+                WorldCaptionManager.markDirty();
+                TimelineMusicOverlay.invalidateDurationCache(null);
+                live1xLastModCount = Integer.MIN_VALUE;
+                break;
+            }
+
+            if (isEd) {
+                ImGuiBridge.text("   Start:");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-5s##cs_sm5_" + i)) { cs.start_tick = Math.max(0, cs.start_tick - 100); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-1s##cs_sm1_" + i)) { cs.start_tick = Math.max(0, cs.start_tick - 20); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+1s##cs_sp1_" + i)) { cs.start_tick = Math.min(cs.end_tick - 10, cs.start_tick + 20); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+5s##cs_sp5_" + i)) { cs.start_tick = Math.min(cs.end_tick - 10, cs.start_tick + 100); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Here##cs_sh_" + i)) {
+                    int ct = FlashbackBridge.currentTick();
+                    if (ct < cs.end_tick - 5) { cs.start_tick = ct; WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                }
+
+                ImGuiBridge.text("   End:  ");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-5s##cs_em5_" + i)) { cs.end_tick = Math.max(cs.start_tick + 10, cs.end_tick - 100); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("-1s##cs_em1_" + i)) { cs.end_tick = Math.max(cs.start_tick + 10, cs.end_tick - 20); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+1s##cs_ep1_" + i)) { cs.end_tick = Math.min(totalT, cs.end_tick + 20); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("+5s##cs_ep5_" + i)) { cs.end_tick = Math.min(totalT, cs.end_tick + 100); WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Here##cs_eh_" + i)) {
+                    int ct = FlashbackBridge.currentTick();
+                    if (ct > cs.start_tick + 5) { cs.end_tick = ct; WorldCaptionManager.markDirty(); TimelineMusicOverlay.invalidateDurationCache(null); live1xLastModCount = Integer.MIN_VALUE; }
+                }
+            }
+        }
+
+        if (!cutStatusMsg.isEmpty()) {
+            if (cutStatusIsError) ImGuiBridge.textColored(1.0f, 0.45f, 0.35f, 1.0f, cutStatusMsg);
+            else ImGuiBridge.textColored(0.45f, 0.95f, 0.55f, 1.0f, cutStatusMsg);
+        }
+        ImGuiBridge.separator();
     }
 
     public static boolean isLive1xPreviewOn() {
@@ -5530,6 +5839,20 @@ public final class McsmPanel {
         // Optional seamless song continuation handoff for the next clip
         if (cfg.auto_handoff_song && handoffSong != null && handoffInfo != null) {
             MusicHandoff.save(handoffSong, handoffInfo[0], doc.name);
+        }
+
+        // Smart Multi-Segment Export: when active MCSM Cuts exist inside [startTick, endTick], render
+        // ONLY the kept segments (never wasting GPU time on cut footage!) and losslessly concat + 1x mux!
+        if (!queueOnly && CutManager.hasActiveCutsInRange(doc, startTick, endTick)) {
+            String cerr = CutManager.startSmartExport(doc, cfg, outPath, startTick, endTick, cfg.auto_mark_exported);
+            if (!cerr.isEmpty()) {
+                exportStatusIsError = true;
+                exportStatusMsg = cerr;
+            } else {
+                exportStatusIsError = false;
+                exportStatusMsg = CutManager.getSmartExportStatus();
+            }
+            return;
         }
 
         // Timelapse-Safe 1.0x Music Export is now handled universally inside ExportJob.run()
