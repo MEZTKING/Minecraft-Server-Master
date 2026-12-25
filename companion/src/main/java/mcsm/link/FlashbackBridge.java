@@ -2683,10 +2683,103 @@ public final class FlashbackBridge {
     /** Converts an existing Timelapse track in-place between Hard (instant) and Soft Start/End! */
     public static String convertTimelapseSoftness(TimelapseSpan sp, double softStartSec, double softEndSec) {
         if (sp == null) return "Invalid timelapse";
-        if (!removeTimelapseTrack(sp.trackIndex)) {
-            return "Could not replace existing timelapse track";
+        return updateTimelapseSpan(sp, sp.startTick, sp.endTick, Math.max(0.5, sp.outputSec), softStartSec, softEndSec);
+    }
+
+    /**
+     * Updates an existing Timelapse track in-place at {@code sp.trackIndex} with a new output length
+     * (and optionally new start/end ticks or softness) without losing its track position.
+     */
+    @SuppressWarnings("unchecked")
+    public static String updateTimelapseSpan(TimelapseSpan sp, int newStartTick, int newEndTick,
+                                             double newOutputSec, double softStartSec, double softEndSec) {
+        ensureResolved();
+        if (sp == null) return "Invalid timelapse";
+        if (mAcquireWrite == null || ctorKeyframeTrack == null) {
+            return "Timelapse API not available in this Flashback version";
         }
-        return addTimelapseSpan(sp.startTick, sp.endTick, Math.max(0.5, sp.outputSec), softStartSec, softEndSec);
+        boolean wantSoft = (softStartSec > 0.05 || softEndSec > 0.05)
+                && ctorTickrateKeyframe != null && speedKfTypeInstance != null && interpEaseInOut != null;
+        if (!wantSoft && (ctorTimelapseKeyframe == null || timelapseKfTypeInstance == null)) {
+            return "Timelapse API not available in this Flashback version";
+        }
+        if (newEndTick <= newStartTick + 10) {
+            return "Timelapse End must be after Timelapse Start (at least 0.5s apart)";
+        }
+        if (newOutputSec < 0.5 || newOutputSec > 3600.0) {
+            return "Target timelapse duration must be between 0.5s and 3600s";
+        }
+        java.util.List<TimelapseSpan> existing = listTimelapses();
+        for (TimelapseSpan ex : existing) {
+            if (ex.trackIndex == sp.trackIndex) continue;
+            if (newStartTick < ex.endTick && newStartTick >= ex.endTick - 10 && newEndTick > ex.endTick) {
+                newStartTick = ex.endTick;
+            }
+            if (newEndTick > ex.startTick && newEndTick <= ex.startTick + 10 && newStartTick < ex.startTick) {
+                newEndTick = ex.startTick;
+            }
+        }
+        for (TimelapseSpan ex : existing) {
+            if (ex.trackIndex == sp.trackIndex) continue;
+            if (newStartTick < ex.endTick && newEndTick > ex.startTick) {
+                return "Overlaps another timelapse! Adjust Start/End outside other spans.";
+            }
+        }
+
+        Object es = editorState();
+        if (es == null) return "No Flashback editor state open";
+
+        // Preserve existing "#N" label index if present, otherwise use 1-based position
+        int idxNum = 1;
+        for (int i = 0; i < existing.size(); i++) {
+            if (existing.get(i).trackIndex == sp.trackIndex) {
+                idxNum = i + 1;
+                break;
+            }
+        }
+        String durLabel = (Math.abs(newOutputSec - Math.rint(newOutputSec)) < 0.05)
+                ? String.format(java.util.Locale.ROOT, "%.0fs", newOutputSec)
+                : String.format(java.util.Locale.ROOT, "%.1fs", newOutputSec);
+
+        long stamp = 0L;
+        try {
+            Object newTr;
+            if (!wantSoft) {
+                int outTicks = Math.max(10, (int) Math.round(newOutputSec * 20.0));
+                Object kfStart = ctorTimelapseKeyframe.newInstance(0);
+                Object kfEnd = ctorTimelapseKeyframe.newInstance(outTicks);
+                String tName = String.format(java.util.Locale.ROOT, "Timelapse #%d (%s)", idxNum, durLabel);
+                newTr = ctorKeyframeTrack.newInstance(timelapseKfTypeInstance);
+                fTrackCustomName.set(newTr, tName);
+                fTrackEnabled.setBoolean(newTr, true);
+                java.util.Map<Integer, Object> kfs = (java.util.Map<Integer, Object>) fTrackKeyframes.get(newTr);
+                kfs.put(Math.max(0, newStartTick), kfStart);
+                kfs.put(Math.max(newStartTick + 10, newEndTick), kfEnd);
+            } else {
+                newTr = buildSoftTimelapseTrack(newStartTick, newEndTick, newOutputSec, softStartSec, softEndSec, idxNum, durLabel);
+            }
+
+            stamp = (long) mAcquireWrite.invoke(es);
+            Object scene = mGetCurrentScene.invoke(es, stamp);
+            if (scene == null) return "No active scene";
+            java.util.List<Object> tracks = (java.util.List<Object>) fSceneTracks.get(scene);
+            if (tracks == null || sp.trackIndex < 0 || sp.trackIndex >= tracks.size()) {
+                return "Timelapse track no longer exists";
+            }
+            tracks.set(sp.trackIndex, newTr);
+            mMarkDirty.invoke(es);
+        } catch (Throwable t) {
+            return "Failed to update timelapse: " + t.getMessage();
+        } finally {
+            if (stamp != 0L) {
+                try { mRelease.invoke(es, stamp); } catch (Throwable ignored) {}
+            }
+        }
+        if (mUpdateRealTimeMappings != null) {
+            try { mUpdateRealTimeMappings.invoke(es); } catch (Throwable ignored) {}
+        }
+        TimelineMusicOverlay.invalidateDurationCache(null);
+        return "";
     }
 
     /** Deletes a single Timelapse track (instant TIMELAPSE or soft SPEED) by its scene track index. */

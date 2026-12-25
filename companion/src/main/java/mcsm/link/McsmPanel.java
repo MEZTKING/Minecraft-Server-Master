@@ -85,6 +85,11 @@ public final class McsmPanel {
     private static int tlStartTick = -1;
     private static int tlEndTick = -1;
     private static double tlTargetSec = 15.0;
+    private static int editingTlTrackIdx = -1;
+    private static int editingTlStartTick = -1;
+    private static int editingTlEndTick = -1;
+    private static double editingTlOutputSec = 15.0;
+    private static Object editingTlLenImStr = null;
     private static double tlSoftRampSec = 1.5;
     private static boolean tlSoftStart = true;
     private static boolean tlSoftEnd = true;
@@ -4301,6 +4306,19 @@ public final class McsmPanel {
                 }
                 if (!isFake1x) {
                     ImGuiBridge.sameLine();
+                    boolean isEdTl = (editingTlTrackIdx == sp.trackIndex);
+                    if (ImGuiBridge.smallButton((isEdTl ? "[Editing]" : "Edit Len") + "##tl_edit_" + i)) {
+                        if (isEdTl) {
+                            editingTlTrackIdx = -1;
+                        } else {
+                            editingTlTrackIdx = sp.trackIndex;
+                            editingTlStartTick = sp.startTick;
+                            editingTlEndTick = sp.endTick;
+                            editingTlOutputSec = Math.max(0.5, Math.round(sp.outputSec * 10.0) / 10.0);
+                            editingTlLenImStr = ImGuiBridge.newImString(24, formatTlTarget(editingTlOutputSec));
+                        }
+                    }
+                    ImGuiBridge.sameLine();
                     String convLbl = (sp.isSoft ? "Make Instant" : "Make Soft") + "##tl_conv_" + i;
                     if (ImGuiBridge.smallButton(convLbl)) {
                         double rampBase = Math.max(0.5, tlSoftRampSec);
@@ -4319,11 +4337,94 @@ public final class McsmPanel {
                 }
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Del##tl_del_" + i)) {
+                    if (editingTlTrackIdx == sp.trackIndex) editingTlTrackIdx = -1;
                     FlashbackBridge.removeTimelapseTrack(sp.trackIndex);
                     live1xLastModCount = Integer.MIN_VALUE;
                     tlStatusIsError = false;
                     tlStatusMsg = "Removed timelapse #" + (i + 1);
                     break;
+                }
+                if (editingTlTrackIdx == sp.trackIndex) {
+                    if (editingTlLenImStr == null) {
+                        editingTlLenImStr = ImGuiBridge.newImString(24, formatTlTarget(editingTlOutputSec));
+                    }
+                    double editReplaySec = Math.max(0.5, (editingTlEndTick - editingTlStartTick) / 20.0);
+                    double editSpd = editReplaySec / Math.max(0.5, editingTlOutputSec);
+                    ImGuiBridge.textColored(0.95f, 0.85f, 0.35f, 1.0f,
+                            String.format(Locale.ROOT, "    Edit #%d: %s -> %s (%.1fs replay => %.1fs output | %.1fx)",
+                                    i + 1, fmtTick(editingTlStartTick), fmtTick(editingTlEndTick), editReplaySec, editingTlOutputSec, editSpd));
+                    // Quick length presets
+                    double[] editPresets = {5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0};
+                    for (int pi = 0; pi < editPresets.length; pi++) {
+                        if (pi > 0) ImGuiBridge.sameLine();
+                        double pv = editPresets[pi];
+                        String pl = (Math.abs(editingTlOutputSec - pv) < 0.2 ? "[" + (int) pv + "s]" : ((int) pv + "s")) + "##tle_p_" + i + "_" + pi;
+                        if (ImGuiBridge.smallButton(pl)) {
+                            editingTlOutputSec = pv;
+                            ImGuiBridge.setImString(editingTlLenImStr, formatTlTarget(editingTlOutputSec));
+                        }
+                    }
+                    // Fine nudge + custom input (supports seconds or M:SS!)
+                    double[] nudges = {-5.0, -1.0, 1.0, 5.0};
+                    String[] nLbls = {"-5s", "-1s", "+1s", "+5s"};
+                    for (int ni = 0; ni < nudges.length; ni++) {
+                        if (ni > 0) ImGuiBridge.sameLine();
+                        if (ImGuiBridge.smallButton(nLbls[ni] + "##tle_n_" + i + "_" + ni)) {
+                            editingTlOutputSec = Math.max(0.5, Math.min(3600.0, Math.round((editingTlOutputSec + nudges[ni]) * 10.0) / 10.0));
+                            ImGuiBridge.setImString(editingTlLenImStr, formatTlTarget(editingTlOutputSec));
+                        }
+                    }
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.setNextItemWidth(74f);
+                    if (ImGuiBridge.inputText("Len (s or M:SS)##tle_in_" + i, editingTlLenImStr)) {
+                        double parsed = parseCustomDurationSec(ImGuiBridge.getImString(editingTlLenImStr));
+                        if (parsed >= 0.5 && parsed <= 3600.0) {
+                            editingTlOutputSec = parsed;
+                        }
+                    }
+                    // Also allow moving Start/End ticks to current playhead anytime!
+                    if (ImGuiBridge.smallButton("Start = Here (" + fmtTick(FlashbackBridge.currentTick()) + ")##tle_sh_" + i)) {
+                        int ct = Math.max(0, FlashbackBridge.currentTick());
+                        if (ct < editingTlEndTick - 10) editingTlStartTick = ct;
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("End = Here (" + fmtTick(FlashbackBridge.currentTick()) + ")##tle_eh_" + i)) {
+                        int ct = Math.max(0, FlashbackBridge.currentTick());
+                        if (ct > editingTlStartTick + 10) editingTlEndTick = ct;
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Apply Changes##tle_ok_" + i)) {
+                        double parsed = parseCustomDurationSec(ImGuiBridge.getImString(editingTlLenImStr));
+                        if (parsed >= 0.5 && parsed <= 3600.0) editingTlOutputSec = parsed;
+                        double sIn = 0.0, sOut = 0.0;
+                        if (sp.isSoft) {
+                            double ramp = Math.max(0.5, tlSoftRampSec);
+                            String sn = sp.styleNote == null ? "" : sp.styleNote.toLowerCase(Locale.ROOT);
+                            boolean hasS = sn.contains("start") || sn.contains("soft");
+                            boolean hasE = sn.contains("end") || sn.contains("soft");
+                            if (sn.contains("start only")) hasE = false;
+                            if (sn.contains("end only")) hasS = false;
+                            sIn = hasS ? ramp : 0.0;
+                            sOut = hasE ? ramp : 0.0;
+                        }
+                        String uerr = FlashbackBridge.updateTimelapseSpan(sp, editingTlStartTick, editingTlEndTick, editingTlOutputSec, sIn, sOut);
+                        live1xLastModCount = Integer.MIN_VALUE;
+                        tlStatusIsError = !uerr.isEmpty();
+                        if (uerr.isEmpty()) {
+                            tlStatusMsg = String.format(Locale.ROOT, "Updated timelapse #%d -> %s (%s -> %s)!",
+                                    i + 1, formatTlTarget(editingTlOutputSec), fmtTick(editingTlStartTick), fmtTick(editingTlEndTick));
+                            camKeyToast = tlStatusMsg;
+                            camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+                            editingTlTrackIdx = -1;
+                            break;
+                        } else {
+                            tlStatusMsg = uerr;
+                        }
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Cancel##tle_c_" + i)) {
+                        editingTlTrackIdx = -1;
+                    }
                 }
             }
         } else {
