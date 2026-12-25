@@ -229,6 +229,9 @@ public final class ImGuiBridge {
         maybeShowTooltip(label);
         return toggled;
     }
+    public static boolean isItemHovered() {
+        return mIsItemHovered != null && callBool(mIsItemHovered);
+    }
     public static void tooltip(String tip) {
         if (tip == null || tip.isEmpty() || mIsItemHovered == null || mBeginTooltip == null || mEndTooltip == null) return;
         try {

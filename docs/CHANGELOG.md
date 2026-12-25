@@ -26,6 +26,8 @@ at the top.
   - **Optional 3D In-World Synced Song Lyrics (`LyricsService`)**: auto-fetch synced lyrics from LRCLIB or load local
     `.lrc`/`.srt` files, place along Flashback's `CAMERA` path or at a fixed spot in their own `Lyrics` group (caption
     cap raised to 256), with live preview, `Re-sync timing`, and 1-click removal.
+  - **Hide Music Categories in Floating Window (`mcsm-link 0.8.30` — `MusicLibrary.java`, `McsmPanel.java`, `ImGuiBridge.java`)**:
+    - Added persistent **`Hide Cats`** checkboxes (and instant **Right-click on any `Cat:` pill** like `Mainstream`, `Movie`, `Other`) inside Flashback's floating Music Library to hide unwanted categories from `All` — persisted in `%APPDATA%\mcsm\music_prefs.json` (`hidden_categories`) across restarts, with a 1-click **`Show All`** reset.
   - **Full-Song Streaming Preview in Floating Window & Desktop (`mcsm-link 0.8.29` — `MusicLibrary.java`, `McsmPanel.java`, `mcsm/music_match.py`, `mcsm/gui.py`)**:
     - Replaced the 18-second `Clip` buffer in Flashback's floating Music Library with a zero-latency streaming **`SourceDataLine`** player that starts in `< 100ms`, plays the **entire song** to the very end (from start or beat drop), uses minimal RAM, and adds a live **seek slider + `-15s` / `+15s` buttons + `MM:SS / MM:SS` progress readout** right in the floating window!
     - Also removed the 15-second preview cap in MCSM Desktop's `Suggest Music…` and `Pull Playlist…` previews so they play the full song too.

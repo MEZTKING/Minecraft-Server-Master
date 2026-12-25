@@ -53,6 +53,9 @@ public final class UiTooltips {
         EXACT.put("BPM", "Sort songs by detected tempo (BPM).");
         EXACT.put("Len", "Sort songs by duration.");
         EXACT.put("Category", "Sort songs by folder/genre category.");
+        EXACT.put("Hide Cats", "Tick categories (like Mainstream, Movie, or Other) to hide them from the Music Library list — saved automatically! You can also right-click any category pill.");
+        EXACT.put("[Hide Cats]", "Collapse the Hide Categories toggles.");
+        EXACT.put("Show All", "Unhide every hidden music category.");
         EXACT.put("Asc", "Ascending sort order (click to flip to Descending).");
         EXACT.put("Desc", "Descending sort order (click to flip to Ascending).");
         EXACT.put("< Prev", "Previous page of matching songs.");

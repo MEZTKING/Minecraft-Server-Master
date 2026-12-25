@@ -120,6 +120,7 @@ public final class MusicLibrary {
     private static volatile String statusMsg = "";
     private static volatile List<Track> allTracks = Collections.emptyList();
     private static volatile List<String> categories = Collections.singletonList("All");
+    private static volatile Set<String> hiddenCategories = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private static volatile int revision = 0;
 
     // Full-song streaming audition preview state (zero-latency SourceDataLine + seek)
@@ -172,6 +173,55 @@ public final class MusicLibrary {
     public static int getRevision() { return revision; }
     public static int getTotalCount() { return allTracks.size(); }
     public static List<String> getCategories() { return categories; }
+
+    public static boolean isCategoryHidden(String cat) {
+        return cat != null && !cat.isBlank() && hiddenCategories.contains(cat.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public static int getHiddenCategoryCount() {
+        return hiddenCategories.size();
+    }
+
+    public static void toggleCategoryHidden(String cat) {
+        if (cat == null || cat.isBlank() || "All".equalsIgnoreCase(cat.trim())) return;
+        String key = cat.trim().toLowerCase(Locale.ROOT);
+        if (!hiddenCategories.remove(key)) {
+            hiddenCategories.add(key);
+        }
+        revision++;
+        saveHiddenCategoriesAsync();
+    }
+
+    public static void clearHiddenCategories() {
+        if (hiddenCategories.isEmpty()) return;
+        hiddenCategories.clear();
+        revision++;
+        saveHiddenCategoriesAsync();
+    }
+
+    private static void saveHiddenCategoriesAsync() {
+        final List<String> snapshot = new ArrayList<>(hiddenCategories);
+        Collections.sort(snapshot);
+        WORKER.submit(() -> {
+            try {
+                Path dir = appDataMcsmDir();
+                Files.createDirectories(dir);
+                Path prefsPath = dir.resolve("music_prefs.json");
+                JsonObject root = new JsonObject();
+                if (Files.isRegularFile(prefsPath)) {
+                    try {
+                        root = JsonParser.parseString(Files.readString(prefsPath, StandardCharsets.UTF_8)).getAsJsonObject();
+                    } catch (Throwable ignored) {}
+                }
+                JsonArray arr = new JsonArray();
+                for (String c : snapshot) arr.add(c);
+                root.add("hidden_categories", arr);
+                Path tmp = prefsPath.resolveSibling("music_prefs.json.part");
+                Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8);
+                Files.move(tmp, prefsPath, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) {}
+        });
+    }
 
     private static String normPathKey(String p) {
         if (p == null) return "";
@@ -232,6 +282,16 @@ public final class MusicLibrary {
                 }
                 if (po.has("preview_volume_pct") && po.get("preview_volume_pct").isJsonPrimitive()) {
                     previewVolumePct = Math.max(0.0f, Math.min(100.0f, po.get("preview_volume_pct").getAsFloat()));
+                }
+                if (po.has("hidden_categories") && po.get("hidden_categories").isJsonArray()) {
+                    Set<String> hc = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+                    for (JsonElement el : po.getAsJsonArray("hidden_categories")) {
+                        if (el.isJsonPrimitive()) {
+                            String v = el.getAsString().trim().toLowerCase(Locale.ROOT);
+                            if (!v.isEmpty() && !"all".equals(v)) hc.add(v);
+                        }
+                    }
+                    hiddenCategories = hc;
                 }
             } catch (Throwable ignored) {}
         }
@@ -410,7 +470,11 @@ public final class MusicLibrary {
             if (favOnly && !t.favorite) continue;
             if (instOnly && t.instrumental < 0.55) continue;
             if (unusedOnly && usedInReplay != null && (usedInReplay.contains(t.normPath) || usedInReplay.contains(t.baseLower))) continue;
-            if (category != null && !category.isEmpty() && !"All".equalsIgnoreCase(category) && !t.category.equalsIgnoreCase(category)) continue;
+            if (category != null && !category.isEmpty() && !"All".equalsIgnoreCase(category)) {
+                if (!t.category.equalsIgnoreCase(category)) continue;
+            } else if (!hiddenCategories.isEmpty()) {
+                if (hiddenCategories.contains(t.category.toLowerCase(Locale.ROOT))) continue;
+            }
 
             if ("safe_only".equals(ytFilter) && !"safe".equals(t.ytStatus)) continue;
             else if ("safe_claimed".equals(ytFilter) && !("safe".equals(t.ytStatus) || "claimed".equals(t.ytStatus))) continue;

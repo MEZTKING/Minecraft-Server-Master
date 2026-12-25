@@ -40,6 +40,7 @@ public final class McsmPanel {
     private static Object libSearchImStr = null;
     private static String libVibeMode = "auto";          // "auto", "all", or epic/hype/emotional/adventure/tense/chill/chaotic
     private static String libCategory = "All";
+    private static boolean showHideCats = false;
     private static String libYtFilter = "hide_blocked";  // "hide_blocked", "safe_only", "safe_claimed", "all"
     private static boolean libFavOnly = false;
     private static boolean libInstOnly = false;
@@ -2710,14 +2711,58 @@ public final class McsmPanel {
             }
         }
 
-        // Row 3: Category pills (dynamic from indexed folders) + YouTube Safety filter
+        // Row 3: Category pills (left-click = filter, right-click = hide/unhide!) + Hide Cats drawer
         List<String> cats = MusicLibrary.getCategories();
         ImGuiBridge.text("Cat:");
         for (int i = 0; i < Math.min(cats.size(), 9); i++) {
             ImGuiBridge.sameLine();
             String cat = cats.get(i);
-            if (modeBtn(cat, cat.equalsIgnoreCase(libCategory))) {
+            boolean isAll = "All".equalsIgnoreCase(cat);
+            boolean isHid = !isAll && MusicLibrary.isCategoryHidden(cat);
+            String pillLbl = isHid ? ("~" + cat + " (off)") : cat;
+            if (modeBtn(pillLbl + "##lib_cat_" + i, cat.equalsIgnoreCase(libCategory))) {
                 libCategory = cat; libPage = 0;
+            }
+            if (!isAll && ImGuiBridge.isItemHovered() && ImGuiBridge.isMouseClicked(1)) {
+                MusicLibrary.toggleCategoryHidden(cat);
+                if (cat.equalsIgnoreCase(libCategory) && MusicLibrary.isCategoryHidden(cat)) {
+                    libCategory = "All";
+                }
+                libPage = 0;
+            }
+            if (!isAll) {
+                ImGuiBridge.tooltip(isHid
+                        ? (cat + " is HIDDEN from 'All'. Left-click to peek, or Right-click to show again.")
+                        : ("Left-click to filter to " + cat + " · Right-click to HIDE " + cat + " from 'All'."));
+            }
+        }
+        int hidCnt = MusicLibrary.getHiddenCategoryCount();
+        ImGuiBridge.sameLine();
+        String hcLbl = (showHideCats ? "[Hide Cats]" : (hidCnt > 0 ? ("Hide (" + hidCnt + ")") : "Hide Cats")) + "##lib_hc_btn";
+        if (ImGuiBridge.smallButton(hcLbl)) {
+            showHideCats = !showHideCats;
+        }
+        if (showHideCats) {
+            ImGuiBridge.textColored(0.95f, 0.78f, 0.40f, 1.0f, "Hide from All:");
+            for (int i = 0; i < Math.min(cats.size(), 9); i++) {
+                String cat = cats.get(i);
+                if ("All".equalsIgnoreCase(cat)) continue;
+                ImGuiBridge.sameLine();
+                boolean isHid = MusicLibrary.isCategoryHidden(cat);
+                if (ImGuiBridge.checkbox(cat + "##lib_hchk_" + i, isHid)) {
+                    MusicLibrary.toggleCategoryHidden(cat);
+                    if (cat.equalsIgnoreCase(libCategory) && MusicLibrary.isCategoryHidden(cat)) {
+                        libCategory = "All";
+                    }
+                    libPage = 0;
+                }
+            }
+            if (hidCnt > 0) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Show All##lib_hc_clr")) {
+                    MusicLibrary.clearHiddenCategories();
+                    libPage = 0;
+                }
             }
         }
         ImGuiBridge.text("YouTube:");
