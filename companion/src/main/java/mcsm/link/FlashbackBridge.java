@@ -504,18 +504,34 @@ public final class FlashbackBridge {
         return Math.max(0.0, (tick - range[0]) / 20.0);
     }
 
-    /** Binary-searches the replay tick whose export-video time matches {@code videoSec}. */
+    /** Binary-searches the replay tick whose export-video time matches {@code videoSec} (single lock/mapping refresh). */
     public static int tickForVideoSeconds(double videoSec) {
         int[] range = exportRange();
         int lo = range[0], hi = Math.max(lo, range[1]);
         if (videoSec <= 0.0) return lo;
-        if (videoSec >= videoSecondsAt(hi)) return hi;
-        for (int i = 0; i < 24 && hi - lo > 1; i++) {
-            int mid = (lo + hi) >>> 1;
-            if (videoSecondsAt(mid) < videoSec) lo = mid;
-            else hi = mid;
+        Object es = editorState();
+        if (es != null && fRealTimeMapping != null && mRealTimeGet != null) {
+            try {
+                if (mUpdateRealTimeMappings != null) mUpdateRealTimeMappings.invoke(es);
+                Object rtm = fRealTimeMapping.get(es);
+                if (rtm != null) {
+                    float t0 = (float) mRealTimeGet.invoke(rtm, (float) lo);
+                    double hiSec = Math.max(0.0, ((float) mRealTimeGet.invoke(rtm, (float) hi) - t0) / 20.0);
+                    if (videoSec >= hiSec) return hi;
+                    for (int i = 0; i < 24 && hi - lo > 1; i++) {
+                        int mid = (lo + hi) >>> 1;
+                        double midSec = Math.max(0.0, ((float) mRealTimeGet.invoke(rtm, (float) mid) - t0) / 20.0);
+                        if (midSec < videoSec) lo = mid;
+                        else hi = mid;
+                    }
+                    double loSec = Math.max(0.0, ((float) mRealTimeGet.invoke(rtm, (float) lo) - t0) / 20.0);
+                    double hiSec2 = Math.max(0.0, ((float) mRealTimeGet.invoke(rtm, (float) hi) - t0) / 20.0);
+                    return Math.abs(loSec - videoSec) <= Math.abs(hiSec2 - videoSec) ? lo : hi;
+                }
+            } catch (Throwable ignored) {}
         }
-        return Math.abs(videoSecondsAt(lo) - videoSec) <= Math.abs(videoSecondsAt(hi) - videoSec) ? lo : hi;
+        int linear = lo + (int) Math.round(videoSec * 20.0);
+        return Math.max(lo, Math.min(hi, linear));
     }
 
     public static Path flashbackDataDir() {

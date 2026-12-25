@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -11,15 +13,20 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Draws real 1.0x exported music spans (accurately mapped through every Flashback timelapse and
- * normal-speed section via {@link FlashbackBridge#tickForVideoSeconds(double)}), beat drop ticks,
- * and a compact live Minecraft Day badge directly onto Flashback's native {@code TimelineWindow}.
+ * normal-speed section), beat drop markers, and a compact live Minecraft Day badge onto Flashback's
+ * native {@code TimelineWindow}.
+ *
+ * <p><b>Lock-safety:</b> Flashback's {@code TimelineWindow} holds a non-reentrant {@code StampedLock}
+ * on {@code EditorState} while rendering. Therefore {@link #refreshSnapshot()} computes all song spans
+ * and day info <em>outside</em> {@code TimelineWindow} (at {@code WindowType.renderAll() TAIL}), and
+ * {@link #render(Object)} only reads the lock-free {@link CachedOverlay} snapshot + ImGui draw calls.
  */
 public final class TimelineMusicOverlay {
     private static volatile boolean enabled = true;
     private static volatile boolean reflInit = false;
     private static volatile boolean reflOk = false;
 
-    // Flashback TimelineWindow static fields
+    // Flashback TimelineWindow static fields (pure floats/ints — zero EditorState locks!)
     private static Field fX, fY, fWidth, fHeight;
     private static Field fTimelineOffset, fMinTicks, fAvailableTicks, fTimelineWidth;
     private static Field fTimestampHeight, fMiddleY, fZoomBarHeight;
@@ -36,30 +43,167 @@ public final class TimelineMusicOverlay {
     // Cached file duration lookup (path -> seconds) so we never do disk I/O per frame
     private static final Map<String, Double> DURATION_CACHE = new ConcurrentHashMap<>();
 
-    // Distinct ABGR colour palettes for stacked songs (ImDrawList uses ABGR: 0xAABBGGRR)
-    private static final int[] FILL_COLS = {
-            0xB855B82E, // emerald green
-            0xB83399EE, // warm amber/gold
-            0xB8DD66AA, // vivid violet
-            0xB8CC9933, // cyan-teal
+    // Lock-free precomputed snapshot refreshed outside TimelineWindow's StampedLock
+    private static volatile CachedOverlay cached = null;
+    private static volatile long lastRefreshMs = 0L;
+
+    private static final class CachedBar {
+        final int startTick;
+        final int endTick;
+        final int dropTick;     // < 0 if none
+        final int expCutTick;   // < 0 if not clipped by Export Out
+        final String label;
+        final String shortName;
+        final int colorIdx;
+        final boolean live1x;
+
+        CachedBar(int startTick, int endTick, int dropTick, int expCutTick,
+                  String label, String shortName, int colorIdx, boolean live1x) {
+            this.startTick = startTick;
+            this.endTick = endTick;
+            this.dropTick = dropTick;
+            this.expCutTick = expCutTick;
+            this.label = label;
+            this.shortName = shortName;
+            this.colorIdx = colorIdx;
+            this.live1x = live1x;
+        }
+    }
+
+    private static final class CachedOverlay {
+        final String dayTxt;
+        final int dayAccentCol;
+        final List<CachedBar> bars;
+
+        CachedOverlay(String dayTxt, int dayAccentCol, List<CachedBar> bars) {
+            this.dayTxt = dayTxt;
+            this.dayAccentCol = dayAccentCol;
+            this.bars = bars;
+        }
+    }
+
+    // Sleek dark-tinted pill fills + vibrant borders (ImDrawList uses ABGR: 0xAABBGGRR)
+    private static final int[] PILL_BG_COLS = {
+            0xEB172B1F, // deep emerald slate
+            0xEB172433, // deep amber-slate
+            0xEB2A1A2E, // deep plum slate
+            0xEB2A2416, // deep teal-slate
     };
     private static final int[] EDGE_COLS = {
-            0xFF70EE45,
-            0xFF45BBFF,
-            0xFFFF88CC,
-            0xFFFFCC44,
+            0xFF66EE44, // bright emerald
+            0xFF45BBFF, // bright amber-gold
+            0xFFFF77CC, // bright violet-pink
+            0xFFFFCC44, // bright cyan-gold
     };
     private static final int[] GUIDE_COLS = {
-            0x4470EE45,
-            0x4445BBFF,
-            0x44FF88CC,
-            0x44FFCC44,
+            0x6666EE44,
+            0x6645BBFF,
+            0x66FF77CC,
+            0x66FFCC44,
     };
 
     private TimelineMusicOverlay() {}
 
     public static boolean isEnabled() { return enabled; }
     public static void setEnabled(boolean on) { enabled = on; }
+
+    /**
+     * Refreshes the lock-free overlay snapshot. MUST be called outside {@code TimelineWindow.render()}
+     * (e.g. from {@code WindowType.renderAll() TAIL}) so {@code EditorState.sceneLock} is never held.
+     */
+    public static void refreshSnapshot() {
+        if (!enabled) {
+            cached = null;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (cached != null && now - lastRefreshMs < 180L) return;
+        lastRefreshMs = now;
+        try {
+            if (!FlashbackBridge.isReplayOpen() || FlashbackBridge.isExporting()) {
+                cached = null;
+                return;
+            }
+            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
+
+            // 1) Compact Minecraft Day badge
+            String dayTxt = null;
+            int dayAccent = 0xFF44CCFF;
+            FlashbackBridge.MinecraftDayInfo dayInfo = FlashbackBridge.currentMinecraftDayInfo();
+            if (dayInfo != null) {
+                int dayOffset = (doc != null && doc.day_counter != null) ? doc.day_counter.day_offset : 0;
+                long shownDay = Math.max(0L, dayInfo.day + dayOffset);
+                dayTxt = String.format(Locale.ROOT, "Day %d  %02d:%02d", shownDay, dayInfo.hour, dayInfo.minute);
+                dayAccent = dayInfo.isNight ? 0xFFEEAA66 : (dayInfo.isDawnOrDusk ? 0xFF5599FF : 0xFF44CCFF);
+            }
+
+            // 2) Real 1.0x exported music span bar(s)
+            List<CachedBar> bars;
+            if (doc == null || doc.songs == null || doc.songs.isEmpty()) {
+                bars = Collections.emptyList();
+            } else {
+                bars = new ArrayList<>(doc.songs.size());
+                int totalTicks = Math.max(1, FlashbackBridge.totalTicks());
+                int[] expRange = FlashbackBridge.exportRange();
+                boolean hasExpRange = FlashbackBridge.hasExplicitExportRange()
+                        && expRange != null && expRange.length >= 2 && expRange[1] > expRange[0];
+                boolean live1x = McsmPanel.isLive1xPreviewOn();
+                double maxReplayVidSec = FlashbackBridge.videoSecondsAt(totalTicks);
+
+                int idx = 0;
+                for (int i = 0; i < doc.songs.size(); i++) {
+                    SidecarData.MusicConfig s = doc.songs.get(i);
+                    if (s == null) continue;
+                    String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                    int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
+                    int startTick;
+                    if (ticks != null && ticks.length > 0) {
+                        startTick = ticks[0];
+                    } else if (s.start > 0.001) {
+                        startTick = FlashbackBridge.tickForVideoSeconds(s.start);
+                    } else {
+                        startTick = hasExpRange ? expRange[0] : 0;
+                    }
+
+                    double startVidSec = FlashbackBridge.videoSecondsAt(startTick);
+                    double realDurSec = resolvePlayableDurationSec(s);
+                    if (realDurSec <= 0.1) continue;
+
+                    double endVidSec = startVidSec + realDurSec;
+                    boolean clippedByReplayEnd = endVidSec > maxReplayVidSec + 0.05;
+                    int endTick = clippedByReplayEnd
+                            ? totalTicks
+                            : Math.min(totalTicks, FlashbackBridge.tickForVideoSeconds(endVidSec));
+                    if (endTick <= startTick) endTick = Math.min(totalTicks, startTick + 1);
+
+                    int expCutTick = (hasExpRange && expRange[1] > startTick && expRange[1] < endTick)
+                            ? expRange[1]
+                            : -1;
+
+                    int dropTick = -1;
+                    double dropSrcSec = lookupDropSec(s);
+                    if (dropSrcSec > s.offset + 0.2) {
+                        double sp = (s.speed >= 0.5 && s.speed <= 2.0) ? s.speed : 1.0;
+                        double dropRelSec = (dropSrcSec - s.offset) / sp;
+                        if (dropRelSec > 0.1 && dropRelSec < realDurSec - 0.1) {
+                            dropTick = FlashbackBridge.tickForVideoSeconds(startVidSec + dropRelSec);
+                        }
+                    }
+
+                    String rawName = (s.name != null && !s.name.isBlank()) ? s.name : tr;
+                    rawName = rawName.replaceAll("\\.[^.]+$", "").trim();
+                    if (rawName.length() > 30) rawName = rawName.substring(0, 29) + "...";
+                    double endSongSec = s.offset + realDurSec * ((s.speed >= 0.5 && s.speed <= 2.0) ? s.speed : 1.0);
+                    String rangeTxt = fmtMinSec(s.offset) + "->" + fmtMinSec(endSongSec);
+                    String prefix = live1x ? "[1x] " : "[REAL MUSIC] ";
+                    String fullLabel = prefix + rawName + "  (" + rangeTxt + " | " + fmtMinSec(realDurSec) + " real)";
+                    bars.add(new CachedBar(startTick, endTick, dropTick, expCutTick, fullLabel, rawName, idx, live1x));
+                    idx++;
+                }
+            }
+            cached = new CachedOverlay(dayTxt, dayAccent, bars);
+        } catch (Throwable ignored) {}
+    }
 
     private static boolean ensureRefl(Object drawList) {
         if (reflInit) return reflOk;
@@ -108,10 +252,14 @@ public final class TimelineMusicOverlay {
         }
     }
 
+    /**
+     * Pure lock-free draw pass called inside {@code TimelineWindow}. Never touches {@code EditorState}.
+     */
     public static void render(Object drawList) {
         if (!enabled || drawList == null) return;
+        CachedOverlay snap = cached;
+        if (snap == null) return;
         try {
-            if (!FlashbackBridge.isReplayOpen() || FlashbackBridge.isExporting()) return;
             if (!ensureRefl(drawList)) return;
 
             float wx = fX.getFloat(null);
@@ -127,150 +275,93 @@ public final class TimelineMusicOverlay {
 
             if (availT <= 0.5f || tlW <= 20f) return;
 
-            // 1) Compact live Minecraft Day badge in the top-left of the timeline header (left of the tick ruler)
-            FlashbackBridge.MinecraftDayInfo dayInfo = FlashbackBridge.currentMinecraftDayInfo();
-            if (dayInfo != null && tlOff >= 92) {
-                SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
-                int dayOffset = (doc != null && doc.day_counter != null) ? doc.day_counter.day_offset : 0;
-                long shownDay = Math.max(0L, dayInfo.day + dayOffset);
-                String dayTxt = String.format(Locale.ROOT, "Day %d  %02d:%02d", shownDay, dayInfo.hour, dayInfo.minute);
+            // 1) Compact live Minecraft Day badge in the top-left header (left of the tick ruler)
+            if (snap.dayTxt != null && tlOff >= 92) {
                 float bx1 = wx + 6f;
                 float by1 = wy + Math.max(2f, tsH - 14f);
-                float bx2 = Math.min(wx + tlOff - 6f, bx1 + Math.max(82f, dayTxt.length() * 6.5f + 12f));
+                float bx2 = Math.min(wx + tlOff - 6f, bx1 + Math.max(82f, snap.dayTxt.length() * 6.5f + 12f));
                 float by2 = by1 + 15f;
-                int bgCol = 0xCC1E1810; // dark warm slate (ABGR)
-                int accentCol = dayInfo.isNight ? 0xFFEEAA66 : (dayInfo.isDawnOrDusk ? 0xFF5599FF : 0xFF44CCFF);
-                mAddRectFilled.invoke(drawList, bx1, by1, bx2, by2, bgCol);
-                mAddRectFilled.invoke(drawList, bx1, by1, bx1 + 2.5f, by2, accentCol);
+                mAddRectFilled.invoke(drawList, bx1, by1, bx2, by2, 0xD41C1610);
+                mAddRectFilled.invoke(drawList, bx1, by1, bx1 + 2.5f, by2, snap.dayAccentCol);
                 mAddRect.invoke(drawList, bx1, by1, bx2, by2, 0x66FFFFFF);
-                mAddText.invoke(drawList, bx1 + 6f, by1 + 1f, 0xFFF5F8FF, dayTxt);
+                mAddText.invoke(drawList, bx1 + 6f, by1 + 1f, 0xFFF5F8FF, snap.dayTxt);
             }
 
-            // 2) Draw real 1.0x exported music span bar(s) directly along the timeline ruler & tracks
-            SidecarData.PanelDoc doc = WorldCaptionManager.getDoc();
-            if (doc == null || doc.songs == null || doc.songs.isEmpty()) return;
+            if (snap.bars.isEmpty()) return;
 
             float clipLeft = wx + tlOff;
             float clipRight = wx + tlOff + tlW;
             float tracksTop = wy + midY;
-            float tracksBottom = Math.max(tracksTop + 12f, wy + wh - zbH);
+            float tracksBottom = Math.max(tracksTop + 18f, wy + wh - zbH);
 
-            int totalTicks = Math.max(1, FlashbackBridge.totalTicks());
-            int[] expRange = FlashbackBridge.exportRange();
-            boolean hasExpRange = FlashbackBridge.hasExplicitExportRange() && expRange != null && expRange.length >= 2 && expRange[1] > expRange[0];
-            boolean live1x = McsmPanel.isLive1xPreviewOn();
-
-            mPushClipRect.invoke(drawList, clipLeft, wy, clipRight, tracksBottom, true);
+            // Dock real-music bar(s) cleanly at the BOTTOM of the timeline track canvas (right above
+            // the zoom scrollbar) so ruler tick marks and keyframes are never overlapped or cluttered!
+            mPushClipRect.invoke(drawList, clipLeft, tracksTop, clipRight, tracksBottom, true);
             try {
-                float barH = 13f;
-                int drawnIdx = 0;
-                for (int i = 0; i < doc.songs.size(); i++) {
-                    SidecarData.MusicConfig s = doc.songs.get(i);
-                    if (s == null) continue;
-                    String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
-                    int[] ticks = FlashbackBridge.getAudioTicksForTrack(tr);
-                    int startTick;
-                    if (ticks != null && ticks.length > 0) {
-                        startTick = ticks[0];
-                    } else if (s.start > 0.001) {
-                        startTick = FlashbackBridge.tickForVideoSeconds(s.start);
-                    } else {
-                        startTick = hasExpRange ? expRange[0] : 0;
-                    }
+                float barH = 15f;
+                for (int i = 0; i < snap.bars.size(); i++) {
+                    CachedBar b = snap.bars.get(i);
+                    float x1 = wx + tlOff + ((b.startTick - minT) / availT) * tlW;
+                    float x2 = wx + tlOff + ((b.endTick - minT) / availT) * tlW;
+                    if (x2 < clipLeft - 2f || x1 > clipRight + 2f) continue;
 
-                    double startVidSec = FlashbackBridge.videoSecondsAt(startTick);
-                    double realDurSec = resolvePlayableDurationSec(s);
-                    if (realDurSec <= 0.1) continue;
+                    int ci = b.colorIdx % PILL_BG_COLS.length;
+                    int bgCol = b.live1x ? 0xEB2E2412 : PILL_BG_COLS[ci];
+                    int edgeCol = b.live1x ? 0xFF55DDFF : EDGE_COLS[ci];
+                    int guideCol = b.live1x ? 0x6655DDFF : GUIDE_COLS[ci];
 
-                    double endVidSec = startVidSec + realDurSec;
-                    double maxReplayVidSec = FlashbackBridge.videoSecondsAt(totalTicks);
-                    boolean clippedByReplayEnd = endVidSec > maxReplayVidSec + 0.05;
-                    int endTick = clippedByReplayEnd
-                            ? totalTicks
-                            : Math.min(totalTicks, FlashbackBridge.tickForVideoSeconds(endVidSec));
-                    if (endTick <= startTick) endTick = Math.min(totalTicks, startTick + 1);
-
-                    float x1 = wx + tlOff + ((startTick - minT) / availT) * tlW;
-                    float x2 = wx + tlOff + ((endTick - minT) / availT) * tlW;
-                    if (x2 < clipLeft - 2f || x1 > clipRight + 2f) {
-                        drawnIdx++;
-                        continue;
-                    }
-
-                    int ci = drawnIdx % FILL_COLS.length;
-                    int fillCol = live1x ? 0xCC44AAEE : FILL_COLS[ci]; // bright gold-orange when 1x Live Preview is active
-                    int edgeCol = live1x ? 0xFF55DDFF : EDGE_COLS[ci];
-                    int guideCol = live1x ? 0x5555DDFF : GUIDE_COLS[ci];
-
-                    // Place Song #1 cleanly right along the bottom of the ruler band; stack extra songs directly beneath
-                    float by1 = Math.max(wy + tsH, tracksTop - barH - 1f) + drawnIdx * (barH + 1f);
-                    float by2 = by1 + barH;
+                    float by2 = tracksBottom - 3f - i * (barH + 2f);
+                    float by1 = by2 - barH;
+                    if (by1 < tracksTop + 2f) break;
 
                     float visX1 = Math.max(clipLeft, x1);
-                    float visX2 = Math.min(clipRight, Math.max(x1 + 4f, x2));
+                    float visX2 = Math.min(clipRight, Math.max(x1 + 6f, x2));
 
-                    // Subtle translucent span tint down over the timeline tracks (very gentle so keyframes stay crisp)
-                    mAddRectFilled.invoke(drawList, visX1, tracksTop, visX2, tracksBottom, (fillCol & 0x00FFFFFF) | 0x16000000);
-
-                    // Main Real-Music ribbon bar
-                    mAddRectFilled.invoke(drawList, visX1, by1, visX2, by2, fillCol);
+                    // Crisp dark pill + bright left/top accent border (zero ruler ticks cutting through!)
+                    mAddRectFilled.invoke(drawList, visX1, by1, visX2, by2, bgCol);
                     mAddRect.invoke(drawList, visX1, by1, visX2, by2, edgeCol);
+                    mAddRectFilled.invoke(drawList, visX1, by1, visX2, by1 + 2.0f, edgeCol);
 
-                    // Crisp vertical START line + play triangle
+                    // Subtle vertical START & END guide lines rising cleanly across the track area
                     if (x1 >= clipLeft && x1 <= clipRight) {
-                        mAddLine.invoke(drawList, x1, by1, x1, tracksBottom, guideCol, 1.5f);
-                        mAddRectFilled.invoke(drawList, x1, by1, x1 + 2.5f, by2, edgeCol);
+                        mAddLine.invoke(drawList, x1, tracksTop, x1, by1, guideCol, 1.25f);
+                        mAddRectFilled.invoke(drawList, x1, by1, x1 + 3.0f, by2, edgeCol);
                     }
-                    // Crisp vertical END line
                     if (x2 >= clipLeft && x2 <= clipRight) {
-                        mAddLine.invoke(drawList, x2, by1, x2, tracksBottom, guideCol, 1.5f);
-                        mAddRectFilled.invoke(drawList, x2 - 2.0f, by1, x2, by2, edgeCol);
+                        mAddLine.invoke(drawList, x2, tracksTop, x2, by1, guideCol, 1.25f);
+                        mAddRectFilled.invoke(drawList, x2 - 2.5f, by1, x2, by2, edgeCol);
                     }
 
-                    // If Export Out cuts the song before it finishes, draw a clear red-orange cutoff marker
-                    if (hasExpRange && expRange[1] > startTick && expRange[1] < endTick) {
-                        float ex = wx + tlOff + ((expRange[1] - minT) / availT) * tlW;
+                    // Export Out cutoff marker if export ends before the song finishes
+                    if (b.expCutTick > 0) {
+                        float ex = wx + tlOff + ((b.expCutTick - minT) / availT) * tlW;
                         if (ex >= clipLeft && ex <= clipRight) {
                             mAddLine.invoke(drawList, ex, by1, ex, by2, 0xFF4455FF, 2.5f);
                         }
                     }
 
-                    // Optional Beat Drop diamond marker inside the real-music bar!
-                    double dropSrcSec = lookupDropSec(s);
-                    if (dropSrcSec > s.offset + 0.2) {
-                        double sp = (s.speed >= 0.5 && s.speed <= 2.0) ? s.speed : 1.0;
-                        double dropRelSec = (dropSrcSec - s.offset) / sp;
-                        if (dropRelSec > 0.1 && dropRelSec < realDurSec - 0.1) {
-                            int dropTick = FlashbackBridge.tickForVideoSeconds(startVidSec + dropRelSec);
-                            float dx = wx + tlOff + ((dropTick - minT) / availT) * tlW;
-                            if (dx >= clipLeft && dx <= clipRight) {
-                                mAddLine.invoke(drawList, dx, by1, dx, tracksBottom, 0x6633DDFF, 1.5f);
-                                mAddTriangleFilled.invoke(drawList,
-                                        dx, by1 - 1f,
-                                        dx - 4f, by1 + 5f,
-                                        dx + 4f, by1 + 5f,
-                                        0xFF22DDFF); // bright gold-yellow in ABGR
-                            }
+                    // Beat Drop gold guide + triangle marker
+                    if (b.dropTick > 0) {
+                        float dx = wx + tlOff + ((b.dropTick - minT) / availT) * tlW;
+                        if (dx >= clipLeft && dx <= clipRight) {
+                            mAddLine.invoke(drawList, dx, tracksTop, dx, by1, 0x7722DDFF, 1.5f);
+                            mAddTriangleFilled.invoke(drawList,
+                                    dx, by1 - 1f,
+                                    dx - 4.5f, by1 + 5.5f,
+                                    dx + 4.5f, by1 + 5.5f,
+                                    0xFF22DDFF);
                         }
                     }
 
-                    // Build concise, informative label clamped inside the visible bar
-                    String rawName = (s.name != null && !s.name.isBlank()) ? s.name : tr;
-                    rawName = rawName.replaceAll("\\.[^.]+$", "").trim();
-                    if (rawName.length() > 26) rawName = rawName.substring(0, 25) + "...";
-                    double endSongSec = s.offset + realDurSec * ((s.speed >= 0.5 && s.speed <= 2.0) ? s.speed : 1.0);
-                    String rangeTxt = fmtMinSec(s.offset) + "->" + fmtMinSec(endSongSec);
-                    String prefix = live1x ? "[1x MUSIC] " : "[REAL MUSIC] ";
-                    String fullLabel = prefix + rawName + "  (" + rangeTxt + " · " + fmtMinSec(realDurSec) + " real)";
-                    float availPx = visX2 - visX1 - 8f;
+                    // Crisp label clamped inside visible pill
+                    float availPx = visX2 - visX1 - 10f;
                     if (availPx >= 24f) {
                         int maxChars = Math.max(4, (int) (availPx / 6.3f));
-                        String shown = fullLabel.length() > maxChars
-                                ? (maxChars > 10 ? fullLabel.substring(0, maxChars - 2) + ".." : rawName.substring(0, Math.min(rawName.length(), maxChars)))
-                                : fullLabel;
-                        mAddText.invoke(drawList, visX1 + 5f, by1 + 0.5f, 0xFFFFFFFF, shown);
+                        String shown = b.label.length() > maxChars
+                                ? (maxChars > 10 ? b.label.substring(0, maxChars - 2) + ".." : b.shortName.substring(0, Math.min(b.shortName.length(), maxChars)))
+                                : b.label;
+                        mAddText.invoke(drawList, visX1 + 6f, by1 + 2f, 0xFFF4FAFF, shown);
                     }
-                    drawnIdx++;
                 }
             } finally {
                 mPopClipRect.invoke(drawList);
@@ -284,7 +375,6 @@ public final class TimelineMusicOverlay {
         if (s.clip_length > 0.1) {
             return s.clip_length / sp;
         }
-        // Check rendered timeline WAV duration first (most exact since offset/speed/clip are already baked in!)
         if (s.timeline_file != null && !s.timeline_file.isBlank()) {
             double tlDur = cachedFileDuration(s.timeline_file);
             if (tlDur > 0.1) return tlDur;
@@ -299,15 +389,15 @@ public final class TimelineMusicOverlay {
         if (totalSrc <= 0.1 && s.file != null && !s.file.isBlank()) {
             totalSrc = cachedFileDuration(s.file);
         }
-        if (totalSrc <= 0.1) return 60.0; // safe fallback if unprobed
+        if (totalSrc <= 0.1) return 60.0;
         double rem = Math.max(0.5, totalSrc - Math.max(0.0, s.offset));
         return rem / sp;
     }
 
     private static double cachedFileDuration(String path) {
         if (path == null || path.isBlank()) return 0.0;
-        Double cached = DURATION_CACHE.get(path);
-        if (cached != null) return cached;
+        Double cachedDur = DURATION_CACHE.get(path);
+        if (cachedDur != null) return cachedDur;
         double dur = readWavDurationFast(path);
         if (dur <= 0.0) {
             try {
@@ -328,7 +418,6 @@ public final class TimelineMusicOverlay {
         return 0.0;
     }
 
-    /** Reads standard PCM WAV header in <0.1ms (zero external process, safe on render thread once per file). */
     private static double readWavDurationFast(String path) {
         File f = new File(path);
         if (!f.isFile() || !path.toLowerCase(Locale.ROOT).endsWith(".wav")) return 0.0;
@@ -366,6 +455,7 @@ public final class TimelineMusicOverlay {
 
     public static void invalidateDurationCache(String path) {
         if (path != null) DURATION_CACHE.remove(path);
+        lastRefreshMs = 0L;
     }
 
     private static String fmtMinSec(double sec) {
