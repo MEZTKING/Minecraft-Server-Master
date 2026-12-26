@@ -535,14 +535,16 @@ class App(ttk.Frame):
         self._undo_replaying: bool = False
         self._mp_snaps: dict[str, dict] = {}
         self._mon_snaps: dict[str, dict] = {}
+        self._fullscreen_wins: dict[int, dict] = {}
+        self._log_visible: bool = True
         root.title(f"{APP_NAME} {version_string()}")
         sw = max(1024, root.winfo_screenwidth())
         sh = max(720, root.winfo_screenheight())
-        w = min(1360, max(960, int(sw * 0.82)))
-        h = min(860, max(680, int(sh * 0.82)))
+        w = min(1480, max(1040, int(sw * 0.88)))
+        h = min(920, max(700, int(sh * 0.86)))
         x = max(0, (sw - w) // 2)
         y = max(0, (sh - h) // 2 - 20)
-        root.minsize(920, 620)
+        root.minsize(960, 640)
         root.geometry(f"{w}x{h}+{x}+{y}")
         self.grid(sticky="nsew")
         root.columnconfigure(0, weight=1)
@@ -557,6 +559,8 @@ class App(ttk.Frame):
         self._light_theme = ttk.Style(root).theme_use()
         self.dark_mode = False
         root.bind_class("Toplevel", "<Map>", self._on_toplevel_map, add="+")
+        root.bind_all("<F11>", self._on_key_fullscreen, add="+")
+        root.bind_all("<Escape>", self._on_key_escape_fullscreen, add="+")
         for _seq in ("<Control-z>", "<Control-Z>"):
             root.bind_all(_seq, self._on_key_undo, add="+")
         for _seq in ("<Control-y>", "<Control-Y>", "<Control-Shift-Z>", "<Control-Shift-z>"):
@@ -573,6 +577,16 @@ class App(ttk.Frame):
         box = ttk.LabelFrame(self, text="Server", padding=8)
         box.grid(row=0, column=0, sticky="ew")
         box.columnconfigure(1, weight=1)
+        self._source_box = box
+        # Compact 1-line bar shown only while Main Window is in Cinema Fullscreen (F11)
+        fs_bar = ttk.Frame(self, padding=(4, 2))
+        self._fs_bar = fs_bar
+        self._fs_status_lbl = ttk.Label(fs_bar, text="Fullscreen Mode", font=("Segoe UI", 9, "bold"))
+        self._fs_status_lbl.pack(side="left", fill="x", expand=True)
+        ttk.Button(fs_bar, text="📊 Analytics", command=self._open_analytics_dashboard).pack(side="right", padx=(4, 0))
+        ttk.Button(fs_bar, text="📋 Log", command=self._toggle_log_pane).pack(side="right", padx=(4, 0))
+        ttk.Button(fs_bar, text="🌙 Theme", command=self._toggle_dark_mode).pack(side="right", padx=(4, 0))
+        ttk.Button(fs_bar, text="✕ Exit Fullscreen (F11)", command=lambda: self._toggle_fullscreen(self.root)).pack(side="right", padx=(4, 0))
         ttk.Label(box, text="Download:").grid(row=0, column=0, sticky="w")
         self.server_var = tk.StringVar()
         ttk.Entry(box, textvariable=self.server_var).grid(row=0, column=1, sticky="ew", padx=4)
@@ -707,9 +721,14 @@ class App(ttk.Frame):
         ttk.Button(self.upd_buttons, text="Update", command=self._upd_install).pack(side="left", padx=4)
         ttk.Button(self.upd_buttons, text="Later", command=self._upd_later).pack(side="left")
         ttk.Button(row, text="Guide & Hotkeys", command=self._show_guide).pack(side="right")
-        ttk.Button(row, text="💾 Backups", command=self._show_backups_dialog).pack(side="right", padx=(0, 6))
+        self.fs_btn = ttk.Button(row, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(self.root))
+        self.fs_btn.pack(side="right", padx=(0, 5))
+        self.log_toggle_btn = ttk.Button(row, text="📋 Log", command=self._toggle_log_pane)
+        self.log_toggle_btn.pack(side="right", padx=(0, 5))
+        ttk.Button(row, text="📊 Analytics", command=self._open_analytics_dashboard).pack(side="right", padx=(0, 5))
+        ttk.Button(row, text="💾 Backups", command=self._show_backups_dialog).pack(side="right", padx=(0, 5))
         self.theme_btn = ttk.Button(row, text="🌙 Dark mode", command=self._toggle_dark_mode)
-        self.theme_btn.pack(side="right", padx=(0, 6))
+        self.theme_btn.pack(side="right", padx=(0, 5))
         self.redo_btn = ttk.Button(row, text="↪ Redo", command=self._app_redo, state="disabled")
         self.redo_btn.pack(side="right", padx=(0, 4))
         self.undo_btn = ttk.Button(row, text="↩ Undo", command=self._app_undo, state="disabled")
@@ -1014,12 +1033,170 @@ class App(ttk.Frame):
         self._refresh_undo_buttons()
         self._set_undo_feedback(entry.get("kind", ""), f"↪ Redid: {entry.get('label') or 'change'}")
 
+    def _toggle_log_pane(self) -> None:
+        """Show or hide the bottom Output log box so tabs & graphs get full vertical space."""
+        self._log_visible = not getattr(self, "_log_visible", True)
+        lbl = getattr(self, "_log_lbl", None)
+        frm = getattr(self, "_log_frame", None)
+        if self._log_visible:
+            if lbl is not None:
+                lbl.grid()
+            if frm is not None:
+                frm.grid()
+        else:
+            if lbl is not None:
+                lbl.grid_remove()
+            if frm is not None:
+                frm.grid_remove()
+
+    def _toggle_fullscreen(self, target_win=None) -> None:
+        """Toggle true Cinema/Studio Fullscreen (F11) on the main app OR any popup window."""
+        win = target_win if target_win is not None else self.root
+        try:
+            if not win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        wid = id(win)
+        info = self._fullscreen_wins.get(wid)
+        entering = not bool(info and info.get("active"))
+        is_main = (win is self.root)
+
+        if entering:
+            try:
+                prev_state = str(win.state())
+            except tk.TclError:
+                prev_state = "normal"
+            try:
+                prev_geom = win.geometry()
+            except tk.TclError:
+                prev_geom = ""
+            self._fullscreen_wins[wid] = {
+                "active": True,
+                "geom": prev_geom,
+                "state": prev_state,
+                "log_was_visible": getattr(self, "_log_visible", True),
+            }
+            if is_main:
+                # Collapse top Server box + Output log into sleek 1-line Fullscreen bar (~95% screen for workspace!)
+                if hasattr(self, "_source_box"):
+                    self._source_box.grid_remove()
+                if hasattr(self, "_fs_bar"):
+                    self._fs_status_lbl.configure(text=self.status_var.get() or "Fullscreen Workspace")
+                    self._fs_bar.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+                if getattr(self, "_log_visible", True):
+                    self._toggle_log_pane()
+                if hasattr(self, "fs_btn"):
+                    self.fs_btn.configure(text="✕ Exit Fullscreen (F11)")
+            try:
+                if prev_state == "zoomed":
+                    win.state("normal")
+                win.attributes("-fullscreen", True)
+            except tk.TclError:
+                try:
+                    win.state("zoomed")
+                except tk.TclError:
+                    pass
+            fs_b = getattr(win, "_mcsm_fs_btn", None)
+            if fs_b is not None:
+                try:
+                    fs_b.configure(text="✕ Exit Fullscreen (F11)")
+                except tk.TclError:
+                    pass
+        else:
+            saved = self._fullscreen_wins.pop(wid, {})
+            try:
+                win.attributes("-fullscreen", False)
+            except tk.TclError:
+                pass
+            if is_main:
+                if hasattr(self, "_fs_bar"):
+                    self._fs_bar.grid_remove()
+                if hasattr(self, "_source_box"):
+                    self._source_box.grid()
+                if saved.get("log_was_visible", True) and not getattr(self, "_log_visible", True):
+                    self._toggle_log_pane()
+                if hasattr(self, "fs_btn"):
+                    self.fs_btn.configure(text="⛶ Fullscreen (F11)")
+            try:
+                if saved.get("state") == "zoomed":
+                    win.state("zoomed")
+                elif saved.get("geom"):
+                    win.geometry(saved["geom"])
+            except tk.TclError:
+                pass
+            fs_b = getattr(win, "_mcsm_fs_btn", None)
+            if fs_b is not None:
+                try:
+                    fs_b.configure(text="⛶ Fullscreen (F11)")
+                except tk.TclError:
+                    pass
+
+    def _on_key_fullscreen(self, ev=None):
+        w = ev.widget.winfo_toplevel() if (ev is not None and getattr(ev, "widget", None) is not None) else self.root
+        self._toggle_fullscreen(w)
+        return "break"
+
+    def _on_key_escape_fullscreen(self, ev=None):
+        w = ev.widget.winfo_toplevel() if (ev is not None and getattr(ev, "widget", None) is not None) else self.root
+        if (self._fullscreen_wins.get(id(w)) or {}).get("active"):
+            self._toggle_fullscreen(w)
+            return "break"
+        return None
+
+    def _fit_popup_window(self, win: tk.Toplevel) -> None:
+        """Auto-fit, comfortably size, clamp to screen, and center any popup window cleanly."""
+        try:
+            if not win.winfo_exists() or win.overrideredirect() or getattr(win, "_mcsm_fitted", False):
+                return
+            win._mcsm_fitted = True
+            win.update_idletasks()
+            sw = max(1024, win.winfo_screenwidth())
+            sh = max(720, win.winfo_screenheight())
+            max_w = int(sw * 0.94)
+            max_h = int(sh * 0.90)
+            cur_w = max(win.winfo_width(), win.winfo_reqwidth())
+            cur_h = max(win.winfo_height(), win.winfo_reqheight())
+            # Give cramped popups comfortable breathing room while clamping strictly inside monitor bounds
+            if cur_w < win.winfo_reqwidth() + 20:
+                cur_w = win.winfo_reqwidth() + 28
+            if cur_h < win.winfo_reqheight() + 18:
+                cur_h = win.winfo_reqheight() + 24
+            w = max(360, min(max_w, cur_w))
+            h = max(200, min(max_h, cur_h))
+            # Center cleanly over parent window (clamped strictly above Windows taskbar)
+            try:
+                px = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+                py = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 2
+            except tk.TclError:
+                px = (sw - w) // 2
+                py = (sh - h) // 2
+            x = max(12, min(sw - w - 12, px))
+            y = max(10, min(sh - h - 46, py))
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            # Ensure minsize never exceeds the fitted screen-safe size
+            try:
+                mw, mh = win.minsize()
+                if mw > w or mh > h:
+                    win.minsize(min(mw, w), min(mh, h))
+            except tk.TclError:
+                pass
+            if w >= 560 and h >= 360:
+                try:
+                    win.resizable(True, True)
+                except tk.TclError:
+                    pass
+        except tk.TclError:
+            pass
+
     def _on_toplevel_map(self, ev) -> None:
         w = getattr(ev, "widget", None)
         if w is not None and isinstance(w, tk.Toplevel) and not w.overrideredirect():
             if getattr(self, "dark_mode", False) and not getattr(w, "_mcsm_styled_dark", False):
                 w._mcsm_styled_dark = True
                 self._style_toplevel(w)
+            if not getattr(w, "_mcsm_fitted", False):
+                w.after(10, lambda win=w: self._fit_popup_window(win))
 
     def _toggle_dark_mode(self) -> None:
         self._apply_theme(not getattr(self, "dark_mode", False), save=True)
@@ -1121,6 +1298,11 @@ class App(ttk.Frame):
             )
         if hasattr(self, "theme_btn"):
             self.theme_btn.configure(text="☀ Light mode" if self.dark_mode else "🌙 Dark mode")
+        if hasattr(self, "_refresh_analytics_dashboard"):
+            try:
+                self._refresh_analytics_dashboard()
+            except Exception:
+                pass
 
         if save:
             from . import updater
@@ -1974,22 +2156,108 @@ class App(ttk.Frame):
         self._load(then=then)
 
     def _tab_report(self, nb) -> ttk.Frame:
-        f = ttk.Frame(nb, padding=12)
-        ttk.Label(f, text="A single web page with everything that happened on the server: play time, "
-                          "activity charts, deaths, chat, advancements, inventories and every log event.",
-                  wraplength=640, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(f, text="Title (optional):").grid(row=1, column=0, sticky="w", pady=10)
+        f = ttk.Frame(nb, padding=10)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(1, weight=1)
+
+        # Compact top action bar (no raw text dumps!)
+        bar = ttk.Frame(f)
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(bar, text="Title:").pack(side="left", padx=(0, 4))
         self.title_var = tk.StringVar()
-        ttk.Entry(f, textvariable=self.title_var, width=40).grid(row=1, column=1, sticky="w", padx=4)
-        self._button(f, "Create report and open it…", self._report, row=2, column=0, columnspan=2, sticky="w")
-        ttk.Separator(f).grid(row=3, column=0, columnspan=3, sticky="ew", pady=14)
-        ttk.Label(f, text="Quick summary of the loaded server:").grid(row=4, column=0, sticky="w")
-        self._button(f, "Show summary", lambda: self._run("Summary", lambda d: cli.run_summary(d)),
-                     row=4, column=1, sticky="w", padx=4)
-        ttk.Label(f, text="Minecraft version, mods and datapacks changed between backups:").grid(row=5, column=0, sticky="w", pady=(8, 0))
-        self._button(f, "Show changes", lambda: self._run("Changes between backups", lambda d: cli.run_changes(d)),
-                     row=5, column=1, sticky="w", padx=4, pady=(8, 0))
+        ttk.Entry(bar, textvariable=self.title_var, width=26).pack(side="left", padx=(0, 6))
+        b_rep = ttk.Button(bar, text="Create HTML report…", command=self._report, state="disabled")
+        b_rep.pack(side="left", padx=(0, 5))
+        self.action_buttons.append(b_rep)
+        b_chg = ttk.Button(bar, text="Show backup changes", command=lambda: self._run("Changes between backups", lambda d: cli.run_changes(d)), state="disabled")
+        b_chg.pack(side="left", padx=(0, 5))
+        self.action_buttons.append(b_chg)
+        ttk.Button(bar, text="↻ Refresh Graphs", command=self._refresh_analytics_dashboard).pack(side="right")
+        ttk.Button(bar, text="⛶ Pop Out Fullscreen Dashboard", command=self._open_analytics_dashboard).pack(side="right", padx=(0, 6))
+
+        # Live high-DPI graphical Server Analytics Dashboard (KPIs + 2025/2026 Area Graph + Player Bars + MC Donut)
+        self.report_graph_cv = tk.Canvas(f, bg="#0d1117", highlightthickness=0)
+        self.report_graph_cv.grid(row=1, column=0, sticky="nsew")
+        self._report_graph_job = None
+
+        def _on_cfg(_e=None):
+            if self._report_graph_job is not None:
+                try:
+                    self.after_cancel(self._report_graph_job)
+                except Exception:
+                    pass
+            self._report_graph_job = self.after(90, self._refresh_analytics_dashboard)
+
+        self.report_graph_cv.bind("<Configure>", _on_cfg)
         return f
+
+    def _refresh_analytics_dashboard(self) -> None:
+        cv = getattr(self, "report_graph_cv", None)
+        if cv is None or not cv.winfo_exists():
+            return
+        from PIL import ImageTk
+        from . import charts
+        w = max(720, cv.winfo_width() or 980)
+        h = max(400, cv.winfo_height() or 460)
+        img = charts.render_server_analytics_dashboard(w, h, self.data, dark=getattr(self, "dark_mode", False))
+        tk_img = ImageTk.PhotoImage(img)
+        cv.delete("all")
+        cv.create_image(0, 0, anchor="nw", image=tk_img)
+        cv._img = tk_img  # keep reference
+
+    def _open_analytics_dashboard(self) -> None:
+        """Open the high-DPI graphical Server Analytics Dashboard in a spacious, fullscreen-capable popup."""
+        from PIL import ImageTk
+        from . import charts
+
+        win = tk.Toplevel(self.root)
+        win.title("📊 Server Analytics Dashboard (2025 vs 2026)")
+        sw = max(1200, win.winfo_screenwidth())
+        sh = max(760, win.winfo_screenheight())
+        win.geometry(f"{min(1440, int(sw * 0.90))}x{min(880, int(sh * 0.86))}")
+        win.minsize(900, 580)
+        win.transient(self.root)
+
+        outer = ttk.Frame(win, padding=8)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(outer)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(top, text="Server Visual Analytics — Monthly Recording Activity (2025 vs 2026), Player Hours & MC Versions",
+                  font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+        fs_b = ttk.Button(top, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(win))
+        fs_b.pack(side="right", padx=(6, 0))
+        win._mcsm_fs_btn = fs_b
+        ttk.Button(top, text="↻ Refresh", command=lambda: _draw()).pack(side="right")
+
+        cv = tk.Canvas(outer, bg="#0d1117", highlightthickness=0)
+        cv.grid(row=1, column=0, sticky="nsew")
+        job_ref = {"id": None}
+
+        def _draw():
+            if not win.winfo_exists():
+                return
+            w = max(780, cv.winfo_width() or 1200)
+            h = max(460, cv.winfo_height() or 720)
+            img = charts.render_server_analytics_dashboard(w, h, self.data, dark=getattr(self, "dark_mode", False))
+            tk_img = ImageTk.PhotoImage(img)
+            cv.delete("all")
+            cv.create_image(0, 0, anchor="nw", image=tk_img)
+            cv._img = tk_img
+
+        def _on_resize(_e=None):
+            if job_ref["id"] is not None:
+                try:
+                    win.after_cancel(job_ref["id"])
+                except Exception:
+                    pass
+            job_ref["id"] = win.after(80, _draw)
+
+        cv.bind("<Configure>", _on_resize)
+        self._style_toplevel(win)
+        win.after(60, _draw)
 
     def _scrollable(self, nb) -> tuple[ttk.Frame, ttk.Frame]:
         """A tab whose content scrolls vertically when the window is too short."""
@@ -3017,6 +3285,9 @@ class App(ttk.Frame):
         top.pack(fill="x")
         summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=summary_var, font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+        cr_fs_btn = ttk.Button(top, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(win))
+        cr_fs_btn.pack(side="right", padx=(6, 0))
+        win._mcsm_fs_btn = cr_fs_btn
         ttk.Button(top, text="📸 Open Discord Timeline (Pick Visually)", command=self._discord_open_timeline).pack(side="right", padx=(6, 0))
         ttk.Button(top, text="↻ Reload Picks", command=lambda: reload_from_disk()).pack(side="right", padx=(6, 0))
 
@@ -7366,18 +7637,20 @@ class App(ttk.Frame):
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(1, weight=1)
 
-        # Top 3-step guide banner
+        # Top 3-step guide banner + Fullscreen toggle
         guide = ttk.Frame(outer)
         guide.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ttk.Label(
             guide,
             text="1. Pick any player's home or big build on the left   →   "
-                 "2. Adjust its fixed camera (drag the blueprint, tweak distance/height, or Grab Live Camera from Minecraft)   →   "
-                 "3. Pick an MC Version era below, click '⚡ Pick 5 Key Milestones', and Build!",
+                 "2. Drag the camera radar or Grab Live Camera from Minecraft   →   "
+                 "3. Click any year/date on the activity graph & Build!",
             font=("Segoe UI", 9, "bold"),
-            foreground="#1f4e79",
-            wraplength=1220,
+            foreground="#38bdf8" if getattr(self, "dark_mode", False) else "#1f4e79",
         ).pack(side="left", fill="x", expand=True)
+        bc_fs_btn = ttk.Button(guide, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(win))
+        bc_fs_btn.pack(side="right", padx=(8, 0))
+        win._mcsm_fs_btn = bc_fs_btn
 
         paned = ttk.Panedwindow(outer, orient="horizontal")
         paned.grid(row=1, column=0, sticky="nsew")
@@ -7437,15 +7710,15 @@ class App(ttk.Frame):
         cam_lf.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         cam_lf.columnconfigure(1, weight=1)
 
-        # Interactive Top-Down Blueprint Canvas
+        # Interactive Top-Down Architectural Camera Radar (2x supersampled anti-aliased graph)
         canvas_box = ttk.Frame(cam_lf)
         canvas_box.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
-        cam_cv = tk.Canvas(canvas_box, width=250, height=230, bg="#0f172a", highlightthickness=1,
+        cam_cv = tk.Canvas(canvas_box, width=256, height=232, bg="#0c1322", highlightthickness=1,
                            highlightbackground="#334155", cursor="crosshair")
         cam_cv.pack()
         hud_var = tk.StringVar(value="Drag cyan camera dot to swing angle & distance")
-        ttk.Label(canvas_box, textvariable=hud_var, font=("Consolas", 8), foreground="#334155",
-                  wraplength=250, justify="center").pack(pady=(4, 0))
+        ttk.Label(canvas_box, textvariable=hud_var, font=("Segoe UI", 8),
+                  wraplength=256, justify="center").pack(pady=(4, 0))
 
         # Camera & Build Controls Grid
         ctrl = ttk.Frame(cam_lf)
@@ -7595,16 +7868,16 @@ class App(ttk.Frame):
         ttk.Button(rbar, text="All", width=4, command=lambda: (state.__setitem__("checked", set(range(len(state["cur_recs"])))), _render_rec_tree())).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="None", width=5, command=lambda: (state.__setitem__("checked", set()), _render_rec_tree())).pack(side="left")
 
-        # Interactive Year-Separated Timeline Canvas (shows 2025 & 2026 lanes side-by-side vertically)
+        # Interactive Year-Separated Activity Area Graph (2x supersampled anti-aliased)
         tl_cv = tk.Canvas(
-            rec_lf, height=136, bg="#0b1220",
+            rec_lf, height=156, bg="#0d1117",
             highlightthickness=1, highlightbackground="#334155", cursor="hand2",
         )
         tl_cv.grid(row=1, column=0, sticky="ew", pady=(0, 2))
         tl_hover_var = tk.StringVar(
-            value="Timeline: Click a bar to toggle ☑ · Drag across a range to multi-select · Click a Year badge (2025 / 2026) to filter"
+            value="Activity Graph: Click a session bar to toggle ☑ · Drag across dates to select range · Click Year badge (2025 / 2026) to filter"
         )
-        ttk.Label(rec_lf, textvariable=tl_hover_var, font=("Consolas", 8), foreground="#334155").grid(
+        ttk.Label(rec_lf, textvariable=tl_hover_var, font=("Segoe UI", 8)).grid(
             row=2, column=0, sticky="w", pady=(0, 4))
 
         rt_wrap = ttk.Frame(rec_lf)
@@ -7706,74 +7979,35 @@ class App(ttk.Frame):
             return builds[i]
 
         def _draw_blueprint(b: dict) -> None:
-            cam_cv.delete("all")
-            W, H = 250, 230
-            mx, my = W / 2.0, H / 2.0
-            rad = max(15.0, float(b.get("radius", 65.0)))
-            cam_x, cam_y, cam_z, yaw, pitch = bc.compute_camera_pose(b)
+            from PIL import ImageTk
+            from . import charts
+            W, H = 256, 232
+            cam_pose = bc.compute_camera_pose(b)
+            cam_x, cam_y, cam_z, yaw, pitch = cam_pose
             dx = cam_x - float(b.get("center_x", 0.0))
             dz = cam_z - float(b.get("center_z", 0.0))
             dist = _math.hypot(dx, dz)
-            max_world = max(rad * 1.35, dist * 1.25, 85.0)
-            scale = (min(W, H) * 0.43) / max_world
-
-            # Subtle grid & distance rings
-            for frac in (0.5, 1.0):
-                rr = max_world * frac * scale
-                cam_cv.create_oval(mx - rr, my - rr, mx + rr, my + rr, outline="#1e293b", dash=(3, 3))
-            cam_cv.create_line(mx, 14, mx, H - 14, fill="#1e293b")
-            cam_cv.create_line(14, my, W - 14, my, fill="#1e293b")
-            for txt, tx, ty in (("N (-Z)", mx, 10), ("S (+Z)", mx, H - 10), ("W (-X)", 24, my - 9), ("E (+X)", W - 24, my - 9)):
-                cam_cv.create_text(tx, ty, text=txt, fill="#64748b", font=("Consolas", 7, "bold"))
-
-            # Build footprint ring
-            br = rad * scale
-            cam_cv.create_oval(mx - br, my - br, mx + br, my + br, outline="#f59e0b", width=2, fill="#1e293b", stipple="gray25")
-            cam_cv.create_oval(mx - 4, my - 4, mx + 4, my + 4, fill="#f59e0b", outline="#fef3c7")
-            cam_cv.create_text(mx, my + 12, text=f"r={rad:.0f}b", fill="#fbbf24", font=("Consolas", 7, "bold"))
-
-            # Camera position & viewing cone
-            px = mx + dx * scale
-            py = my + dz * scale
-            # Slow-pan arc preview if pan mode
-            if str(b.get("cam_mode")) == "pan":
-                base_az = _math.atan2(dx, dz)
-                arc_rad = _math.radians(float(b.get("pan_arc_deg", 35.0)))
-                pts = []
-                for step in range(13):
-                    a = base_az + arc_rad * (step / 12.0)
-                    pts.extend([mx + _math.sin(a) * dist * scale, my + _math.cos(a) * dist * scale])
-                if len(pts) >= 4:
-                    cam_cv.create_line(*pts, fill="#a78bfa", width=2, dash=(4, 2))
-
-            # Sightline + frustum cone
-            ang = _math.atan2(my - py, mx - px)
-            cone_len = min(46.0, max(20.0, _math.hypot(mx - px, my - py) * 0.65))
-            c1x = px + _math.cos(ang - 0.35) * cone_len
-            c1y = py + _math.sin(ang - 0.35) * cone_len
-            c2x = px + _math.cos(ang + 0.35) * cone_len
-            c2y = py + _math.sin(ang + 0.35) * cone_len
-            cam_cv.create_polygon(px, py, c1x, c1y, c2x, c2y, fill="#0284c7", outline="", stipple="gray25")
-            cam_cv.create_line(px, py, mx, my, fill="#38bdf8", width=1.5, dash=(3, 2))
-            cam_cv.create_oval(px - 7, py - 7, px + 7, py + 7, fill="#38bdf8", outline="#f8fafc", width=2)
-            cam_cv.create_text(px, py - 13, text="CAM", fill="#7dd3fc", font=("Consolas", 7, "bold"))
-
+            img = charts.render_camera_radar(W, H, b, cam_pose, dark=getattr(self, "dark_mode", False))
+            tk_img = ImageTk.PhotoImage(img)
+            cam_cv.delete("all")
+            cam_cv.create_image(0, 0, anchor="nw", image=tk_img)
+            cam_cv._img = tk_img
             comp = bc.azimuth_to_compass(float(b.get("cam_azimuth_deg", 45.0)))
-            tag = "EXACT" if b.get("use_exact_cam") else f"{comp} {float(b.get('cam_azimuth_deg', 0)):.0f}°"
+            tag = "Exact Pose" if b.get("use_exact_cam") else f"{comp} {float(b.get('cam_azimuth_deg', 0)):.0f}°"
             hud_var.set(
-                f"{tag} · Cam ({cam_x:.0f}, {cam_y:.0f}, {cam_z:.0f})\n"
-                f"Yaw {yaw:.1f}° · Pitch {pitch:.1f}° · Dist {dist:.0f}b"
+                f"{tag} · Camera ({cam_x:.0f}, {cam_y:.0f}, {cam_z:.0f})\n"
+                f"Yaw {yaw:.1f}° · Pitch {pitch:.1f}° · {dist:.0f} blocks away"
             )
 
         def _canvas_drag(event) -> None:
             if not builds:
                 return
             b = _cur_build()
-            W, H = 250, 230
+            W, H = 256, 232
             mx, my = W / 2.0, H / 2.0
             rad = max(15.0, float(b.get("radius", 65.0)))
-            max_world = max(rad * 1.35, float(b.get("cam_dist", 58.0)) * 1.25, 85.0)
-            scale = (min(W, H) * 0.43) / max_world
+            max_world = max(rad * 1.38, float(b.get("cam_dist", 58.0)) * 1.28, 88.0)
+            scale = (min(W, H) * 0.42) / max_world
             vx = (event.x - mx) / max(1e-6, scale)
             vz = (event.y - my) / max(1e-6, scale)
             az = (_math.degrees(_math.atan2(vx, vz))) % 360.0
@@ -7847,129 +8081,31 @@ class App(ttk.Frame):
             v_exact.set(False)
             _sync_from_controls()
 
-        _VER_COLORS = {
-            "1.21.5": ("#f59e0b", "#784c0a"),
-            "1.21.10": ("#14b8a6", "#134e4a"),
-            "1.21.11": ("#3b82f6", "#1e3a8a"),
-            "26.1.2": ("#a855f7", "#4c1d95"),
-            "26.2": ("#10b981", "#064e3b"),
-            "26.3": ("#ec4899", "#831843"),
-        }
-        _MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-        _MONTH_DOY = (1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)
-
-        def _ver_color(mv: str, active: bool) -> str:
-            hi, lo = _VER_COLORS.get(str(mv), ("#60a5fa", "#1e3a5f"))
-            return hi if active else lo
-
         def _draw_timeline() -> None:
-            tl_cv.delete("all")
-            state["tl_hits"] = []
-            state["tl_lanes"] = []
-            W = max(520, tl_cv.winfo_width() or 760)
-            H = max(120, tl_cv.winfo_height() or 136)
-            by_year: dict = state.get("by_year") or {}
-            years = [yr for yr in sorted(by_year.keys()) if yr > 0]
-            if not years:
-                tl_cv.create_text(
-                    W / 2, H / 2,
-                    text="Load Main_world at the top of MCSM to see every build's 2025 & 2026 timeline here.",
-                    fill="#64748b", font=("Segoe UI", 9),
-                )
-                return
-
-            sel_year = state["sel_year"]
-            shown_years = [sel_year] if (isinstance(sel_year, int) and sel_year in by_year) else years
-
-            left_pad = 104
-            right_pad = 14
-            top_pad = 18
-            bot_pad = 8
-            usable_w = max(120.0, W - left_pad - right_pad)
-            n_lanes = len(shown_years)
-            lane_h = max(36.0, (H - top_pad - bot_pad) / max(1, n_lanes))
-
-            # Month header ticks across top
-            for m_idx, doy in enumerate(_MONTH_DOY):
-                x = left_pad + ((doy - 1) / 365.0) * usable_w
-                tl_cv.create_line(x, top_pad - 2, x, H - bot_pad, fill="#1e293b", dash=(2, 3))
-                tl_cv.create_text(x + usable_w / 24.0, 9, text=_MONTH_NAMES[m_idx],
-                                  fill="#94a3b8", font=("Consolas", 7, "bold"))
-
-            # Map current-version paths -> index + milestone number (#1..#N)
-            cur_path_idx = {r["path"]: i for i, r in enumerate(state["cur_recs"])}
-            ordered_chk = sorted(state["checked"])
-            chk_num = {idx: k + 1 for k, idx in enumerate(ordered_chk)}
-            active_mv = state.get("cur_mv") or ""
-
-            for li, yr in enumerate(shown_years):
-                y0 = top_pad + li * lane_h
-                y1 = y0 + lane_h - 4
-                lane_bg = "#0f1a2e" if (sel_year == yr or sel_year == "All") else "#0b1220"
-                tl_cv.create_rectangle(left_pad, y0, W - right_pad, y1, fill=lane_bg, outline="#1e293b")
-
-                # Left Year badge (clickable to filter!)
-                yr_recs = by_year.get(yr) or []
-                yr_hrs = sum(float(r.get("duration_sec") or 0) for r in yr_recs) / 3600.0
-                badge_col = "#f59e0b" if yr == 2025 else ("#38bdf8" if yr == 2026 else "#a78bfa")
-                is_yr_sel = (sel_year == yr)
-                tl_cv.create_rectangle(
-                    4, y0 + 2, left_pad - 6, y1 - 2,
-                    fill="#1e293b" if is_yr_sel else "#0f172a",
-                    outline=badge_col, width=2 if is_yr_sel else 1,
-                )
-                tl_cv.create_text(
-                    (left_pad - 2) / 2, y0 + (y1 - y0) * 0.36,
-                    text=str(yr), fill=badge_col, font=("Segoe UI", 10, "bold"),
-                )
-                tl_cv.create_text(
-                    (left_pad - 2) / 2, y0 + (y1 - y0) * 0.72,
-                    text=f"{len(yr_recs)} · {yr_hrs:.0f}h", fill="#94a3b8", font=("Consolas", 7),
-                )
-                state["tl_lanes"].append((y0, y1, yr, left_pad, W - right_pad))
-
-                # Plot every recording in this year
-                max_bar_h = max(10.0, (y1 - y0) - 14.0)
-                for r in yr_recs:
-                    doy = max(1, min(366, int(r.get("day_of_year") or 1)))
-                    # Include hour-of-day fraction so multiple same-day sessions spread visibly!
-                    frac_day = (float(r.get("start_ts") or 0) % 86400.0) / 86400.0
-                    x = left_pad + ((doy - 1 + frac_day) / 366.0) * usable_w
-                    dur = float(r.get("duration_sec") or 0)
-                    bh = max(5.0, min(max_bar_h, (dur / 7200.0) * max_bar_h + 4.0))
-                    mv = str(r.get("mc_version") or "")
-                    cidx = cur_path_idx.get(r["path"])
-                    is_active = (cidx is not None and mv == active_mv)
-                    is_chk = (cidx is not None and cidx in state["checked"])
-
-                    col = "#fde047" if is_chk else _ver_color(mv, is_active)
-                    bw = 3.5 if is_chk else (2.4 if is_active else 1.5)
-                    tl_cv.create_rectangle(x - bw / 2, y1 - 2 - bh, x + bw / 2, y1 - 2,
-                                           fill=col, outline="#ffffff" if is_chk else "")
-                    if is_chk:
-                        pin = chk_num.get(cidx, "")
-                        tl_cv.create_oval(x - 4, y0 + 2, x + 4, y0 + 10, fill="#fde047", outline="#0f172a")
-                        if len(ordered_chk) <= 12:
-                            tl_cv.create_text(x, y0 + 6, text=str(pin), fill="#0f172a", font=("Consolas", 6, "bold"))
-                    state["tl_hits"].append((x, y0, y1, r, cidx, yr, mv))
-
-            # Optional drag-selection rectangle
+            from PIL import ImageTk
+            from . import charts
+            W = max(520, tl_cv.winfo_width() or 780)
+            H = max(140, tl_cv.winfo_height() or 156)
+            drag_box = None
             if state["drag_start"] and state["drag_cur"]:
-                x0, y0d = state["drag_start"]
-                x1, y1d = state["drag_cur"]
-                tl_cv.create_rectangle(
-                    min(x0, x1), min(y0d, y1d), max(x0, x1), max(y0d, y1d),
-                    outline="#38bdf8", width=1.5, fill="#0284c7", stipple="gray25",
-                )
-
-            # Compact version legend along bottom-right corner
-            seen_vers = sorted({str(r.get("mc_version") or "") for yr in shown_years for r in (by_year.get(yr) or [])})
-            lx = W - right_pad - 4
-            for mv in reversed(seen_vers):
-                col = _ver_color(mv, True)
-                txt = f"■ {mv}"
-                tl_cv.create_text(lx, 9, text=txt, anchor="e", fill=col, font=("Consolas", 7, "bold"))
-                lx -= len(txt) * 5.6 + 8
+                drag_box = (state["drag_start"][0], state["drag_start"][1],
+                            state["drag_cur"][0], state["drag_cur"][1])
+            img, hits, lanes = charts.render_year_timeline_graph(
+                W, H,
+                state.get("by_year") or {},
+                sel_year=state["sel_year"],
+                active_mv=state.get("cur_mv") or "",
+                cur_recs=state["cur_recs"],
+                checked=state["checked"],
+                drag_box=drag_box,
+                dark=getattr(self, "dark_mode", False),
+            )
+            state["tl_hits"] = hits
+            state["tl_lanes"] = lanes
+            tk_img = ImageTk.PhotoImage(img)
+            tl_cv.delete("all")
+            tl_cv.create_image(0, 0, anchor="nw", image=tk_img)
+            tl_cv._img = tk_img
 
         def _tl_nearest(ex: float, ey: float):
             best = None
@@ -14540,11 +14676,14 @@ class App(ttk.Frame):
         self.job_cancel.grid(row=0, column=2)
         self.job_frame.grid_remove()
         self.job: jobs.Job | None = None
-        ttk.Label(self, text="Output").grid(row=2, column=0, sticky="w")
+        self._log_lbl = ttk.Label(self, text="Output")
+        self._log_lbl.grid(row=2, column=0, sticky="w")
         frame = ttk.Frame(self)
         frame.grid(row=3, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=0)
         frame.rowconfigure(0, weight=1)
+        self._log_frame = frame
         self.log_text = tk.Text(frame, height=7, wrap="word", state="disabled",
                                 font=("Consolas" if sys.platform.startswith("win") else "TkFixedFont", 9))
         self.log_text.grid(row=0, column=0, sticky="nsew")
@@ -14810,6 +14949,10 @@ class App(ttk.Frame):
                                    if getattr(data, "loaded_from_cache", False) else ""))
             self._fill_replays()
             self._fm_scan()
+            if hasattr(self, "_refresh_analytics_dashboard"):
+                self._refresh_analytics_dashboard()
+            if hasattr(self, "_fs_status_lbl"):
+                self._fs_status_lbl.configure(text=self.status_var.get())
             self._set_busy(False)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
