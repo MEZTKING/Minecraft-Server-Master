@@ -963,6 +963,12 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
         for d, lst in day_recs.items()
     }
 
+    try:
+        from . import credits_montage as cm_mod
+        saved_picks = cm_mod.load_picks(world_dir, world_name=ctx["world_name"]).get("items") or []
+    except Exception:
+        saved_picks = []
+
     payload = {
         "world_name": ctx["world_name"],
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -972,6 +978,7 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
         "server_events": sv_events,
         "day_coverage": day_cov,
         "day_recordings": day_recs_compact,
+        "credits_picks": saved_picks,
     }
     payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
 
@@ -1011,10 +1018,12 @@ class DiscordTimelineServer:
     """Tiny localhost HTTP server serving the Discord Timeline with smooth byte-range video
     streaming and 1-click ``Open in Flashback / ReplayMod`` + ``Reveal in Explorer`` endpoints."""
 
-    def __init__(self, world_dir: str, data=None, *, vault_backup_dir: str | None = None):
+    def __init__(self, world_dir: str, data=None, *, vault_backup_dir: str | None = None,
+                 on_open_credits: Callable[[], None] | None = None):
         self.world_dir = resolve_world_dir(world_dir)
         self.data = data
         self.vault_backup_dir = vault_backup_dir
+        self.on_open_credits = on_open_credits
         self.token = secrets.token_hex(16)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -1066,6 +1075,11 @@ class DiscordTimelineServer:
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+                    return
+                if p == "/api/credits-picks":
+                    from . import credits_montage as cm_mod
+                    doc = cm_mod.load_picks(srv.world_dir)
+                    self._send_json(200, {"ok": True, "items": doc.get("items") or [], "settings": doc.get("settings") or {}})
                     return
                 if p.startswith("/media/"):
                     rel = p[len("/media/"):]
@@ -1126,6 +1140,27 @@ class DiscordTimelineServer:
                     body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 except Exception as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+
+                if self.path == "/api/credits-picks":
+                    from . import credits_montage as cm_mod
+                    items = list(body.get("items") or [])
+                    cm_mod.save_picks(srv.world_dir, items)
+                    self._send_json(200, {"ok": True, "count": len(items), "message": f"Saved {len(items)} End Credits pick(s)."})
+                    return
+
+                if self.path == "/api/open-credits-studio":
+                    from . import credits_montage as cm_mod
+                    if isinstance(body.get("items"), list):
+                        cm_mod.save_picks(srv.world_dir, list(body.get("items") or []))
+                    if srv.on_open_credits is not None:
+                        try:
+                            srv.on_open_credits()
+                            self._send_json(200, {"ok": True, "message": "Opened End Credits Montage Studio in MCSM!"})
+                        except Exception as exc:
+                            self._send_json(500, {"ok": False, "error": str(exc)})
+                    else:
+                        self._send_json(200, {"ok": True, "message": "Picks saved! Open MCSM -> Extra / Niche -> End Credits Montage to customize & render."})
                     return
 
                 if self.path == "/api/reveal-recording":
@@ -1348,6 +1383,37 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     position: relative; border-radius: 8px; overflow: hidden; border: 1px solid var(--border);
     background: #090b10; cursor: pointer; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center;
   }
+  .thumb.picked { border-color: #5865f2; box-shadow: 0 0 0 2px rgba(88,101,242,.65); }
+  .thumb.picked.solo { border-color: #f0ad4e; box-shadow: 0 0 0 2px rgba(240,173,78,.8); }
+  .thumb-norec {
+    position: absolute; top: 6px; left: 6px; z-index: 4; pointer-events: none;
+    font-size: 10px; font-weight: 700; letter-spacing: .03em; padding: 2px 6px; border-radius: 5px;
+    background: rgba(42, 28, 10, .88); border: 1px solid rgba(240,173,78,.85); color: #ffd682;
+  }
+  .thumb-pick-bar {
+    position: absolute; top: 6px; right: 6px; z-index: 5; display: flex; gap: 4px;
+    opacity: 0; transition: opacity .14s ease;
+  }
+  .thumb:hover .thumb-pick-bar, .thumb.picked .thumb-pick-bar, body.pick-mode .thumb-pick-bar { opacity: 1; }
+  .tp-btn {
+    font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 6px;
+    background: rgba(15, 20, 30, .88); border: 1px solid rgba(255,255,255,.28); color: #e6edf7; cursor: pointer;
+  }
+  .tp-btn:hover { background: rgba(88,101,242,.92); border-color: #8ea1ff; }
+  .tp-btn.on { background: #5865f2; border-color: #8ea1ff; color: #fff; }
+  .tp-btn.solo-on { background: #d98a1c; border-color: #ffd682; color: #fff; }
+  #credits-bar {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 60;
+    background: rgba(17, 22, 33, .96); backdrop-filter: blur(8px);
+    border-top: 2px solid var(--accent); padding: 10px 18px;
+    display: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    box-shadow: 0 -6px 28px rgba(0,0,0,.45);
+  }
+  #credits-bar.show { display: flex; }
+  #credits-bar .cb-info { font-size: 13px; color: var(--text); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  #credits-bar .cb-btns { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .cb-primary { background: var(--accent) !important; border-color: #8ea1ff !important; color: #fff !important; font-weight: 700; }
+  body.has-credits-bar main { padding-bottom: 72px; }
   .thumb img, .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
   .thumb .vid-badge {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
@@ -1459,11 +1525,21 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     <button id="b-near" title="Show only posts made within ±2 hours of a live Minecraft server event">Near server event</button>
     <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; recordings beside Discord posts">Show server &amp; recs</button>
     <input type="search" id="f-q" placeholder="Search Discord texts, captions, authors, filenames, or server events…" />
+    <button id="b-credits" title="Toggle End Credits Screenshot Picker overlay on every thumbnail">🎬 Credits Picker</button>
     <button id="b-theme" title="Toggle Dark / Light mode">☀ Light</button>
   </div>
   <div class="minimap" id="minimap"></div>
 </header>
 <main id="root"></main>
+<div id="credits-bar">
+  <div class="cb-info" id="cb-info"></div>
+  <div class="cb-btns">
+    <button id="cb-pick-vis" title="Add all currently visible screenshots (non-GIF) to your End Credits list">+ Pick Visible</button>
+    <button id="cb-pick-norec" title="Add all visible screenshots from No-Recording days">+ Pick Visible No-Rec</button>
+    <button id="cb-clear" title="Clear all End Credits picks">Clear</button>
+    <button id="cb-open" class="cb-primary" title="Save picks and open the End Credits Montage Studio in MCSM to arrange grids/solo highlights &amp; render MP4">🎬 Open End Credits Studio</button>
+  </div>
+</div>
 <div id="toast"></div>
 
 <div id="lightbox">
@@ -1478,7 +1554,7 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
 
 <script>
 const DATA = __MCSM_DATA_JSON__;
-const state = { cat: "CURATED", rec: "ALL", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, txtOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
+const state = { cat: "CURATED", rec: "ALL", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, txtOnly: false, nearOnly: false, showServer: true, q: "", limit: 25, pickMode: false };
 const expandedDays = new Set();
 let galleryItems = [];
 let actionRegistry = [];
@@ -1487,6 +1563,166 @@ let currentByDay = new Map();
 let currentSvByDay = new Map();
 let lbIdx = 0;
 let toastTimer = null;
+
+// End Credits Screenshot Picker state (ordered Map: id -> pickItem)
+const creditsPicks = new Map();
+for (const it of (DATA.credits_picks || [])) {
+  if (it && it.id) creditsPicks.set(it.id, it);
+}
+let savePicksTimer = null;
+
+function creditsItemsArray() {
+  return [...creditsPicks.values()];
+}
+
+async function syncPicksToServer(immediate = false) {
+  const send = async () => {
+    if (!DATA.live) return;
+    try {
+      await fetch("/api/credits-picks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+        body: JSON.stringify({ items: creditsItemsArray() })
+      });
+    } catch (e) {}
+  };
+  if (savePicksTimer) clearTimeout(savePicksTimer);
+  if (immediate) await send();
+  else savePicksTimer = setTimeout(send, 350);
+}
+
+function updateCreditsBar() {
+  const bar = document.getElementById("credits-bar");
+  const info = document.getElementById("cb-info");
+  if (!bar || !info) return;
+  const items = creditsItemsArray();
+  const imgs = items.filter(x => (x.kind || "image") === "image");
+  const show = state.pickMode || imgs.length > 0;
+  bar.classList.toggle("show", show);
+  document.body.classList.toggle("has-credits-bar", show);
+  const norec = imgs.filter(x => !x.has_rec).length;
+  const solos = imgs.filter(x => x.layout === "solo").length;
+  const grids = imgs.length - solos;
+  const gridBatches = Math.ceil(grids / 4);
+  const estSec = Math.round(solos * 6.4 + gridBatches * 5.8 + (imgs.length ? 11 : 0));
+  const mm = Math.floor(estSec / 60), ss = String(estSec % 60).padStart(2, "0");
+  info.innerHTML = imgs.length
+    ? `<b>🎬 End Credits: ${imgs.length} picked</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"} · ~${mm}:${ss})</span>`
+    : `<b>🎬 End Credits Picker active</b> <span>Click <b>+ Pick</b> on any screenshot (or <b>★</b> to spotlight alone as a highlight).</span>`;
+}
+
+function makePickFromGallery(gIdx, layout = "grid") {
+  const it = galleryItems[gIdx];
+  if (!it || !it.file || it.kind !== "image") return null;
+  return {
+    id: it.file,
+    kind: "image",
+    file: it.file,
+    msg_id: it.msg_id || "",
+    day: it.day || "",
+    ts_ms: it.ts_ms || 0,
+    author: it.author || "",
+    channel: it.channel || "",
+    caption: (it.content || "").slice(0, 140),
+    has_rec: Boolean(it.has_rec),
+    layout: layout
+  };
+}
+
+function togglePick(ev, gIdx) {
+  if (ev) ev.stopPropagation();
+  const it = galleryItems[gIdx];
+  if (!it || !it.file || it.kind !== "image") return;
+  if (creditsPicks.has(it.file)) {
+    creditsPicks.delete(it.file);
+  } else {
+    const p = makePickFromGallery(gIdx, "grid");
+    if (p) creditsPicks.set(p.id, p);
+  }
+  refreshPickVisuals(it.file);
+  updateCreditsBar();
+  syncPicksToServer(false);
+}
+
+function toggleSoloPick(ev, gIdx) {
+  if (ev) ev.stopPropagation();
+  const it = galleryItems[gIdx];
+  if (!it || !it.file || it.kind !== "image") return;
+  const cur = creditsPicks.get(it.file);
+  if (cur) {
+    cur.layout = (cur.layout === "solo") ? "grid" : "solo";
+    creditsPicks.set(cur.id, cur);
+  } else {
+    const p = makePickFromGallery(gIdx, "solo");
+    if (p) creditsPicks.set(p.id, p);
+  }
+  refreshPickVisuals(it.file);
+  updateCreditsBar();
+  syncPicksToServer(false);
+}
+
+function refreshPickVisuals(fileId) {
+  const p = creditsPicks.get(fileId);
+  document.querySelectorAll(`.thumb[data-pick-id="${CSS.escape(fileId)}"]`).forEach(el => {
+    el.classList.toggle("picked", Boolean(p));
+    el.classList.toggle("solo", Boolean(p && p.layout === "solo"));
+    const b1 = el.querySelector(".tp-pick");
+    const b2 = el.querySelector(".tp-solo");
+    if (b1) {
+      b1.classList.toggle("on", Boolean(p));
+      b1.textContent = p ? (p.layout === "solo" ? "✓ Solo" : "✓ 4-Grid") : "+ Pick";
+    }
+    if (b2) {
+      b2.classList.toggle("solo-on", Boolean(p && p.layout === "solo"));
+    }
+  });
+  if (document.getElementById("lightbox").classList.contains("open")) {
+    const cur = galleryItems[lbIdx];
+    if (cur && cur.file === fileId) openLb(lbIdx);
+  }
+}
+
+function pickVisibleImages(onlyNoRec = false) {
+  let added = 0;
+  for (let i = 0; i < galleryItems.length; i++) {
+    const it = galleryItems[i];
+    if (!it || !it.file || it.kind !== "image") continue;
+    if (it.file.toLowerCase().endsWith(".gif")) continue;
+    if (onlyNoRec && it.has_rec) continue;
+    if (!creditsPicks.has(it.file)) {
+      const p = makePickFromGallery(i, "grid");
+      if (p) { creditsPicks.set(p.id, p); added++; }
+    }
+  }
+  renderDays();
+  updateCreditsBar();
+  syncPicksToServer(true);
+  showToast(added ? `Added ${added} screenshot(s) to End Credits!` : "All visible matching screenshots are already picked.");
+}
+
+async function openCreditsStudio() {
+  const items = creditsItemsArray();
+  if (!DATA.live) {
+    const blob = new Blob([JSON.stringify({ version: 1, items }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "credits_picks.json";
+    a.click();
+    showToast("Saved credits_picks.json! Open Timeline from MCSM for 1-click End Credits Studio launch.", 6000);
+    return;
+  }
+  try {
+    const r = await fetch("/api/open-credits-studio", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+      body: JSON.stringify({ items })
+    });
+    const j = await r.json();
+    showToast(j.ok ? j.message : ("Error: " + (j.error || "failed")), 6000);
+  } catch (e) {
+    showToast("Could not reach MCSM (is MCSM still running?): " + e, 6000);
+  }
+}
 
 window.onerror = function(msg, src, line) {
   const root = document.getElementById("root");
@@ -1644,6 +1880,24 @@ function initFilters() {
   };
   document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; state.limit = 25; e.target.classList.toggle("active", state.nearOnly); render(); };
   document.getElementById("b-sv").onclick = e => { state.showServer = !state.showServer; e.target.classList.toggle("active", state.showServer); render(); };
+  document.getElementById("b-credits").onclick = e => {
+    state.pickMode = !state.pickMode;
+    document.body.classList.toggle("pick-mode", state.pickMode);
+    e.target.classList.toggle("active", state.pickMode);
+    updateCreditsBar();
+  };
+  document.getElementById("cb-pick-vis").onclick = () => pickVisibleImages(false);
+  document.getElementById("cb-pick-norec").onclick = () => pickVisibleImages(true);
+  document.getElementById("cb-clear").onclick = () => {
+    if (!creditsPicks.size) return;
+    creditsPicks.clear();
+    renderDays();
+    updateCreditsBar();
+    syncPicksToServer(true);
+    showToast("Cleared End Credits picks.");
+  };
+  document.getElementById("cb-open").onclick = openCreditsStudio;
+  updateCreditsBar();
   document.getElementById("b-theme").onclick = e => {
     const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", cur);
@@ -1787,19 +2041,28 @@ function renderDays() {
         const hasLocal = Boolean(a.file);
         const src = a.file || a.url || "";
         const gIdx = galleryItems.length;
+        const msgHasRec = Boolean(m.has_rec || bestRec);
         galleryItems.push({
-          src, file: a.file || "", hasLocal, kind: a.kind, name: a.name,
+          src, file: a.file || "", hasLocal, kind: a.kind, name: a.name, msg_id: m.id || "",
           author: m.author, channel: m.channel, day, ts_ms: m.ts_ms, content: m.content,
           nearby: m.nearby || [], discord_web: m.discord_web || "", discord_app: m.discord_app || "",
-          bestRec, recAct: msgRecAct
+          bestRec, recAct: msgRecAct, has_rec: msgHasRec
         });
         if (!hasLocal) {
           return `<div class="thumb" onclick="openLb(${gIdx})"><div class="expired-badge"><span>⚠ Expired Discord link</span><span style="font-size:10px;opacity:.8">${esc(a.name)}</span></div></div>`;
         }
+        const noRecBadge = !msgHasRec ? `<span class="thumb-norec" title="No playable Minecraft recording covers this moment">NO REC</span>` : "";
         if (a.kind === "video") {
-          return `<div class="thumb" onclick="openLb(${gIdx})"><div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
+          return `<div class="thumb" onclick="openLb(${gIdx})">${noRecBadge}<div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
         }
-        return `<div class="thumb" onclick="openLb(${gIdx})"><img src="${esc(src)}" loading="lazy" decoding="async" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
+        const p = creditsPicks.get(a.file);
+        const cls = p ? (p.layout === "solo" ? " picked solo" : " picked") : "";
+        const pickLbl = p ? (p.layout === "solo" ? "✓ Solo" : "✓ 4-Grid") : "+ Pick";
+        const pickBar = `<div class="thumb-pick-bar" onclick="event.stopPropagation()">
+          <button class="tp-btn tp-pick${p ? " on" : ""}" onclick="togglePick(event, ${gIdx})" title="Add/remove this screenshot for End Credits">${pickLbl}</button>
+          <button class="tp-btn tp-solo${p && p.layout === "solo" ? " solo-on" : ""}" onclick="toggleSoloPick(event, ${gIdx})" title="Display this highlight ALONE (Solo) instead of grouped in 4s">★</button>
+        </div>`;
+        return `<div class="thumb${cls}" data-pick-id="${esc(a.file)}" onclick="openLb(${gIdx})">${noRecBadge}${pickBar}<img src="${esc(src)}" loading="lazy" decoding="async" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
       }).join("");
 
       const nearHtml = (state.showServer && m.nearby && m.nearby.length)
@@ -1937,6 +2200,14 @@ function openLb(idx) {
   document.getElementById("lb-sub").textContent = `${it.author} in #${it.channel} · ${it.day} ${fmtTime(it.ts_ms)} (${lbIdx + 1}/${galleryItems.length})${near}`;
 
   const acts = [];
+  if (it.hasLocal && it.kind === "image" && it.file) {
+    const p = creditsPicks.get(it.file);
+    acts.push(`<button class="mini-btn${p ? " rec-fb" : ""}" onclick="togglePick(event, ${lbIdx})">${p ? (p.layout === "solo" ? "✓ Picked (Solo)" : "✓ Picked (4-Grid)") : "+ Pick for End Credits"}</button>`);
+    acts.push(`<button class="mini-btn${p && p.layout === "solo" ? " discord" : ""}" onclick="toggleSoloPick(event, ${lbIdx})">${p && p.layout === "solo" ? "★ Solo Highlight (ON)" : "☆ Highlight Solo"}</button>`);
+  }
+  if (!it.has_rec) {
+    acts.push(`<span class="badge gap" style="padding:3px 9px">🩹 No Recording</span>`);
+  }
   if (it.discord_web) acts.push(`<a class="mini-btn discord" href="${esc(it.discord_web)}" target="_blank" rel="noopener">💬 Jump to Discord (Web)</a>`);
   if (it.discord_app) acts.push(`<a class="mini-btn discord" href="${esc(it.discord_app)}">⚡ Open in Discord App</a>`);
   if (it.bestRec && it.recAct >= 0) {

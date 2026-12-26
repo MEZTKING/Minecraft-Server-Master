@@ -2680,7 +2680,8 @@ class App(ttk.Frame):
         r5.pack(fill="x")
         ttk.Button(r5, text="Import Discord JSON…", command=self._discord_import_json).pack(side="left", padx=(0, 6))
         ttk.Button(r5, text="Import screenshot folder…", command=self._discord_import_folder).pack(side="left", padx=(0, 6))
-        ttk.Button(r5, text="Open Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 12))
+        ttk.Button(r5, text="Open Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 6))
+        ttk.Button(r5, text="🎬 End Credits Montage…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 12))
         self.discord_summary_var = tk.StringVar(value="No Discord messages imported yet.")
         ttk.Label(r5, textvariable=self.discord_summary_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -2917,11 +2918,15 @@ class App(ttk.Frame):
                 srv.stop()
                 srv = None
             if srv is None:
-                srv = dt_mod.DiscordTimelineServer(wdir, getattr(self, "data", None), vault_backup_dir=vdir)
+                srv = dt_mod.DiscordTimelineServer(
+                    wdir, getattr(self, "data", None), vault_backup_dir=vdir,
+                    on_open_credits=lambda: self.root.after(0, self._open_credits_montage_studio),
+                )
                 self._discord_server = srv
             else:
                 srv.data = getattr(self, "data", None)
                 srv.vault_backup_dir = vdir
+                srv.on_open_credits = lambda: self.root.after(0, self._open_credits_montage_studio)
             url = srv.start()
             if appwindow.find_browser():
                 appwindow.open_page(url)
@@ -2934,6 +2939,683 @@ class App(ttk.Frame):
             self.log(msg + "\n")
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Could not build Discord Timeline: {exc}")
+
+    def _open_credits_montage_studio(self) -> None:
+        """Open the customizable End-Credits Discord Screenshot Montage Studio."""
+        wdir = self._discord_world_dir()
+        if not wdir:
+            messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
+            return
+
+        from . import credits_montage as cm_mod
+        import time
+        from tkinter import simpledialog
+
+        existing = getattr(self, "_credits_studio_win", None)
+        if existing is not None and existing.winfo_exists():
+            try:
+                existing.lift()
+                existing.focus_force()
+                if hasattr(existing, "_reload_from_disk"):
+                    existing._reload_from_disk()
+                return
+            except tk.TclError:
+                pass
+
+        wname = os.path.basename(wdir) or "Main_world"
+        doc = cm_mod.load_picks(wdir, world_name=wname)
+        items: list[dict] = list(doc.get("items") or [])
+        cfg: dict = dict(doc.get("settings") or cm_mod.default_settings(wname))
+
+        win = tk.Toplevel(self.root)
+        self._credits_studio_win = win
+        win.title(f"End Credits Screenshot Montage Studio — {wname}")
+        win.geometry("1220x780")
+        win.minsize(1020, 660)
+        try:
+            self._apply_theme_to_toplevel(win)
+        except Exception:
+            pass
+
+        # Top action & summary bar
+        top = ttk.Frame(win, padding=(10, 8, 10, 4))
+        top.pack(fill="x")
+        summary_var = tk.StringVar(value="")
+        ttk.Label(top, textvariable=summary_var, font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+        ttk.Button(top, text="📸 Open Discord Timeline (Pick Visually)", command=self._discord_open_timeline).pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="↻ Reload Picks", command=lambda: reload_from_disk()).pack(side="right", padx=(6, 0))
+
+        autofill_btn = ttk.Menubutton(top, text="⚡ Auto-Fill from Discord")
+        autofill_menu = tk.Menu(autofill_btn, tearoff=False)
+        autofill_btn["menu"] = autofill_menu
+        autofill_btn.pack(side="right")
+
+        # Main split: Left = item list + live slide preview, Right = customization controls
+        paned = ttk.Panedwindow(win, orient="horizontal")
+        paned.pack(fill="both", expand=True, padx=10, pady=(4, 8))
+
+        left = ttk.Frame(paned)
+        right_outer = ttk.Frame(paned)
+        paned.add(left, weight=3)
+        paned.add(right_outer, weight=2)
+
+        # Left top: Picked screenshots & cards Treeview
+        list_frm = ttk.LabelFrame(left, text="Picked Screenshots & Section Cards (exact credits order)", padding=(6, 6))
+        list_frm.pack(fill="both", expand=True)
+
+        cols = ("num", "layout", "rec", "day", "author", "caption")
+        tree = ttk.Treeview(list_frm, columns=cols, show="headings", selectmode="extended", height=14)
+        for cid, hdr, w_col in (
+            ("num", "#", 38),
+            ("layout", "Layout", 86),
+            ("rec", "Recording", 96),
+            ("day", "Date", 88),
+            ("author", "Author", 110),
+            ("caption", "Caption / Title", 270),
+        ):
+            tree.heading(cid, text=hdr)
+            tree.column(cid, width=w_col, stretch=(cid == "caption"))
+        ysb = ttk.Scrollbar(list_frm, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ysb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+
+        # Left list action buttons
+        lbtn1 = ttk.Frame(left, padding=(0, 5, 0, 2))
+        lbtn1.pack(fill="x")
+        ttk.Button(lbtn1, text="★ Toggle Solo / Grid", command=lambda: toggle_solo()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtn1, text="▲ Up", width=6, command=lambda: move_selected(-1)).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="▼ Down", width=7, command=lambda: move_selected(1)).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtn1, text="+ Section Card…", command=lambda: add_section_card()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtn1, text="+ Local Image…", command=lambda: add_local_images()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtn1, text="Remove", command=lambda: remove_selected()).pack(side="right", padx=(4, 0))
+        ttk.Button(lbtn1, text="Clear All", command=lambda: clear_all()).pack(side="right")
+
+        # Left bottom: Live Slide Preview
+        prev_frm = ttk.LabelFrame(left, text="Live Slide Preview (pure phase-in / phase-out — no effects)", padding=(6, 4))
+        prev_frm.pack(fill="x", pady=(4, 0))
+        prev_lbl_var = tk.StringVar(value="Select an item above (or add screenshots) to preview its exact batch slide.")
+        ttk.Label(prev_frm, textvariable=prev_lbl_var, foreground="gray").pack(anchor="w")
+        prev_img_lbl = ttk.Label(prev_frm, anchor="center")
+        prev_img_lbl.pack(fill="x", pady=(4, 2))
+        prev_photo_ref: list = [None]
+
+        # Right pane: scrollable customization panel
+        rcanvas = tk.Canvas(right_outer, highlightthickness=0)
+        rsb = ttk.Scrollbar(right_outer, orient="vertical", command=rcanvas.yview)
+        rinner = ttk.Frame(rcanvas, padding=(6, 2, 10, 8))
+        rinner.bind("<Configure>", lambda _e: rcanvas.configure(scrollregion=rcanvas.bbox("all")))
+        rwin_id = rcanvas.create_window((0, 0), window=rinner, anchor="nw")
+        rcanvas.bind("<Configure>", lambda e: rcanvas.itemconfigure(rwin_id, width=e.width))
+        rcanvas.configure(yscrollcommand=rsb.set)
+        rcanvas.pack(side="left", fill="both", expand=True)
+        rsb.pack(side="right", fill="y")
+
+        # Settings Tk vars
+        grid_lbl_to_val = {lbl: val for val, lbl in cm_mod.GRID_SIZE_OPTIONS}
+        grid_val_to_lbl = {val: lbl for val, lbl in cm_mod.GRID_SIZE_OPTIONS}
+        norec_lbl_to_val = {lbl: val for val, lbl in cm_mod.NOREC_MODE_OPTIONS}
+        norec_val_to_lbl = {val: lbl for val, lbl in cm_mod.NOREC_MODE_OPTIONS}
+        aspect_lbl_to_val = {lbl: val for val, lbl in cm_mod.ASPECT_MODE_OPTIONS}
+        aspect_val_to_lbl = {val: lbl for val, lbl in cm_mod.ASPECT_MODE_OPTIONS}
+        bg_lbl_to_val = {lbl: val for val, lbl in cm_mod.BG_STYLE_OPTIONS}
+        bg_val_to_lbl = {val: lbl for val, lbl in cm_mod.BG_STYLE_OPTIONS}
+
+        v_grid = tk.StringVar(value=grid_val_to_lbl.get(int(cfg.get("grid_size") or 4), grid_val_to_lbl[4]))
+        v_grid_hold = tk.StringVar(value=str(cfg.get("grid_hold_sec", 4.2)))
+        v_solo_hold = tk.StringVar(value=str(cfg.get("solo_hold_sec", 4.8)))
+        v_fade = tk.StringVar(value=str(cfg.get("fade_sec", 0.8)))
+        v_gap = tk.StringVar(value=str(cfg.get("gap_black_sec", 0.25)))
+        v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "fit"), aspect_val_to_lbl["fit"]))
+        v_bg = tk.StringVar(value=bg_val_to_lbl.get(str(cfg.get("bg_style") or "cinema"), bg_val_to_lbl["cinema"]))
+
+        v_norec_mode = tk.StringVar(value=norec_val_to_lbl.get(str(cfg.get("norec_mode") or "badge"), norec_val_to_lbl["badge"]))
+        v_norec_lbl = tk.StringVar(value=str(cfg.get("norec_label", "NO RECORDING")))
+        v_group_norec = tk.BooleanVar(value=bool(cfg.get("group_norec_section", False)))
+
+        v_show_meta = tk.BooleanVar(value=bool(cfg.get("show_date_author", True)))
+        v_show_cap = tk.BooleanVar(value=bool(cfg.get("show_caption", True)))
+        v_show_cnt = tk.BooleanVar(value=bool(cfg.get("show_slide_counter", False)))
+        v_header = tk.StringVar(value=str(cfg.get("credits_header", "")))
+        v_intro_t = tk.StringVar(value=str(cfg.get("intro_title", f"{wname} — Server Scrapbook")))
+        v_intro_sub = tk.StringVar(value=str(cfg.get("intro_subtitle", "Memories & Screenshots from Discord")))
+        v_outro_t = tk.StringVar(value=str(cfg.get("outro_title", "Thanks for Playing")))
+
+        v_song = tk.StringVar(value=str(cfg.get("song_path", "")))
+        v_song_start = tk.StringVar(value=str(cfg.get("song_start_sec", 0.0)))
+        v_fit_song = tk.BooleanVar(value=bool(cfg.get("fit_to_song", False)))
+        v_norm_aud = tk.BooleanVar(value=bool(cfg.get("normalize_audio", True)))
+
+        res_str = "2560x1440 (1440p)" if int(cfg.get("height") or 1080) >= 1440 else "1920x1080 (1080p)"
+        v_res = tk.StringVar(value=res_str)
+        v_fps = tk.StringVar(value=str(int(cfg.get("fps") or 30)))
+        default_out = os.path.join(
+            os.path.expanduser("~"), "Videos", "2025 Montage Clips",
+            f"End Credits - {wname} Discord Scrapbook.mp4",
+        )
+        v_out = tk.StringVar(value=default_out)
+
+        # Section 1: Batch Layout & Phase Timing
+        s1 = ttk.LabelFrame(rinner, text="1. Batch Grid & Phase-In / Phase-Out Timing", padding=(8, 6))
+        s1.pack(fill="x", pady=(0, 6))
+        r1a = ttk.Frame(s1); r1a.pack(fill="x", pady=2)
+        ttk.Label(r1a, text="Grid Batch:").pack(side="left")
+        cb_grid = ttk.Combobox(r1a, textvariable=v_grid, values=list(grid_lbl_to_val.keys()), state="readonly", width=26)
+        cb_grid.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        r1b = ttk.Frame(s1); r1b.pack(fill="x", pady=2)
+        ttk.Label(r1b, text="Grid Hold (s):").pack(side="left")
+        ttk.Entry(r1b, textvariable=v_grid_hold, width=6).pack(side="left", padx=(4, 10))
+        ttk.Label(r1b, text="Solo Hold (s):").pack(side="left")
+        ttk.Entry(r1b, textvariable=v_solo_hold, width=6).pack(side="left", padx=(4, 0))
+
+        r1c = ttk.Frame(s1); r1c.pack(fill="x", pady=2)
+        ttk.Label(r1c, text="Fade In/Out (s):").pack(side="left")
+        ttk.Entry(r1c, textvariable=v_fade, width=6).pack(side="left", padx=(4, 10))
+        ttk.Label(r1c, text="Dark Gap (s):").pack(side="left")
+        ttk.Entry(r1c, textvariable=v_gap, width=6).pack(side="left", padx=(4, 0))
+
+        r1d = ttk.Frame(s1); r1d.pack(fill="x", pady=2)
+        ttk.Label(r1d, text="Framing:").pack(side="left")
+        cb_aspect = ttk.Combobox(r1d, textvariable=v_aspect, values=list(aspect_lbl_to_val.keys()), state="readonly", width=26)
+        cb_aspect.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        r1e = ttk.Frame(s1); r1e.pack(fill="x", pady=2)
+        ttk.Label(r1e, text="Background:").pack(side="left")
+        cb_bg = ttk.Combobox(r1e, textvariable=v_bg, values=list(bg_lbl_to_val.keys()), state="readonly", width=26)
+        cb_bg.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        # Section 2: No-Recording Display
+        s2 = ttk.LabelFrame(rinner, text="2. No-Recording Indicator", padding=(8, 6))
+        s2.pack(fill="x", pady=(0, 6))
+        r2a = ttk.Frame(s2); r2a.pack(fill="x", pady=2)
+        ttk.Label(r2a, text="Display:").pack(side="left")
+        cb_norec = ttk.Combobox(r2a, textvariable=v_norec_mode, values=list(norec_lbl_to_val.keys()), state="readonly", width=26)
+        cb_norec.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        r2b = ttk.Frame(s2); r2b.pack(fill="x", pady=2)
+        ttk.Label(r2b, text="Badge Text:").pack(side="left")
+        ttk.Entry(r2b, textvariable=v_norec_lbl, width=22).pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        ttk.Checkbutton(
+            s2, text="Auto-group No-Recording shots into their own opening section",
+            variable=v_group_norec, command=lambda: refresh_summary_and_preview(),
+        ).pack(anchor="w", pady=(3, 0))
+
+        # Section 3: Captions & Credits Cards
+        s3 = ttk.LabelFrame(rinner, text="3. Labels & Credits Cards", padding=(8, 6))
+        s3.pack(fill="x", pady=(0, 6))
+        r3a = ttk.Frame(s3); r3a.pack(fill="x", pady=1)
+        ttk.Checkbutton(r3a, text="Date & Author", variable=v_show_meta, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(r3a, text="Caption", variable=v_show_cap, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(r3a, text="Slide #", variable=v_show_cnt, command=lambda: refresh_summary_and_preview()).pack(side="left")
+
+        for lbl_t, var_t in (
+            ("Header:", v_header),
+            ("Intro Title:", v_intro_t),
+            ("Intro Sub:", v_intro_sub),
+            ("Outro Title:", v_outro_t),
+        ):
+            rr = ttk.Frame(s3); rr.pack(fill="x", pady=2)
+            ttk.Label(rr, text=lbl_t, width=10).pack(side="left")
+            ttk.Entry(rr, textvariable=var_t).pack(side="right", fill="x", expand=True)
+
+        ttk.Label(s3, text="Outro Credits Lines (players / thanks, one per line):").pack(anchor="w", pady=(4, 1))
+        outro_txt = tk.Text(s3, height=3, wrap="word", font=("Segoe UI", 9))
+        outro_txt.pack(fill="x")
+        if cfg.get("outro_lines"):
+            outro_txt.insert("1.0", str(cfg.get("outro_lines")))
+
+        # Section 4: Music & Export
+        s4 = ttk.LabelFrame(rinner, text="4. Music & Output MP4", padding=(8, 6))
+        s4.pack(fill="x", pady=(0, 6))
+        r4a = ttk.Frame(s4); r4a.pack(fill="x", pady=2)
+        ttk.Entry(r4a, textvariable=v_song).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(r4a, text="Library…", width=8, command=lambda: pick_library_song()).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="File…", width=6, command=lambda: pick_song_file()).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="✕", width=3, command=lambda: (v_song.set(""), refresh_summary_and_preview())).pack(side="left")
+
+        r4b = ttk.Frame(s4); r4b.pack(fill="x", pady=2)
+        ttk.Label(r4b, text="Start (s):").pack(side="left")
+        ttk.Entry(r4b, textvariable=v_song_start, width=6).pack(side="left", padx=(4, 8))
+        ttk.Checkbutton(r4b, text="Fit to Song", variable=v_fit_song, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(r4b, text="-14 LUFS", variable=v_norm_aud).pack(side="left")
+
+        r4c = ttk.Frame(s4); r4c.pack(fill="x", pady=2)
+        ttk.Label(r4c, text="Res:").pack(side="left")
+        ttk.Combobox(r4c, textvariable=v_res, values=["1920x1080 (1080p)", "2560x1440 (1440p)"], state="readonly", width=18).pack(side="left", padx=(4, 10))
+        ttk.Label(r4c, text="FPS:").pack(side="left")
+        ttk.Combobox(r4c, textvariable=v_fps, values=["30", "60"], state="readonly", width=5).pack(side="left", padx=(4, 0))
+
+        r4d = ttk.Frame(s4); r4d.pack(fill="x", pady=2)
+        ttk.Entry(r4d, textvariable=v_out).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(r4d, text="Save As…", width=9, command=lambda: pick_output_mp4()).pack(side="left")
+
+        # Bottom render bar
+        bot = ttk.Frame(win, padding=(10, 4, 10, 10))
+        bot.pack(fill="x")
+        ttk.Button(bot, text="💾 Save Picks & Settings", command=lambda: save_now(toast=True)).pack(side="left")
+        ttk.Button(bot, text="↻ Refresh Preview", command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(6, 0))
+        ttk.Button(bot, text="+ Add to Master Plan Outro", command=lambda: add_to_master_plan()).pack(side="right", padx=(6, 0))
+        ttk.Button(bot, text="🎬 Render End Credits MP4", command=lambda: start_render()).pack(side="right")
+
+        def collect_settings() -> dict:
+            def _flt(var, fallback):
+                try:
+                    return float(var.get().strip())
+                except Exception:
+                    return fallback
+            is_1440 = "1440" in v_res.get()
+            return {
+                **cfg,
+                "grid_size": grid_lbl_to_val.get(v_grid.get(), 4),
+                "grid_hold_sec": max(0.8, _flt(v_grid_hold, 4.2)),
+                "solo_hold_sec": max(0.8, _flt(v_solo_hold, 4.8)),
+                "fade_sec": max(0.1, min(2.5, _flt(v_fade, 0.8))),
+                "gap_black_sec": max(0.0, min(2.0, _flt(v_gap, 0.25))),
+                "aspect_mode": aspect_lbl_to_val.get(v_aspect.get(), "fit"),
+                "bg_style": bg_lbl_to_val.get(v_bg.get(), "cinema"),
+                "norec_mode": norec_lbl_to_val.get(v_norec_mode.get(), "badge"),
+                "norec_label": v_norec_lbl.get().strip() or "NO RECORDING",
+                "group_norec_section": bool(v_group_norec.get()),
+                "show_date_author": bool(v_show_meta.get()),
+                "show_caption": bool(v_show_cap.get()),
+                "show_slide_counter": bool(v_show_cnt.get()),
+                "credits_header": v_header.get().strip(),
+                "intro_title": v_intro_t.get().strip(),
+                "intro_subtitle": v_intro_sub.get().strip(),
+                "outro_title": v_outro_t.get().strip(),
+                "outro_lines": outro_txt.get("1.0", "end").strip(),
+                "song_path": v_song.get().strip(),
+                "song_start_sec": max(0.0, _flt(v_song_start, 0.0)),
+                "fit_to_song": bool(v_fit_song.get()),
+                "normalize_audio": bool(v_norm_aud.get()),
+                "width": 2560 if is_1440 else 1920,
+                "height": 1440 if is_1440 else 1080,
+                "fps": 60 if v_fps.get().strip() == "60" else 30,
+            }
+
+        def save_now(toast: bool = False) -> None:
+            cm_mod.save_picks(wdir, items, collect_settings())
+            if toast:
+                messagebox.showinfo(APP_NAME, f"Saved {len(items)} End Credits pick(s) & settings!", parent=win)
+
+        def rebuild_tree(keep_indices: list[int] | None = None) -> None:
+            tree.delete(*tree.get_children())
+            gs = grid_lbl_to_val.get(v_grid.get(), 4)
+            for idx, it in enumerate(items):
+                kind = str(it.get("kind") or "image")
+                if kind == "card":
+                    lay = "Section Card"
+                    rec_s = "—"
+                    day_s = ""
+                    auth_s = ""
+                    cap_s = str(it.get("title") or "Section") + (f" — {it.get('subtitle')}" if it.get("subtitle") else "")
+                else:
+                    lay = "★ Solo" if (gs == 1 or it.get("layout") == "solo") else f"{gs}-Grid"
+                    rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Recording"
+                    day_s = str(it.get("day") or "")
+                    auth_s = str(it.get("author") or "")
+                    cap_s = str(it.get("caption") or os.path.basename(str(it.get("file") or it.get("abs_path") or "")))
+                tree.insert("", "end", iid=str(idx), values=(f"#{idx + 1}", lay, rec_s, day_s, auth_s, cap_s))
+            if keep_indices:
+                valid = [str(i) for i in keep_indices if 0 <= i < len(items)]
+                if valid:
+                    tree.selection_set(valid)
+                    tree.see(valid[0])
+            refresh_summary_and_preview()
+
+        def refresh_summary_and_preview(*_args) -> None:
+            cur_s = collect_settings()
+            est = cm_mod.estimate_summary(items, cur_s)
+            tot = int(round(est["total_sec"]))
+            mm, ss = divmod(tot, 60)
+            summary_var.set(
+                f"{est['image_count']} screenshot(s) ({est['norec_count']} No-Rec) → "
+                f"{est['slide_count']} slide(s) [{est['grid_slides']} grid · {est['solo_slides']} solo · {est['card_slides']} card] · "
+                f"Est. {mm}:{ss:02d}"
+            )
+            slides = est["slides"]
+            if not slides:
+                prev_lbl_var.set("No slides yet — pick screenshots in Discord Timeline or click 'Auto-Fill from Discord'.")
+                prev_img_lbl.configure(image="")
+                return
+            # Find slide containing first selected item (or first non-intro image slide)
+            sel = tree.selection()
+            target_slide = slides[0]
+            if sel:
+                try:
+                    sel_idx = int(sel[0])
+                    sel_it = items[sel_idx]
+                    sel_id = sel_it.get("id")
+                    for sl in slides:
+                        if sl["type"] == "card" and sel_it.get("kind") == "card" and sl.get("title") == sel_it.get("title"):
+                            target_slide = sl
+                            break
+                        if any(x.get("id") == sel_id for x in (sl.get("items") or [])):
+                            target_slide = sl
+                            break
+                except Exception:
+                    pass
+            elif len(slides) > 1 and slides[0]["type"] == "card":
+                target_slide = slides[1]
+
+            try:
+                from PIL import ImageTk
+                im = cm_mod.compose_slide_image(target_slide, cur_s, wdir, width=540, height=304)
+                tk_im = ImageTk.PhotoImage(im)
+                prev_photo_ref[0] = tk_im
+                prev_img_lbl.configure(image=tk_im)
+                prev_lbl_var.set(
+                    f"Slide {target_slide['index']}/{target_slide['total']} ({target_slide['type'].upper()}) · "
+                    f"Fade {target_slide['fade_sec']:.2f}s → Hold {target_slide['hold_sec']:.2f}s → Fade {target_slide['fade_sec']:.2f}s"
+                )
+            except Exception as exc:
+                prev_lbl_var.set(f"Preview unavailable ({exc})")
+
+        def selected_indices() -> list[int]:
+            return sorted(int(i) for i in tree.selection() if str(i).isdigit())
+
+        def toggle_solo() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            for i in idxs:
+                if items[i].get("kind", "image") == "image":
+                    items[i]["layout"] = "grid" if items[i].get("layout") == "solo" else "solo"
+            save_now()
+            rebuild_tree(idxs)
+
+        def move_selected(delta: int) -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            new_idxs = list(idxs)
+            if delta < 0 and idxs[0] > 0:
+                for i in idxs:
+                    items[i - 1], items[i] = items[i], items[i - 1]
+                new_idxs = [i - 1 for i in idxs]
+            elif delta > 0 and idxs[-1] < len(items) - 1:
+                for i in reversed(idxs):
+                    items[i + 1], items[i] = items[i], items[i + 1]
+                new_idxs = [i + 1 for i in idxs]
+            save_now()
+            rebuild_tree(new_idxs)
+
+        def add_section_card() -> None:
+            dlg = tk.Toplevel(win)
+            dlg.title("Add Section / Divider Card")
+            dlg.transient(win)
+            dlg.grab_set()
+            vt = tk.StringVar(value="Moments Only Saved in Discord")
+            vs = tk.StringVar(value="No recording — preserved by server screenshots")
+            va = tk.BooleanVar(value=True)
+            f0 = ttk.Frame(dlg, padding=12); f0.pack(fill="both", expand=True)
+            ttk.Label(f0, text="Card Title:").grid(row=0, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vt, width=42).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=3)
+            ttk.Label(f0, text="Subtitle:").grid(row=1, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vs, width=42).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=3)
+            ttk.Checkbutton(f0, text="Amber 'NO RECORDING' highlight badge on card", variable=va).grid(row=2, column=0, columnspan=2, sticky="w", pady=6)
+            bf = ttk.Frame(f0); bf.grid(row=3, column=0, columnspan=2, sticky="e", pady=(6, 0))
+            def ok():
+                t = vt.get().strip()
+                if not t:
+                    return
+                idxs = selected_indices()
+                pos = idxs[0] if idxs else len(items)
+                items.insert(pos, {
+                    "id": f"card_{int(time.time() * 1000)}",
+                    "kind": "card",
+                    "title": t,
+                    "subtitle": vs.get().strip(),
+                    "accent": "norec" if va.get() else "section",
+                })
+                dlg.destroy()
+                save_now()
+                rebuild_tree([pos])
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="Insert Card", command=ok).pack(side="right")
+
+        def add_local_images() -> None:
+            paths = filedialog.askopenfilenames(
+                parent=win,
+                title="Add Screenshot / Image File(s) to End Credits",
+                filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")],
+            )
+            if not paths:
+                return
+            for fp in paths:
+                items.append({
+                    "id": fp,
+                    "kind": "image",
+                    "file": "",
+                    "abs_path": fp,
+                    "day": datetime.fromtimestamp(os.path.getmtime(fp)).strftime("%Y-%m-%d"),
+                    "author": "",
+                    "caption": os.path.splitext(os.path.basename(fp))[0],
+                    "has_rec": False,
+                    "layout": "grid",
+                })
+            save_now()
+            rebuild_tree([len(items) - 1])
+
+        def edit_selected_caption() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            it = items[idxs[0]]
+            key = "title" if it.get("kind") == "card" else "caption"
+            cur_v = str(it.get(key) or "")
+            new_v = simpledialog.askstring(APP_NAME, f"Edit {'Card Title' if key == 'title' else 'Caption'}:", initialvalue=cur_v, parent=win)
+            if new_v is None:
+                return
+            it[key] = new_v.strip()
+            save_now()
+            rebuild_tree([idxs[0]])
+
+        def remove_selected() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            for i in reversed(idxs):
+                items.pop(i)
+            save_now()
+            rebuild_tree()
+
+        def clear_all() -> None:
+            if not items or not messagebox.askyesno(APP_NAME, "Clear all picked screenshots from End Credits?", parent=win):
+                return
+            items.clear()
+            save_now()
+            rebuild_tree()
+
+        def do_autofill(mode: str, max_n: int) -> None:
+            if items and not messagebox.askyesno(
+                APP_NAME, "Replace current picks with auto-filled Discord screenshots?\n(Click No to cancel.)", parent=win
+            ):
+                return
+            picked = cm_mod.build_auto_picks(wdir, data=getattr(self, "data", None), mode=mode, max_items=max_n)
+            if not picked:
+                messagebox.showinfo(APP_NAME, "No matching local Discord screenshots found for that preset.", parent=win)
+                return
+            items[:] = picked
+            save_now()
+            rebuild_tree([0])
+
+        autofill_menu.add_command(label="No-Recording + Top Highlights (48 shots)", command=lambda: do_autofill("norec_highlights", 48))
+        autofill_menu.add_command(label="No-Recording Only (All missing-footage shots, up to 80)", command=lambda: do_autofill("norec_only", 80))
+        autofill_menu.add_command(label="#block-and-highlights Chronological (64 shots)", command=lambda: do_autofill("block_highlights", 64))
+        autofill_menu.add_command(label="All Curated Screenshots (100 shots)", command=lambda: do_autofill("all_curated", 100))
+
+        def reload_from_disk() -> None:
+            fresh = cm_mod.load_picks(wdir, world_name=wname)
+            items[:] = list(fresh.get("items") or [])
+            rebuild_tree([0] if items else None)
+
+        win._reload_from_disk = reload_from_disk  # type: ignore[attr-defined]
+
+        def pick_song_file() -> None:
+            fp = filedialog.askopenfilename(
+                parent=win, title="Choose End Credits Music Track",
+                filetypes=[("Audio", "*.flac *.wav *.mp3 *.m4a *.ogg *.opus"), ("All files", "*.*")],
+            )
+            if fp:
+                v_song.set(fp)
+                refresh_summary_and_preview()
+
+        def pick_library_song() -> None:
+            try:
+                from . import music_match as mm_mod
+                from . import copyright_test as cpy_mod
+                idx = mm_mod.load_index()
+                raw_tr = idx.get("tracks") if isinstance(idx, dict) else []
+                tracks = list(raw_tr.values()) if isinstance(raw_tr, dict) else list(raw_tr or [])
+            except Exception:
+                tracks = []
+                cpy_mod = None
+            if not tracks:
+                pick_song_file()
+                return
+            pool = []
+            for tr in tracks:
+                if not isinstance(tr, dict):
+                    continue
+                p_tr = str(tr.get("path") or "")
+                if not p_tr or not os.path.isfile(p_tr):
+                    continue
+                st = cpy_mod.get_status(p_tr) if cpy_mod else {}
+                st_code = str(st.get("status") or "untested").lower()
+                if st_code in ("blocked", "global_block", "region_blocked"):
+                    continue
+                pool.append({
+                    "path": p_tr,
+                    "title": str(tr.get("title") or os.path.basename(p_tr)),
+                    "artist": str(tr.get("artist") or ""),
+                    "vibe": str(tr.get("top_vibe") or ""),
+                    "yt": str(st.get("label") or st_code),
+                    "yt_rank": 0 if st_code == "safe" else (1 if st_code == "claimed_ok" else 2),
+                    "duration": int(round(float(tr.get("duration_sec") or 0))),
+                })
+            pool.sort(key=lambda x: (x["yt_rank"], x["title"].lower()))
+            dlg = tk.Toplevel(win)
+            dlg.title("Choose Music from Library (Non-Blocked / YouTube-Safe First)")
+            dlg.geometry("820x480")
+            dlg.transient(win)
+            dlg.grab_set()
+            qvar = tk.StringVar()
+            top_f = ttk.Frame(dlg, padding=8); top_f.pack(fill="x")
+            ttk.Label(top_f, text="Search:").pack(side="left")
+            qe = ttk.Entry(top_f, textvariable=qvar); qe.pack(side="left", fill="x", expand=True, padx=6)
+            lb = ttk.Treeview(dlg, columns=("title", "vibe", "yt", "dur"), show="headings")
+            for c0, h0, w0 in (("title", "Song", 410), ("vibe", "Vibe", 95), ("yt", "YouTube", 145), ("dur", "Length", 70)):
+                lb.heading(c0, text=h0); lb.column(c0, width=w0, stretch=(c0 == "title"))
+            lb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+            shown_paths: dict[str, str] = {}
+            def fill_lb(*_a):
+                lb.delete(*lb.get_children()); shown_paths.clear()
+                q = qvar.get().strip().lower()
+                for idx_t, tr in enumerate(pool):
+                    title = tr["title"] + (f" — {tr['artist']}" if tr["artist"] else "")
+                    vibe = tr["vibe"]
+                    yt = tr["yt"]
+                    dur = tr["duration"]
+                    if q and q not in f"{title} {vibe} {yt}".lower():
+                        continue
+                    iid = str(idx_t)
+                    shown_paths[iid] = tr["path"]
+                    lb.insert("", "end", iid=iid, values=(title, vibe, yt, f"{dur // 60}:{dur % 60:02d}" if dur else ""))
+            qvar.trace_add("write", fill_lb)
+            fill_lb()
+            def choose(*_e):
+                s = lb.selection()
+                if s and shown_paths.get(s[0]):
+                    v_song.set(shown_paths[s[0]])
+                    dlg.destroy()
+                    refresh_summary_and_preview()
+            lb.bind("<Double-1>", choose)
+            bf = ttk.Frame(dlg, padding=(8, 0, 8, 8)); bf.pack(fill="x")
+            ttk.Button(bf, text="Use Selected Song", command=choose).pack(side="right")
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(0, 6))
+            qe.focus_set()
+
+        def pick_output_mp4() -> None:
+            fp = filedialog.asksaveasfilename(
+                parent=win, title="Save End Credits Montage MP4",
+                defaultextension=".mp4", initialfile=os.path.basename(v_out.get() or "End Credits.mp4"),
+                filetypes=[("MP4 Video", "*.mp4")],
+            )
+            if fp:
+                v_out.set(fp)
+
+        def add_to_master_plan() -> None:
+            if not getattr(self, "mp_current", None):
+                messagebox.showinfo(APP_NAME, "Open or create a Master Plan in the Master Plan tab first.", parent=win)
+                return
+            from . import masterplan as mp_mod
+            cur_s = collect_settings()
+            est = cm_mod.estimate_summary(items, cur_s)
+            acts = mp_mod.list_acts(self.mp_current)
+            tgt_act = acts[-1] if acts else "Outro"
+            out_p = v_out.get().strip()
+            self.mp_current["items"].append(mp_mod.new_item(
+                act=tgt_act,
+                title=f"End Credits — Discord Scrapbook ({est['image_count']} shots, {est['norec_count']} No-Rec)",
+                duration_sec=float(max(10, int(round(est["total_sec"])))),
+                kind=mp_mod.KIND_DISCORD,
+                vibe="Peaceful",
+                transition="Fade to black",
+                camera_notes=(
+                    f"Custom End Credits Montage ({est['grid_slides']} grid batches of {cur_s['grid_size']}, "
+                    f"{est['solo_slides']} solo highlights, {est['norec_count']} No-Recording shots). "
+                    + (f"Output: {out_p}" if out_p else "")
+                ),
+            ))
+            mp_mod.save_plan(self.mp_current)
+            if hasattr(self, "_mp_render"):
+                self._mp_render()
+            messagebox.showinfo(APP_NAME, f"Added End Credits Montage to '{tgt_act}' in your Master Plan!", parent=win)
+
+        def start_render() -> None:
+            cur_s = collect_settings()
+            save_now()
+            out_p = v_out.get().strip()
+            if not out_p:
+                messagebox.showinfo(APP_NAME, "Choose an Output MP4 path first.", parent=win)
+                return
+            slides = cm_mod.plan_slides(items, cur_s)
+            if not slides:
+                messagebox.showinfo(APP_NAME, "Pick at least one screenshot (or add a title card) first.", parent=win)
+                return
+            items_snap = [dict(x) for x in items]
+
+            def work(_data):
+                return cm_mod.render_credits_montage(
+                    wdir, items_snap, cur_s, out_p,
+                    say=lambda m: self.root.after(0, lambda msg=m: self.log(msg + "\n")),
+                )
+
+            def after(res):
+                msg = (
+                    f"End Credits Montage rendered!\n\n"
+                    f"File: {res['out_path']}\n"
+                    f"Slides: {res['slides']} · Duration: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
+                )
+                self.log(msg.replace("\n\n", " | ") + "\n")
+                if messagebox.askyesno(APP_NAME, msg + "\n\nOpen the rendered video now?"):
+                    try:
+                        os.startfile(res["out_path"])
+                    except Exception:
+                        pass
+
+            self._run(f"Rendering End Credits Montage ({len(slides)} slides)…", work, after)
+
+        for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec):
+            cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))
+        tree.bind("<<TreeviewSelect>>", refresh_summary_and_preview)
+        tree.bind("<Double-1>", lambda _e: toggle_solo())
+
+        rebuild_tree([0] if items else None)
 
     def _vid_join(self) -> None:
         """Join videos (a timelapse's parts, highlight clips) into one, with a transition at each cut and a song
@@ -11226,6 +11908,7 @@ class App(ttk.Frame):
         ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Discord…", command=self._mp_add_from_discord).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="🎬 End Credits…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 3))

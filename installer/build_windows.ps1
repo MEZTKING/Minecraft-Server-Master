@@ -38,7 +38,7 @@ $Venv = Join-Path $Root "build\venv"
 if (-not (Test-Path $Venv)) { & $Python -m venv $Venv }
 $Py = Join-Path $Venv "Scripts\python.exe"
 & $Py -m pip install --upgrade --quiet pip
-& $Py -m pip install --quiet pyinstaller tzdata pytest
+& $Py -m pip install --quiet pyinstaller tzdata pillow pytest
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 # 2. Tests
