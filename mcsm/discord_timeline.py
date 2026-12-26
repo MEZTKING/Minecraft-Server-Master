@@ -1354,6 +1354,26 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   }
   .mm-pill:hover { border-color: var(--accent); color: var(--text); }
   .mm-pill.has-gap { border-color: var(--warn); }
+  .mm-pill.yr-pill {
+    font-weight: 800; background: rgba(88,101,242,.22); border-color: rgba(88,101,242,.65);
+    color: var(--text); letter-spacing: .04em;
+  }
+  .year-divider {
+    display: flex; align-items: center; gap: 14px; margin: 28px 0 18px; padding: 12px 18px;
+    background: linear-gradient(90deg, rgba(88,101,242,.18), rgba(63,185,80,.08) 55%, rgba(23,28,38,.9));
+    border: 1px solid rgba(88,101,242,.45); border-left: 5px solid var(--accent); border-radius: 12px;
+  }
+  .year-divider .yd-yr {
+    font-size: 26px; font-weight: 800; letter-spacing: .08em; color: var(--text); line-height: 1;
+  }
+  .year-divider .yd-meta { font-size: 12.5px; color: var(--muted); flex: 1; }
+  .year-divider .yd-meta b { color: var(--text); }
+  .year-divider .yd-btn {
+    font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 7px;
+    background: rgba(88,101,242,.22); border: 1px solid rgba(88,101,242,.6); color: var(--text); cursor: pointer;
+  }
+  .year-divider .yd-btn:hover { background: var(--accent); color: #fff; }
+  .year-divider .yd-btn.added { background: rgba(63,185,80,.22); border-color: rgba(63,185,80,.65); color: var(--accent2); }
   main { max-width: 1280px; margin: 18px auto 64px; padding: 0 18px; }
   .empty {
     text-align: center; padding: 56px 24px; background: var(--card); border: 1px dashed var(--border);
@@ -1577,6 +1597,7 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   <div class="cb-btns">
     <button id="cb-pick-vis" title="Add all currently visible screenshots (non-GIF) to Discord Timeline Picker">+ Pick Visible</button>
     <button id="cb-pick-norec" title="Add all visible screenshots from No-Recording days">+ Pick Visible No-Rec</button>
+    <button id="cb-year-split" title="Insert clean 2025 / 2026 chapter separator cards between years in your single video">📅 Split 2025/2026</button>
     <button id="cb-export" title="Download a backup JSON copy of your picks &amp; comments">⬇ Backup</button>
     <button id="cb-clear" title="Clear all picked screenshots (a safety backup is kept on disk)">Clear</button>
     <button id="cb-open" class="cb-primary" title="Save picks and open Discord Timeline Picker &amp; End Credits Studio in MCSM">🎬 Open Picker &amp; Credits Studio</button>
@@ -1603,6 +1624,10 @@ let actionRegistry = [];
 let currentDays = [];
 let currentByDay = new Map();
 let currentSvByDay = new Map();
+let renderedDayCount = 0;
+let lastRenderedYear = "";
+let isAppendingDays = false;
+let loadMoreObserver = null;
 let lbIdx = 0;
 let toastTimer = null;
 
@@ -1891,6 +1916,48 @@ function pickVisibleImages(onlyNoRec = false) {
   showToast(added ? `Added ${added} screenshot(s) to End Credits!` : "All visible matching screenshots are already picked.");
 }
 
+function insertYearSeparatorsInPicks(targetYear = "") {
+  const existing = creditsItemsArray().filter(x => !(x && x.kind === "card" && x.accent === "year"));
+  if (!existing.length) {
+    showToast("Pick some screenshots first, then click Split 2025/2026 to separate years in one video!");
+    return;
+  }
+  const out = [];
+  const seenYears = new Set();
+  let inserted = 0;
+  for (const it of existing) {
+    const yr = ((it.day || "").slice(0, 4) || "");
+    if (/^20\d\d$/.test(yr) && !seenYears.has(yr)) {
+      if (!targetYear || targetYear === yr) {
+        out.push({
+          id: `year_sep_${yr}`,
+          kind: "card",
+          accent: "year",
+          year: yr,
+          title: yr,
+          subtitle: yr === "2025" ? "Year One · Server Memories" : (yr === "2026" ? "Year Two · Continuing the Story" : `Year ${yr}`),
+          comment: "",
+          show_comment_on_video: true,
+        });
+        inserted++;
+      }
+      seenYears.add(yr);
+    }
+    out.push(it);
+  }
+  hydratePicksList(out);
+  updateCreditsBar();
+  syncPicksToServer(true);
+  document.querySelectorAll(".yd-btn").forEach(btn => {
+    const y = btn.dataset.year;
+    if (creditsPicks.has(`year_sep_${y}`)) {
+      btn.classList.add("added");
+      btn.textContent = `✓ ${y} Separator in Video`;
+    }
+  });
+  showToast(inserted ? `Inserted ${inserted} year separator card(s) (${[...seenYears].join(" / ")}) in your single video!` : "No matching years found in your current picks yet.");
+}
+
 async function openCreditsStudio() {
   const items = creditsItemsArray();
   if (!DATA.live) {
@@ -2079,6 +2146,7 @@ function initFilters() {
   };
   document.getElementById("cb-pick-vis").onclick = () => pickVisibleImages(false);
   document.getElementById("cb-pick-norec").onclick = () => pickVisibleImages(true);
+  document.getElementById("cb-year-split").onclick = () => insertYearSeparatorsInPicks("");
   document.getElementById("cb-export").onclick = () => {
     const blob = new Blob([JSON.stringify({ version: 1, items: creditsItemsArray() }, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -2174,9 +2242,13 @@ function render() {
     ${DATA.live ? `<span class="stat" style="border-color:rgba(63,185,80,.45);color:var(--accent2)">● MCSM Live (1-click Open)</span>` : ""}
   `;
 
-  // Month minimap
+  // Year + Month minimap
+  const yearFirst = new Map();
   const months = new Map();
   for (const d of days) {
+    const yr = d.slice(0, 4);
+    if (/^20\d\d$/.test(yr) && !yearFirst.has(yr)) yearFirst.set(yr, { firstDay: d, days: 0 });
+    if (yearFirst.has(yr)) yearFirst.get(yr).days++;
     const ym = d.slice(0, 7);
     const cur = months.get(ym) || { count: 0, firstDay: d, gap: false };
     cur.count += byDay.get(d).length;
@@ -2184,17 +2256,20 @@ function render() {
     months.set(ym, cur);
   }
   const mm = document.getElementById("minimap");
-  mm.innerHTML = [...months.entries()].map(([ym, info]) =>
+  const yrPills = [...yearFirst.entries()].map(([yr, info]) =>
+    `<span class="mm-pill yr-pill" data-year="${yr}" data-day="${info.firstDay}">📅 ${yr} (${info.days}d)</span>`
+  ).join("");
+  const moPills = [...months.entries()].map(([ym, info]) =>
     `<span class="mm-pill ${info.gap ? 'has-gap' : ''}" data-day="${info.firstDay}">${ym} (${info.count})</span>`
   ).join("");
+  mm.innerHTML = yrPills + moPills;
   mm.querySelectorAll(".mm-pill").forEach(el => {
     el.onclick = () => {
       const idx = currentDays.indexOf(el.dataset.day);
-      if (idx >= state.limit) {
-        state.limit = idx + 15;
-        renderDays();
+      if (idx >= renderedDayCount) {
+        appendDaysChunk((idx - renderedDayCount) + 12);
       }
-      const target = document.getElementById("day-" + el.dataset.day);
+      const target = (el.dataset.year ? document.getElementById("year-" + el.dataset.year) : null) || document.getElementById("day-" + el.dataset.day);
       if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
     };
   });
@@ -2205,17 +2280,23 @@ function render() {
   renderDays();
 }
 
-function renderDays() {
-  const root = document.getElementById("root");
-  galleryItems = [];
-  actionRegistry = [];
-  if (!currentDays.length) {
-    root.innerHTML = `<div class="empty"><h3>No Discord messages match these filters yet</h3><p>Adjust filters above or import a Discord export / screenshot folder in MCSM (Extra / Niche → Card 5).</p></div>`;
-    return;
+function buildYearDividerHtml(yr) {
+  let dCount = 0, sCount = 0, nrDays = 0;
+  for (const d of currentDays) {
+    if (d.slice(0, 4) !== yr) continue;
+    dCount++;
+    if (!dayHasRec(d)) nrDays++;
+    for (const m of (currentByDay.get(d) || [])) sCount += (m.attachments || []).length;
   }
+  const hasSep = creditsPicks.has(`year_sep_${yr}`);
+  return `<div class="year-divider" id="year-${yr}">
+    <span class="yd-yr">${yr}</span>
+    <span class="yd-meta"><b>${dCount} day${dCount===1?"":"s"}</b> · <b>${sCount} screenshot${sCount===1?"":"s"} / clip${sCount===1?"":"s"}</b>${nrDays ? ` · ${nrDays} no-recording day${nrDays===1?"":"s"}` : ""}</span>
+    <button class="yd-btn${hasSep ? " added" : ""}" data-year="${yr}" onclick="insertYearSeparatorsInPicks('')" title="Insert clean 2025 / 2026 chapter divider slides in your single End Credits video">${hasSep ? `✓ ${yr} Separator in Video` : `+ Add 2025/2026 Separator to Video`}</button>
+  </div>`;
+}
 
-  const visibleDays = currentDays.slice(0, state.limit);
-  const cardsHtml = visibleDays.map(day => {
+function renderSingleDayHtml(day) {
     const list = currentByDay.get(day).sort((a, b) => state.sort === "desc" ? b.ts_ms - a.ts_ms : a.ts_ms - b.ts_ms);
     const maxPerDay = (state.q || expandedDays.has(day)) ? list.length : 45;
     const shownList = list.slice(0, maxPerDay);
@@ -2366,23 +2447,98 @@ function renderDays() {
       <div class="day-hdr"><span class="day-title">${fmtDateLong(day)} · ${day}</span><div class="badges">${badges.join("")}</div></div>
       <div class="day-body ${showSide ? "" : "single"}"><div class="msg-list">${msgHtml}</div>${sideHtml}</div>
     </section>`;
-  }).join("");
+}
 
-  const rem = currentDays.length - visibleDays.length;
-  const moreHtml = rem > 0
-    ? `<div class="load-more-wrap"><button class="load-more-btn" onclick="loadMoreDays()">Load more days (${rem} remaining — showing ${visibleDays.length} of ${currentDays.length})</button></div>`
-    : "";
-  root.innerHTML = cardsHtml + moreHtml;
+function updateLoadMoreSentinel() {
+  const wrap = document.getElementById("load-more-sentinel");
+  if (!wrap) return;
+  const rem = currentDays.length - renderedDayCount;
+  if (rem > 0) {
+    wrap.style.display = "block";
+    wrap.innerHTML = `<button class="load-more-btn" onclick="loadMoreDays()">Auto-loading next days… (${rem} remaining — showing ${renderedDayCount} of ${currentDays.length})</button>`;
+  } else {
+    wrap.style.display = "none";
+    wrap.innerHTML = "";
+  }
+}
+
+function setupInfiniteScrollObserver() {
+  if (loadMoreObserver) {
+    try { loadMoreObserver.disconnect(); } catch (e) {}
+    loadMoreObserver = null;
+  }
+  const sentinel = document.getElementById("load-more-sentinel");
+  if (!sentinel || typeof IntersectionObserver === "undefined") return;
+  loadMoreObserver = new IntersectionObserver(entries => {
+    for (const ent of entries) {
+      if (ent.isIntersecting && renderedDayCount < currentDays.length && !isAppendingDays) {
+        loadMoreDays();
+      }
+    }
+  }, { rootMargin: "1400px 0px" });
+  loadMoreObserver.observe(sentinel);
+}
+
+function appendDaysChunk(count = 20) {
+  if (isAppendingDays || renderedDayCount >= currentDays.length) return;
+  isAppendingDays = true;
+  try {
+    const container = document.getElementById("days-container");
+    if (!container) return;
+    const end = Math.min(currentDays.length, renderedDayCount + Math.max(1, count));
+    const parts = [];
+    for (let i = renderedDayCount; i < end; i++) {
+      const day = currentDays[i];
+      const yr = day.slice(0, 4);
+      if (/^20\d\d$/.test(yr) && yr !== lastRenderedYear) {
+        parts.push(buildYearDividerHtml(yr));
+        lastRenderedYear = yr;
+      }
+      parts.push(renderSingleDayHtml(day));
+    }
+    container.insertAdjacentHTML("beforeend", parts.join(""));
+    renderedDayCount = end;
+    state.limit = Math.max(state.limit, renderedDayCount);
+    updateLoadMoreSentinel();
+  } finally {
+    isAppendingDays = false;
+  }
+}
+
+function renderDays() {
+  const root = document.getElementById("root");
+  galleryItems = [];
+  actionRegistry = [];
+  renderedDayCount = 0;
+  lastRenderedYear = "";
+  if (!currentDays.length) {
+    root.innerHTML = `<div class="empty"><h3>No Discord messages match these filters yet</h3><p>Adjust filters above or import a Discord export / screenshot folder in MCSM (Extra / Niche → Card 5).</p></div>`;
+    return;
+  }
+  root.innerHTML = `<div id="days-container"></div><div id="load-more-sentinel" class="load-more-wrap"></div>`;
+  appendDaysChunk(state.limit);
+  setupInfiniteScrollObserver();
 }
 
 function loadMoreDays() {
-  state.limit += 25;
-  renderDays();
+  appendDaysChunk(20);
 }
+
+// Scroll fallback in case the user jumps quickly past the observer threshold
+window.addEventListener("scroll", () => {
+  if (isAppendingDays || renderedDayCount >= currentDays.length) return;
+  const distToBottom = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+  if (distToBottom < 1400) loadMoreDays();
+}, { passive: true });
 
 function expandDay(day) {
   expandedDays.add(day);
-  renderDays();
+  const el = document.getElementById("day-" + day);
+  if (el) {
+    el.outerHTML = renderSingleDayHtml(day);
+  } else {
+    renderDays();
+  }
 }
 
 function openLb(idx) {

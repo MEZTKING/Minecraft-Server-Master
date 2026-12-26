@@ -2964,7 +2964,7 @@ class App(ttk.Frame):
 
         from . import credits_montage as cm_mod
         import time
-        from tkinter import simpledialog
+        from tkinter import colorchooser, simpledialog
 
         existing = getattr(self, "_credits_studio_win", None)
         if existing is not None and existing.winfo_exists():
@@ -3088,12 +3088,23 @@ class App(ttk.Frame):
                 return ""
             kind = str(it.get("kind") or "image")
             if kind == "card":
-                key = f"__card_{it.get('accent') or 'sec'}"
+                acc = str(it.get("accent") or "sec")
+                key = f"__card_{acc}"
                 if key not in thumb_cache:
-                    im = Image.new("RGB", (56, 30), (42, 28, 12) if it.get("accent") == "norec" else (30, 38, 62))
+                    if acc == "year":
+                        bg_c, out_c = (46, 36, 14), (230, 180, 80)
+                    elif acc == "norec":
+                        bg_c, out_c = (42, 28, 12), (240, 173, 78)
+                    else:
+                        bg_c, out_c = (30, 38, 62), (114, 137, 218)
+                    im = Image.new("RGB", (56, 30), bg_c)
                     dr = ImageDraw.Draw(im)
-                    dr.rectangle([0, 0, 55, 29], outline=(240, 173, 78) if it.get("accent") == "norec" else (114, 137, 218), width=1)
-                    dr.line([12, 15, 44, 15], fill=(220, 228, 244), width=2)
+                    dr.rectangle([0, 0, 55, 29], outline=out_c, width=1)
+                    if acc == "year":
+                        dr.line([8, 10, 48, 10], fill=out_c, width=1)
+                        dr.line([14, 20, 42, 20], fill=out_c, width=1)
+                    else:
+                        dr.line([12, 15, 44, 15], fill=(220, 228, 244), width=2)
                     thumb_cache[key] = ImageTk.PhotoImage(im)
                 return thumb_cache[key]
             fp = cm_mod.resolve_item_image_path(wdir, it)
@@ -3114,7 +3125,7 @@ class App(ttk.Frame):
                     thumb_cache[fp] = ""
             return thumb_cache[fp]
 
-        # Left list action buttons (Solo / Custom Batch Grouping / Reorder / Cards)
+        # Left list action buttons (Solo / Custom Batch Grouping / Reorder / Cards / Year Split)
         lbtn1 = ttk.Frame(left, padding=(0, 5, 0, 2))
         lbtn1.pack(fill="x")
         ttk.Button(lbtn1, text="★ Solo (Alone)", command=lambda: set_layout_solo()).pack(side="left", padx=(0, 3))
@@ -3122,6 +3133,7 @@ class App(ttk.Frame):
         ttk.Button(lbtn1, text="↺ Auto-Grid", command=lambda: set_layout_auto_grid()).pack(side="left", padx=(0, 6))
         ttk.Button(lbtn1, text="▲", width=3, command=lambda: move_selected(-1)).pack(side="left", padx=(0, 2))
         ttk.Button(lbtn1, text="▼", width=3, command=lambda: move_selected(1)).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtn1, text="📅 Split 2025/2026", command=lambda: open_year_separator_dialog()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="+ Section Card…", command=lambda: add_section_card()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="+ Image…", command=lambda: add_local_images()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 3))
@@ -3205,6 +3217,8 @@ class App(ttk.Frame):
         v_show_comm = tk.BooleanVar(value=bool(cfg.get("show_comments", True)))
         v_show_cnt = tk.BooleanVar(value=bool(cfg.get("show_slide_counter", False)))
         v_header = tk.StringVar(value=str(cfg.get("credits_header", "")))
+        v_intro_en = tk.BooleanVar(value=bool(cfg.get("intro_enabled", True)))
+        v_outro_en = tk.BooleanVar(value=bool(cfg.get("outro_enabled", True)))
         v_intro_t = tk.StringVar(value=str(cfg.get("intro_title", f"{wname} — Server Scrapbook")))
         v_intro_sub = tk.StringVar(value=str(cfg.get("intro_subtitle", "Memories & Screenshots from Discord")))
         v_outro_t = tk.StringVar(value=str(cfg.get("outro_title", "Thanks for Playing")))
@@ -3212,6 +3226,8 @@ class App(ttk.Frame):
         v_xfade = tk.StringVar(value=str(cfg.get("song_crossfade_sec", 2.5)))
         v_fit_song = tk.BooleanVar(value=bool(cfg.get("fit_to_song", False)))
         v_norm_aud = tk.BooleanVar(value=bool(cfg.get("normalize_audio", True)))
+        v_use_cache = tk.BooleanVar(value=bool(cfg.get("use_slide_cache", True)))
+        preview_override_id: list[str | None] = [None]  # "__intro__" or "__outro__" when previewing them directly
 
         res_str = "2560x1440 (1440p)" if int(cfg.get("height") or 1080) >= 1440 else "1920x1080 (1080p)"
         v_res = tk.StringVar(value=res_str)
@@ -3270,14 +3286,23 @@ class App(ttk.Frame):
             variable=v_group_norec, command=lambda: refresh_summary_and_preview(),
         ).pack(anchor="w", pady=(3, 0))
 
-        # Section 3: Captions & Credits Cards
-        s3 = ttk.LabelFrame(rinner, text="3. Labels & Credits Cards", padding=(8, 6))
+        # Section 3: Captions & Credits Cards (Intro / Outro / Year Separator Designer)
+        s3 = ttk.LabelFrame(rinner, text="3. Labels, Intro / Outro & Year Cards", padding=(8, 6))
         s3.pack(fill="x", pady=(0, 6))
         r3a = ttk.Frame(s3); r3a.pack(fill="x", pady=1)
         ttk.Checkbutton(r3a, text="Date & Author", variable=v_show_meta, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
         ttk.Checkbutton(r3a, text="Caption", variable=v_show_cap, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
         ttk.Checkbutton(r3a, text="My Comments", variable=v_show_comm, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
         ttk.Checkbutton(r3a, text="Slide #", variable=v_show_cnt, command=lambda: refresh_summary_and_preview()).pack(side="left")
+
+        r3_en = ttk.Frame(s3); r3_en.pack(fill="x", pady=(3, 2))
+        ttk.Checkbutton(r3_en, text="Include Intro", variable=v_intro_en, command=lambda: (save_now(), refresh_summary_and_preview())).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(r3_en, text="Include Outro", variable=v_outro_en, command=lambda: (save_now(), refresh_summary_and_preview())).pack(side="left")
+
+        r3_btn = ttk.Frame(s3); r3_btn.pack(fill="x", pady=(2, 4))
+        ttk.Button(r3_btn, text="👁 Preview Intro", command=lambda: preview_special_card("__intro__")).pack(side="left", padx=(0, 4))
+        ttk.Button(r3_btn, text="👁 Preview Outro", command=lambda: preview_special_card("__outro__")).pack(side="left", padx=(0, 4))
+        ttk.Button(r3_btn, text="🎨 Customize Intro / Outro…", command=lambda: open_card_designer("intro")).pack(side="right")
 
         for lbl_t, var_t in (
             ("Header:", v_header),
@@ -3324,6 +3349,16 @@ class App(ttk.Frame):
         ttk.Label(r4c, text="FPS:").pack(side="left")
         ttk.Combobox(r4c, textvariable=v_fps, values=["30", "60"], state="readonly", width=5).pack(side="left", padx=(4, 0))
 
+        r4_cache = ttk.Frame(s4); r4_cache.pack(fill="x", pady=2)
+        ttk.Checkbutton(
+            r4_cache, text="⚡ Smart Slide Cache (only re-render edited slides)",
+            variable=v_use_cache, command=lambda: save_now(),
+        ).pack(side="left")
+        ttk.Button(
+            r4_cache, text="Clear Cache", width=11,
+            command=lambda: messagebox.showinfo(APP_NAME, f"Cleared {cm_mod.clear_slide_cache(wdir)} cached slide segment(s).", parent=win),
+        ).pack(side="right")
+
         r4d = ttk.Frame(s4); r4d.pack(fill="x", pady=2)
         ttk.Entry(r4d, textvariable=v_out).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(r4d, text="Save As…", width=9, command=lambda: pick_output_mp4()).pack(side="left")
@@ -3334,7 +3369,8 @@ class App(ttk.Frame):
         ttk.Button(bot, text="💾 Save Picks & Settings", command=lambda: save_now(toast=True)).pack(side="left")
         ttk.Button(bot, text="↻ Refresh Preview", command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(6, 0))
         ttk.Button(bot, text="+ Add to Master Plan Outro", command=lambda: add_to_master_plan()).pack(side="right", padx=(6, 0))
-        ttk.Button(bot, text="🎬 Render End Credits MP4", command=lambda: start_render()).pack(side="right")
+        ttk.Button(bot, text="🎬 Render Full MP4", command=lambda: start_render()).pack(side="right", padx=(6, 0))
+        ttk.Button(bot, text="✂ Export Part / Range…", command=lambda: open_partial_export_dialog()).pack(side="right")
 
         def collect_settings() -> dict:
             def _flt(var, fallback):
@@ -3360,8 +3396,10 @@ class App(ttk.Frame):
                 "show_comments": bool(v_show_comm.get()),
                 "show_slide_counter": bool(v_show_cnt.get()),
                 "credits_header": v_header.get().strip(),
+                "intro_enabled": bool(v_intro_en.get()),
                 "intro_title": v_intro_t.get().strip(),
                 "intro_subtitle": v_intro_sub.get().strip(),
+                "outro_enabled": bool(v_outro_en.get()),
                 "outro_title": v_outro_t.get().strip(),
                 "outro_lines": outro_txt.get("1.0", "end").strip(),
                 "songs": [dict(x) for x in songs_chain],
@@ -3370,6 +3408,7 @@ class App(ttk.Frame):
                 "song_crossfade_sec": max(0.0, min(8.0, _flt(v_xfade, 2.5))),
                 "fit_to_song": bool(v_fit_song.get()),
                 "normalize_audio": bool(v_norm_aud.get()),
+                "use_slide_cache": bool(v_use_cache.get()),
                 "width": 2560 if is_1440 else 1920,
                 "height": 1440 if is_1440 else 1080,
                 "fps": 60 if v_fps.get().strip() == "60" else 30,
@@ -3411,9 +3450,11 @@ class App(ttk.Frame):
                     comm_s = raw_c
                 slot_info = item_slot_map.get(str(it.get("id") or ""))
                 if kind == "card":
-                    lay = "Section Card"
-                    rec_s = "—"
-                    day_s = ""
+                    sl_num = next((int(sl["index"]) for sl in cur_plan if sl["type"] == "card" and ((it.get("id") and sl.get("id") == it.get("id")) or sl.get("title") == it.get("title"))), 0)
+                    s_sfx = f" (S{sl_num})" if sl_num else ""
+                    lay = f"📅 Year Split{s_sfx}" if it.get("accent") == "year" else f"Section Card{s_sfx}"
+                    rec_s = "Chapter" if it.get("accent") == "year" else "—"
+                    day_s = str(it.get("year") or "")
                     auth_s = ""
                     cap_s = str(it.get("title") or "Section") + (f" — {it.get('subtitle')}" if it.get("subtitle") else "")
                 else:
@@ -3512,8 +3553,13 @@ class App(ttk.Frame):
 
         def on_tree_select(_e=None) -> None:
             # Auto-save any typed comment for the previously active row before switching
+            preview_override_id[0] = None
             apply_inline_comment(save_disk=True)
             load_inline_comment()
+            refresh_summary_and_preview()
+
+        def preview_special_card(card_id: str) -> None:
+            preview_override_id[0] = card_id
             refresh_summary_and_preview()
 
         def _fmt_mmss_local(sec_f: float) -> str:
@@ -3565,8 +3611,22 @@ class App(ttk.Frame):
                 sl_items = sl.get("items") or []
                 has_nr = any(not x.get("has_rec", True) for x in sl_items)
                 if stype == "card":
-                    fill = "#8c5b1a" if sl.get("accent") == "norec" else "#3e4c7a"
-                    short = (sl.get("title") or "Card")[:14]
+                    acc_c = str(sl.get("accent") or "")
+                    if acc_c == "year":
+                        fill = "#b38226"
+                        short = str(sl.get("year") or sl.get("title") or "Year")[:8]
+                    elif acc_c == "norec":
+                        fill = "#8c5b1a"
+                        short = (sl.get("title") or "No-Rec")[:12]
+                    elif acc_c == "intro":
+                        fill = "#4f5fd1"
+                        short = "Intro"
+                    elif acc_c == "outro":
+                        fill = "#4f5fd1"
+                        short = "Outro"
+                    else:
+                        fill = "#3e4c7a"
+                        short = (sl.get("title") or "Card")[:14]
                 elif stype == "solo":
                     fill = "#c97e1c"
                     short = "★ Solo"
@@ -3644,21 +3704,14 @@ class App(ttk.Frame):
                                 if it.get("id") in sl_ids:
                                     match_iids.append(str(idx_i))
                         if match_iids:
+                            preview_override_id[0] = None
                             tree.selection_set(match_iids)
                             tree.see(match_iids[0])
                             on_tree_select()
                         else:
                             # Auto-generated Intro/Outro/No-Rec card: preview directly!
-                            try:
-                                from PIL import ImageTk
-                                cur_s = collect_settings()
-                                im = cm_mod.compose_slide_image(sl, cur_s, wdir, width=540, height=304)
-                                tk_im = ImageTk.PhotoImage(im)
-                                prev_photo_ref[0] = tk_im
-                                prev_img_lbl.configure(image=tk_im)
-                                prev_lbl_var.set(f"Slide {sl['index']}/{sl['total']} (CARD) · {_fmt_mmss_local(sl['start_sec'])}–{_fmt_mmss_local(sl['end_sec'])}")
-                            except Exception:
-                                pass
+                            preview_override_id[0] = str(sl.get("id") or "")
+                            refresh_summary_and_preview()
                     elif info["kind"] == "song":
                         song_tree.selection_set(str(info["index"]))
                         song_tree.see(str(info["index"]))
@@ -3682,10 +3735,16 @@ class App(ttk.Frame):
                 prev_lbl_var.set("No slides yet — pick screenshots in Discord Timeline or click 'Auto-Fill from Discord'.")
                 prev_img_lbl.configure(image="")
                 return
-            # Find slide containing first selected item (or first non-intro image slide)
+            # Find slide containing first selected item (or explicit Intro/Outro preview override)
             sel = tree.selection()
             target_slide = slides[0]
-            if sel:
+            if preview_override_id[0]:
+                ov_match = next((sl for sl in slides if str(sl.get("id") or "") == preview_override_id[0]), None)
+                if ov_match is not None:
+                    target_slide = ov_match
+                else:
+                    preview_override_id[0] = None
+            if not preview_override_id[0] and sel:
                 try:
                     sel_idx = int(sel[0])
                     sel_it = items[sel_idx]
@@ -3701,7 +3760,7 @@ class App(ttk.Frame):
                             break
                 except Exception:
                     pass
-            elif len(slides) > 1 and slides[0]["type"] == "card":
+            elif not preview_override_id[0] and len(slides) > 1 and slides[0]["type"] == "card":
                 target_slide = slides[1]
 
             # Highlight all sibling rows in the same grid batch & list exact contents right above preview!
@@ -3815,6 +3874,461 @@ class App(ttk.Frame):
                 new_idxs = [i + 1 for i in idxs]
             save_now()
             rebuild_tree(new_idxs)
+
+        def open_year_separator_dialog() -> None:
+            dlg = tk.Toplevel(win)
+            dlg.title("Separate 2025 & 2026 in One Video")
+            dlg.transient(win)
+            dlg.grab_set()
+            v_mode = tk.StringVar(value="all_years")
+            v_t25 = tk.StringVar(value="2025")
+            v_s25 = tk.StringVar(value="Year One · Server Memories")
+            v_t26 = tk.StringVar(value="2026")
+            v_s26 = tk.StringVar(value="Year Two · Continuing the Story")
+            f0 = ttk.Frame(dlg, padding=14); f0.pack(fill="both", expand=True)
+            ttk.Label(
+                f0,
+                text="Keep 2025 and 2026 in ONE continuous video & music chain, with clean chapter divider slides between years\n(2025 and 2026 screenshots will never mix on the same 4-Grid slide).",
+                justify="left",
+            ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            ttk.Radiobutton(f0, text="Insert BOTH '2025' (at start) and '2026' (at transition) divider cards", variable=v_mode, value="all_years").grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
+            ttk.Radiobutton(f0, text="Insert ONLY the '2026' transition card right between 2025 & 2026", variable=v_mode, value="transition_only").grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 8))
+            for r_i, (lb, var) in enumerate((
+                ("2025 Card Title:", v_t25),
+                ("2025 Subtitle:", v_s25),
+                ("2026 Card Title:", v_t26),
+                ("2026 Subtitle:", v_s26),
+            ), start=3):
+                ttk.Label(f0, text=lb).grid(row=r_i, column=0, sticky="w", pady=3)
+                ttk.Entry(f0, textvariable=var, width=42).grid(row=r_i, column=1, sticky="ew", padx=(8, 0), pady=3)
+            bf = ttk.Frame(f0); bf.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+            def apply_split(open_style: bool = False):
+                new_items, yrs = cm_mod.insert_year_separators(
+                    items,
+                    mode=v_mode.get(),
+                    titles={"2025": v_t25.get().strip() or "2025", "2026": v_t26.get().strip() or "2026"},
+                    subtitles={"2025": v_s25.get().strip(), "2026": v_s26.get().strip()},
+                )
+                if not yrs:
+                    messagebox.showinfo(APP_NAME, "No matching year transitions found in your picked screenshots yet.", parent=dlg)
+                    return
+                items[:] = new_items
+                dlg.destroy()
+                save_now()
+                first_card = next((i for i, x in enumerate(items) if x.get("kind") == "card" and x.get("accent") == "year"), 0)
+                rebuild_tree([first_card])
+                if open_style:
+                    open_card_designer("year")
+                else:
+                    messagebox.showinfo(
+                        APP_NAME,
+                        f"Inserted Year Separator card(s): {', '.join(yrs)}!\n"
+                        "2025 and 2026 are now cleanly separated in one video. Click '🎨 Customize Intro / Outro…' anytime to style them by hand.",
+                        parent=win,
+                    )
+            ttk.Button(bf, text="🎨 Insert & Customize Look…", command=lambda: apply_split(open_style=True)).pack(side="left")
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="Insert Year Separators", command=lambda: apply_split(open_style=False)).pack(side="right")
+
+        def open_card_designer(initial_target: str = "intro") -> None:
+            """Interactive Intro / Outro / Year / Section Card Designer with live drag-to-position preview."""
+            des = tk.Toplevel(win)
+            des.title("Customize Intro, Outro & Chapter Cards — Live Hand Editor")
+            des.geometry("1220x740")
+            des.minsize(1060, 650)
+            des.transient(win)
+            try:
+                self._apply_theme_to_toplevel(des)
+            except Exception:
+                pass
+
+            # Working copies so Cancel doesn't mutate until Apply/Save
+            work_styles = {
+                "intro": {**cm_mod.default_card_style("intro"), **(cfg.get("intro_style") or {})},
+                "outro": {**cm_mod.default_card_style("outro"), **(cfg.get("outro_style") or {})},
+                "year": {**cm_mod.default_card_style("year"), **(cfg.get("year_style") or {})},
+                "section": {**cm_mod.default_card_style("section"), **(cfg.get("section_style") or {})},
+            }
+            sel_card_idx = next((i for i in selected_indices() if items[i].get("kind") == "card"), None)
+            if sel_card_idx is not None:
+                sc_item = items[sel_card_idx]
+                base_r = "year" if sc_item.get("accent") == "year" else "section"
+                work_styles["selected"] = {**work_styles[base_r], **(sc_item.get("style") or {})}
+
+            cur_target = tk.StringVar(value=initial_target if initial_target in work_styles else "intro")
+            align_lbl_to_val = {lbl: val for val, lbl in cm_mod.CARD_ALIGN_OPTIONS}
+            align_val_to_lbl = {val: lbl for val, lbl in cm_mod.CARD_ALIGN_OPTIONS}
+            decor_lbl_to_val = {lbl: val for val, lbl in cm_mod.CARD_DECOR_OPTIONS}
+            decor_val_to_lbl = {val: lbl for val, lbl in cm_mod.CARD_DECOR_OPTIONS}
+
+            # Top target bar
+            tbar = ttk.Frame(des, padding=(10, 8, 10, 4))
+            tbar.pack(fill="x")
+            ttk.Label(tbar, text="Editing Card:", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
+            targets_meta = [
+                ("intro", "🎬 Intro Card"),
+                ("outro", "🏁 Outro Card"),
+                ("year", "📅 Year Separators (2025 / 2026)"),
+                ("section", "📑 Section Cards"),
+            ]
+            if sel_card_idx is not None:
+                targets_meta.append(("selected", f"★ Selected Card (#{sel_card_idx + 1})"))
+            for key_t, lbl_t in targets_meta:
+                ttk.Radiobutton(tbar, text=lbl_t, variable=cur_target, value=key_t, command=lambda: load_target_into_ui()).pack(side="left", padx=(0, 10))
+
+            body = ttk.Panedwindow(des, orient="horizontal")
+            body.pack(fill="both", expand=True, padx=10, pady=(2, 8))
+            d_left = ttk.Frame(body)
+            d_right_outer = ttk.Frame(body)
+            body.add(d_left, weight=3)
+            body.add(d_right_outer, weight=2)
+
+            # Left: Interactive 16:9 Live Preview Canvas (drag with mouse to nudge text!) + Presets
+            pv_frm = ttk.LabelFrame(d_left, text="Live 16:9 Card Preview — Drag anywhere on preview to move text by hand!", padding=6)
+            pv_frm.pack(fill="both", expand=True)
+            PV_W, PV_H = 680, 382
+            pv_canvas = tk.Canvas(pv_frm, width=PV_W, height=PV_H, bg="#0b0d12", highlightthickness=1, highlightbackground="#33405a", cursor="fleur")
+            pv_canvas.pack(anchor="center", pady=(4, 6))
+            pv_img_ref: list = [None]
+            pv_img_item = pv_canvas.create_image(0, 0, anchor="nw")
+            pv_hint_var = tk.StringVar(value="Tip: Click & drag on the preview to position text freely · Pick a preset below or tweak every detail on the right.")
+            ttk.Label(pv_frm, textvariable=pv_hint_var, foreground="gray", font=("Segoe UI", 8)).pack(anchor="w")
+
+            pre_frm = ttk.LabelFrame(d_left, text="Quick Starting Presets (then tweak by hand)", padding=(6, 4))
+            pre_frm.pack(fill="x", pady=(6, 0))
+            pre_row = ttk.Frame(pre_frm); pre_row.pack(fill="x")
+            for p_name in cm_mod.CARD_STYLE_PRESETS.keys():
+                ttk.Button(pre_row, text=p_name, command=lambda pn=p_name: apply_preset(pn)).pack(side="left", padx=(0, 4), pady=2)
+
+            # Right: Scrollable hand-customization controls
+            drc = tk.Canvas(d_right_outer, highlightthickness=0)
+            drsb = ttk.Scrollbar(d_right_outer, orient="vertical", command=drc.yview)
+            drin = ttk.Frame(drc, padding=(6, 2, 10, 8))
+            drin.bind("<Configure>", lambda _e: drc.configure(scrollregion=drc.bbox("all")))
+            drw = drc.create_window((0, 0), window=drin, anchor="nw")
+            drc.bind("<Configure>", lambda e: drc.itemconfigure(drw, width=e.width))
+            drc.configure(yscrollcommand=drsb.set)
+            drc.pack(side="left", fill="both", expand=True)
+            drsb.pack(side="right", fill="y")
+
+            # Designer control variables
+            v_d_en = tk.BooleanVar(value=True)
+            v_d_kicker = tk.StringVar()
+            v_d_title = tk.StringVar()
+            v_d_sub = tk.StringVar()
+            v_d_font = tk.StringVar(value="Segoe UI")
+            v_d_align = tk.StringVar(value=align_val_to_lbl["center"])
+            v_d_decor = tk.StringVar(value=decor_val_to_lbl["bar"])
+            v_d_tscale = tk.IntVar(value=100)
+            v_d_sscale = tk.IntVar(value=100)
+            v_d_track = tk.IntVar(value=1)
+            v_d_ox = tk.IntVar(value=0)
+            v_d_oy = tk.IntVar(value=0)
+            v_d_grad = tk.BooleanVar(value=True)
+            v_d_bgimg = tk.StringVar(value="")
+            v_d_dim = tk.IntVar(value=68)
+            v_d_blur = tk.IntVar(value=8)
+            v_d_hold = tk.StringVar(value="0")
+
+            # Text group
+            g_txt = ttk.LabelFrame(drin, text="Text Content", padding=6)
+            g_txt.pack(fill="x", pady=(0, 6))
+            chk_en = ttk.Checkbutton(g_txt, text="Enable this card in video", variable=v_d_en, command=lambda: schedule_preview())
+            chk_en.pack(anchor="w", pady=(0, 3))
+            for lb_t, vr_t in (("Eyebrow / Kicker:", v_d_kicker), ("Title:", v_d_title), ("Subtitle:", v_d_sub)):
+                r0 = ttk.Frame(g_txt); r0.pack(fill="x", pady=2)
+                ttk.Label(r0, text=lb_t, width=15).pack(side="left")
+                e0 = ttk.Entry(r0, textvariable=vr_t); e0.pack(side="right", fill="x", expand=True)
+                e0.bind("<KeyRelease>", lambda _e: schedule_preview())
+            ttk.Label(g_txt, text="Body / Credits Lines (Outro or Notes):").pack(anchor="w", pady=(3, 1))
+            d_lines_txt = tk.Text(g_txt, height=3, wrap="word", font=("Segoe UI", 9))
+            d_lines_txt.pack(fill="x")
+            d_lines_txt.bind("<KeyRelease>", lambda _e: schedule_preview())
+
+            # Typography & Layout group
+            g_typ = ttk.LabelFrame(drin, text="Font, Layout & Hand Positioning", padding=6)
+            g_typ.pack(fill="x", pady=(0, 6))
+            rt1 = ttk.Frame(g_typ); rt1.pack(fill="x", pady=2)
+            ttk.Label(rt1, text="Font:", width=11).pack(side="left")
+            cb_dfont = ttk.Combobox(rt1, textvariable=v_d_font, values=list(cm_mod.CARD_FONT_OPTIONS), state="readonly", width=18)
+            cb_dfont.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            rt2 = ttk.Frame(g_typ); rt2.pack(fill="x", pady=2)
+            ttk.Label(rt2, text="Alignment:", width=11).pack(side="left")
+            cb_dalign = ttk.Combobox(rt2, textvariable=v_d_align, values=list(align_lbl_to_val.keys()), state="readonly", width=18)
+            cb_dalign.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            rt3 = ttk.Frame(g_typ); rt3.pack(fill="x", pady=2)
+            ttk.Label(rt3, text="Decoration:", width=11).pack(side="left")
+            cb_ddecor = ttk.Combobox(rt3, textvariable=v_d_decor, values=list(decor_lbl_to_val.keys()), state="readonly", width=18)
+            cb_ddecor.pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+            for sl_lbl, sl_var, lo_v, hi_v in (
+                ("Title Size %", v_d_tscale, 55, 200),
+                ("Sub/Body %", v_d_sscale, 60, 170),
+                ("Letter Space", v_d_track, 0, 20),
+                ("Move X %", v_d_ox, -40, 40),
+                ("Move Y %", v_d_oy, -40, 40),
+            ):
+                rs = ttk.Frame(g_typ); rs.pack(fill="x", pady=1)
+                ttk.Label(rs, text=sl_lbl, width=11).pack(side="left")
+                ttk.Scale(rs, from_=lo_v, to=hi_v, variable=sl_var, orient="horizontal", command=lambda _v, sv=sl_var: (sv.set(int(round(float(_v)))), schedule_preview())).pack(side="left", fill="x", expand=True, padx=4)
+                ttk.Label(rs, textvariable=sl_var, width=4, anchor="e").pack(side="right")
+
+            rt_pos = ttk.Frame(g_typ); rt_pos.pack(fill="x", pady=(3, 0))
+            ttk.Label(rt_pos, text="Hold (s, 0=auto):").pack(side="left")
+            e_hold = ttk.Entry(rt_pos, textvariable=v_d_hold, width=6); e_hold.pack(side="left", padx=(4, 10))
+            e_hold.bind("<KeyRelease>", lambda _e: schedule_preview())
+            ttk.Button(rt_pos, text="Center Position (0, 0)", command=lambda: (v_d_ox.set(0), v_d_oy.set(0), schedule_preview())).pack(side="right")
+
+            # Colors & Backdrop group
+            g_col = ttk.LabelFrame(drin, text="Colors & Custom Background Image", padding=6)
+            g_col.pack(fill="x", pady=(0, 6))
+            col_swatches: dict[str, tk.Button] = {}
+            rc1 = ttk.Frame(g_col); rc1.pack(fill="x", pady=2)
+            for ck, clbl in (("bg_color", "Background"), ("title_color", "Title"), ("sub_color", "Subtitle"), ("accent_color", "Accent")):
+                cf = ttk.Frame(rc1); cf.pack(side="left", expand=True, fill="x", padx=2)
+                ttk.Label(cf, text=clbl, font=("Segoe UI", 8)).pack()
+                btn_c = tk.Button(cf, text="", height=1, relief="solid", bd=1, command=lambda k=ck: pick_card_color(k))
+                btn_c.pack(fill="x", padx=2)
+                col_swatches[ck] = btn_c
+            ttk.Checkbutton(g_col, text="Subtle cinema ambient glow & vignette", variable=v_d_grad, command=lambda: schedule_preview()).pack(anchor="w", pady=(4, 2))
+
+            rbg1 = ttk.Frame(g_col); rbg1.pack(fill="x", pady=2)
+            ttk.Label(rbg1, text="Backdrop:").pack(side="left")
+            ttk.Entry(rbg1, textvariable=v_d_bgimg).pack(side="left", fill="x", expand=True, padx=4)
+            rbg2 = ttk.Frame(g_col); rbg2.pack(fill="x", pady=2)
+            ttk.Button(rbg2, text="Browse Image…", command=lambda: pick_bg_file()).pack(side="left", padx=(0, 4))
+            ttk.Button(rbg2, text="Use Selected Screenshot", command=lambda: pick_bg_from_selected()).pack(side="left", padx=(0, 4))
+            ttk.Button(rbg2, text="Clear", width=6, command=lambda: (v_d_bgimg.set(""), schedule_preview())).pack(side="right")
+
+            for sl_lbl, sl_var, lo_v, hi_v in (("Image Dim %", v_d_dim, 0, 95), ("Image Blur", v_d_blur, 0, 24)):
+                rs = ttk.Frame(g_col); rs.pack(fill="x", pady=1)
+                ttk.Label(rs, text=sl_lbl, width=11).pack(side="left")
+                ttk.Scale(rs, from_=lo_v, to=hi_v, variable=sl_var, orient="horizontal", command=lambda _v, sv=sl_var: (sv.set(int(round(float(_v)))), schedule_preview())).pack(side="left", fill="x", expand=True, padx=4)
+                ttk.Label(rs, textvariable=sl_var, width=4, anchor="e").pack(side="right")
+
+            # Working text holders for targets
+            work_texts = {
+                "intro": {"title": v_intro_t.get(), "subtitle": v_intro_sub.get(), "lines": "", "enabled": bool(v_intro_en.get())},
+                "outro": {"title": v_outro_t.get(), "subtitle": "", "lines": outro_txt.get("1.0", "end").strip(), "enabled": bool(v_outro_en.get())},
+                "year": {"title": "2026", "subtitle": "Year Two · Continuing the Story", "lines": "", "enabled": True},
+                "section": {"title": "Section Title", "subtitle": "Section subtitle preview", "lines": "", "enabled": True},
+            }
+            if sel_card_idx is not None:
+                sc_it = items[sel_card_idx]
+                work_texts["selected"] = {
+                    "title": str(sc_it.get("title") or ""),
+                    "subtitle": str(sc_it.get("subtitle") or ""),
+                    "lines": str(sc_it.get("lines") or ""),
+                    "enabled": True,
+                }
+            prev_target_key = [cur_target.get()]
+            pending_prev = [None]
+            loading_ui = [False]
+
+            def save_ui_into_work(tkey: str) -> None:
+                if tkey not in work_styles:
+                    return
+                st = work_styles[tkey]
+                st["kicker"] = v_d_kicker.get().strip()
+                st["font_family"] = v_d_font.get()
+                st["align"] = align_lbl_to_val.get(v_d_align.get(), "center")
+                st["decor"] = decor_lbl_to_val.get(v_d_decor.get(), "bar")
+                st["title_scale"] = int(v_d_tscale.get())
+                st["sub_scale"] = int(v_d_sscale.get())
+                st["body_scale"] = int(v_d_sscale.get())
+                st["letter_spacing"] = int(v_d_track.get())
+                st["offset_x_pct"] = int(v_d_ox.get())
+                st["offset_y_pct"] = int(v_d_oy.get())
+                st["bg_gradient"] = bool(v_d_grad.get())
+                st["bg_image"] = v_d_bgimg.get().strip()
+                st["bg_dim_pct"] = int(v_d_dim.get())
+                st["bg_blur"] = int(v_d_blur.get())
+                try:
+                    st["hold_sec"] = max(0.0, float(v_d_hold.get().strip() or 0))
+                except ValueError:
+                    st["hold_sec"] = 0.0
+                if tkey in work_texts:
+                    work_texts[tkey]["title"] = v_d_title.get()
+                    work_texts[tkey]["subtitle"] = v_d_sub.get()
+                    work_texts[tkey]["lines"] = d_lines_txt.get("1.0", "end").strip()
+                    work_texts[tkey]["enabled"] = bool(v_d_en.get())
+
+            def update_swatches(st: dict) -> None:
+                for ck, btn in col_swatches.items():
+                    hx = str(st.get(ck) or "#222222")
+                    try:
+                        btn.configure(bg=hx, activebackground=hx, text=hx, fg="#ffffff" if int(hx[1:3], 16) < 128 else "#111111")
+                    except Exception:
+                        pass
+
+            def load_target_into_ui() -> None:
+                if prev_target_key[0] != cur_target.get():
+                    save_ui_into_work(prev_target_key[0])
+                tkey = cur_target.get()
+                prev_target_key[0] = tkey
+                loading_ui[0] = True
+                try:
+                    st = work_styles[tkey]
+                    tx = work_texts[tkey]
+                    v_d_en.set(bool(tx.get("enabled", True)))
+                    chk_en.configure(state=("normal" if tkey in ("intro", "outro") else "disabled"))
+                    v_d_kicker.set(str(st.get("kicker") or ""))
+                    v_d_title.set(str(tx.get("title") or ""))
+                    v_d_sub.set(str(tx.get("subtitle") or ""))
+                    d_lines_txt.delete("1.0", "end")
+                    if tx.get("lines"):
+                        d_lines_txt.insert("1.0", str(tx["lines"]))
+                    v_d_font.set(str(st.get("font_family") or "Segoe UI"))
+                    v_d_align.set(align_val_to_lbl.get(str(st.get("align") or "center"), align_val_to_lbl["center"]))
+                    v_d_decor.set(decor_val_to_lbl.get(str(st.get("decor") or "bar"), decor_val_to_lbl["bar"]))
+                    v_d_tscale.set(int(st.get("title_scale") or 100))
+                    v_d_sscale.set(int(st.get("sub_scale") or 100))
+                    v_d_track.set(int(st.get("letter_spacing") or 0))
+                    v_d_ox.set(int(st.get("offset_x_pct") or 0))
+                    v_d_oy.set(int(st.get("offset_y_pct") or 0))
+                    v_d_grad.set(bool(st.get("bg_gradient", True)))
+                    v_d_bgimg.set(str(st.get("bg_image") or ""))
+                    v_d_dim.set(int(st.get("bg_dim_pct", 68)))
+                    v_d_blur.set(int(st.get("bg_blur", 8)))
+                    v_d_hold.set(str(st.get("hold_sec", 0) or 0))
+                    update_swatches(st)
+                finally:
+                    loading_ui[0] = False
+                render_designer_preview()
+
+            def apply_preset(pname: str) -> None:
+                tkey = cur_target.get()
+                save_ui_into_work(tkey)
+                work_styles[tkey].update(cm_mod.CARD_STYLE_PRESETS[pname])
+                load_target_into_ui()
+
+            def pick_card_color(ck: str) -> None:
+                tkey = cur_target.get()
+                cur_hx = str(work_styles[tkey].get(ck) or "#ffffff")
+                res = colorchooser.askcolor(color=cur_hx, title=f"Choose {ck.replace('_', ' ').title()}", parent=des)
+                if res and res[1]:
+                    work_styles[tkey][ck] = res[1]
+                    update_swatches(work_styles[tkey])
+                    schedule_preview()
+
+            def pick_bg_file() -> None:
+                fp = filedialog.askopenfilename(
+                    parent=des, title="Choose Background Image for Card",
+                    filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("All files", "*.*")],
+                )
+                if fp:
+                    v_d_bgimg.set(fp)
+                    schedule_preview()
+
+            def pick_bg_from_selected() -> None:
+                idxs = selected_indices()
+                cand_it = None
+                for i in idxs:
+                    if items[i].get("kind", "image") == "image":
+                        cand_it = items[i]
+                        break
+                if cand_it is None:
+                    cand_it = next((x for x in items if x.get("kind", "image") == "image"), None)
+                if cand_it is None:
+                    messagebox.showinfo(APP_NAME, "Pick at least one screenshot first.", parent=des)
+                    return
+                fp = cm_mod.resolve_item_image_path(wdir, cand_it)
+                if fp:
+                    v_d_bgimg.set(fp)
+                    schedule_preview()
+
+            def render_designer_preview() -> None:
+                pending_prev[0] = None
+                tkey = cur_target.get()
+                save_ui_into_work(tkey)
+                st = work_styles[tkey]
+                tx = work_texts[tkey]
+                accent_role = tkey if tkey in ("intro", "outro", "year") else "section"
+                demo_slide = {
+                    "type": "card",
+                    "title": tx["title"],
+                    "subtitle": tx["subtitle"],
+                    "lines": tx["lines"],
+                    "comment": (items[sel_card_idx].get("comment", "") if (tkey == "selected" and sel_card_idx is not None) else ""),
+                    "show_comment_on_video": True,
+                    "accent": accent_role,
+                    "style": dict(st),
+                    "index": 1,
+                    "total": 1,
+                }
+                try:
+                    from PIL import ImageTk
+                    im = cm_mod.compose_slide_image(demo_slide, collect_settings(), wdir, width=PV_W, height=PV_H)
+                    tk_im = ImageTk.PhotoImage(im)
+                    pv_img_ref[0] = tk_im
+                    pv_canvas.itemconfigure(pv_img_item, image=tk_im)
+                except Exception as exc:
+                    pv_hint_var.set(f"Preview error: {exc}")
+
+            def schedule_preview(*_a) -> None:
+                if loading_ui[0]:
+                    return
+                if pending_prev[0] is not None:
+                    try:
+                        des.after_cancel(pending_prev[0])
+                    except Exception:
+                        pass
+                pending_prev[0] = des.after(55, render_designer_preview)
+
+            # Interactive mouse drag directly on the 16:9 preview to move text by hand!
+            drag_st = {"x0": 0, "y0": 0, "ox0": 0, "oy0": 0, "active": False}
+            def on_pv_down(ev):
+                drag_st.update({"x0": ev.x, "y0": ev.y, "ox0": v_d_ox.get(), "oy0": v_d_oy.get(), "active": True})
+            def on_pv_drag(ev):
+                if not drag_st["active"]:
+                    return
+                dx_pct = int(round(((ev.x - drag_st["x0"]) / float(PV_W)) * 100.0))
+                dy_pct = int(round(((ev.y - drag_st["y0"]) / float(PV_H)) * 100.0))
+                v_d_ox.set(max(-40, min(40, drag_st["ox0"] + dx_pct)))
+                v_d_oy.set(max(-40, min(40, drag_st["oy0"] + dy_pct)))
+                schedule_preview()
+            def on_pv_up(_ev):
+                drag_st["active"] = False
+            pv_canvas.bind("<ButtonPress-1>", on_pv_down)
+            pv_canvas.bind("<B1-Motion>", on_pv_drag)
+            pv_canvas.bind("<ButtonRelease-1>", on_pv_up)
+
+            for cbw in (cb_dfont, cb_dalign, cb_ddecor):
+                cbw.bind("<<ComboboxSelected>>", schedule_preview)
+
+            # Bottom Save / Cancel bar
+            dbf = ttk.Frame(des, padding=(10, 4, 10, 10))
+            dbf.pack(fill="x")
+            def apply_and_close():
+                save_ui_into_work(cur_target.get())
+                cfg["intro_style"] = dict(work_styles["intro"])
+                cfg["outro_style"] = dict(work_styles["outro"])
+                cfg["year_style"] = dict(work_styles["year"])
+                cfg["section_style"] = dict(work_styles["section"])
+                v_intro_en.set(bool(work_texts["intro"]["enabled"]))
+                v_intro_t.set(work_texts["intro"]["title"])
+                v_intro_sub.set(work_texts["intro"]["subtitle"])
+                v_outro_en.set(bool(work_texts["outro"]["enabled"]))
+                v_outro_t.set(work_texts["outro"]["title"])
+                outro_txt.delete("1.0", "end")
+                if work_texts["outro"]["lines"]:
+                    outro_txt.insert("1.0", work_texts["outro"]["lines"])
+                if sel_card_idx is not None and "selected" in work_styles:
+                    items[sel_card_idx]["style"] = dict(work_styles["selected"])
+                    items[sel_card_idx]["title"] = work_texts["selected"]["title"]
+                    items[sel_card_idx]["subtitle"] = work_texts["selected"]["subtitle"]
+                    items[sel_card_idx]["lines"] = work_texts["selected"]["lines"]
+                save_now()
+                if cur_target.get() == "intro":
+                    preview_override_id[0] = "__intro__"
+                elif cur_target.get() == "outro":
+                    preview_override_id[0] = "__outro__"
+                des.destroy()
+                rebuild_tree(selected_indices())
+
+            ttk.Button(dbf, text="Cancel", command=des.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(dbf, text="💾 Apply & Save Card Styles", command=apply_and_close).pack(side="right")
+            load_target_into_ui()
 
         def add_section_card() -> None:
             dlg = tk.Toplevel(win)
@@ -4126,11 +4640,15 @@ class App(ttk.Frame):
                 self._mp_render()
             messagebox.showinfo(APP_NAME, f"Added End Credits Montage to '{tgt_act}' in your Master Plan!", parent=win)
 
-        def start_render() -> None:
+        def start_render(
+            slide_range: tuple[int, int] | None = None,
+            out_override: str | None = None,
+            audio_mode: str = "timeline_slice",
+        ) -> None:
             apply_inline_comment(save_disk=False)
             cur_s = collect_settings()
             save_now()
-            out_p = v_out.get().strip()
+            out_p = (out_override or v_out.get()).strip()
             if not out_p:
                 messagebox.showinfo(APP_NAME, "Choose an Output MP4 path first.", parent=win)
                 return
@@ -4139,18 +4657,27 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "Pick at least one screenshot (or add a title card) first.", parent=win)
                 return
             items_snap = [dict(x) for x in items]
+            label_rng = f"Slides {slide_range[0]}–{slide_range[1]}" if slide_range else f"Full {len(slides)} slides"
 
             def work(_data):
                 return cm_mod.render_credits_montage(
                     wdir, items_snap, cur_s, out_p,
+                    slide_range=slide_range,
+                    audio_mode=audio_mode,
+                    use_cache=bool(cur_s.get("use_slide_cache", True)),
                     say=lambda m: self.root.after(0, lambda msg=m: self.log(msg + "\n")),
                 )
 
             def after(res):
+                part_hdr = (
+                    f"Partial Clip Rendered (Slides {res['slide_range'][0]}–{res['slide_range'][1]} of {res['total_slides']})!"
+                    if res.get("is_partial") else "End Credits Montage Rendered!"
+                )
+                cache_note = f" · Cache: {res.get('cache_hits', 0)} reused, {res.get('encoded_new', 0)} newly encoded"
                 msg = (
-                    f"End Credits Montage rendered!\n\n"
+                    f"{part_hdr}\n\n"
                     f"File: {res['out_path']}\n"
-                    f"Slides: {res['slides']} · Duration: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
+                    f"Slides: {res['slides']} · Duration: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB{cache_note}"
                 )
                 self.log(msg.replace("\n\n", " | ") + "\n")
                 if messagebox.askyesno(APP_NAME, msg + "\n\nOpen the rendered video now?"):
@@ -4159,7 +4686,144 @@ class App(ttk.Frame):
                     except Exception:
                         pass
 
-            self._run(f"Rendering End Credits Montage ({len(slides)} slides)…", work, after)
+            self._run(f"Rendering End Credits ({label_rng})…", work, after)
+
+        def open_partial_export_dialog() -> None:
+            """Export just a single tweaked slide, custom slide range, Intro/Outro, or 2025/2026 part."""
+            apply_inline_comment(save_disk=False)
+            cur_s = collect_settings()
+            all_sl = cm_mod.plan_slides(items, cur_s)
+            if not all_sl:
+                messagebox.showinfo(APP_NAME, "Pick at least one screenshot first.", parent=win)
+                return
+
+            # Detect slide range covering currently selected Treeview row(s)
+            sel_sl_idxs: list[int] = []
+            for r_i in selected_indices():
+                it = items[r_i]
+                it_id = str(it.get("id") or "")
+                for sl in all_sl:
+                    if sl["type"] == "card" and it.get("kind") == "card" and ((it_id and sl.get("id") == it_id) or sl.get("title") == it.get("title")):
+                        sel_sl_idxs.append(int(sl["index"]))
+                        break
+                    if any(str(x.get("id") or "") == it_id for x in (sl.get("items") or [])):
+                        sel_sl_idxs.append(int(sl["index"]))
+                        break
+            if preview_override_id[0]:
+                ov_m = next((int(sl["index"]) for sl in all_sl if str(sl.get("id") or "") == preview_override_id[0]), None)
+                if ov_m is not None:
+                    sel_sl_idxs = [ov_m]
+            def_lo = min(sel_sl_idxs) if sel_sl_idxs else 1
+            def_hi = max(sel_sl_idxs) if sel_sl_idxs else 1
+            yr_ranges = cm_mod.year_slide_ranges(all_sl)
+            intro_idx = next((int(sl["index"]) for sl in all_sl if sl.get("id") == "__intro__"), None)
+            outro_idx = next((int(sl["index"]) for sl in all_sl if sl.get("id") == "__outro__"), None)
+
+            dlg = tk.Toplevel(win)
+            dlg.title("Export Part / Single Slide (Fast Fine-Tuning)")
+            dlg.transient(win)
+            dlg.grab_set()
+            f0 = ttk.Frame(dlg, padding=14); f0.pack(fill="both", expand=True)
+            ttk.Label(
+                f0,
+                text="Export just 1 slide, a few slides, Intro/Outro, or 2025/2026 to check fine edits in seconds.\n"
+                     "Tip: With Smart Slide Cache ON, clicking 'Render Full MP4' after editing 1 image ALSO skips every unchanged slide!",
+                foreground="gray", justify="left",
+            ).pack(anchor="w", pady=(0, 8))
+
+            v_scope = tk.StringVar(value="selected")
+            v_lo = tk.StringVar(value=str(def_lo))
+            v_hi = tk.StringVar(value=str(def_hi))
+            v_aud = tk.StringVar(value="timeline_slice")
+            base_out = v_out.get().strip() or default_out
+            b_root, b_ext = os.path.splitext(base_out)
+            v_pout = tk.StringVar(value=f"{b_root} [Slides {def_lo}-{def_hi}]{b_ext or '.mp4'}")
+            v_info = tk.StringVar(value="")
+
+            def _apply_scope(*_a):
+                sc = v_scope.get()
+                tag = ""
+                if sc == "selected":
+                    v_lo.set(str(def_lo)); v_hi.set(str(def_hi))
+                    tag = f"Slide {def_lo}" if def_lo == def_hi else f"Slides {def_lo}-{def_hi}"
+                elif sc == "intro" and intro_idx:
+                    v_lo.set(str(intro_idx)); v_hi.set(str(intro_idx)); tag = "Intro"
+                elif sc == "outro" and outro_idx:
+                    v_lo.set(str(outro_idx)); v_hi.set(str(outro_idx)); tag = "Outro"
+                elif sc.startswith("year_"):
+                    yr_k = sc.split("_", 1)[1]
+                    if yr_k in yr_ranges:
+                        v_lo.set(str(yr_ranges[yr_k][0])); v_hi.set(str(yr_ranges[yr_k][1])); tag = yr_k
+                _update_info(tag)
+
+            def _update_info(tag: str = ""):
+                try:
+                    lo = max(1, min(len(all_sl), int(v_lo.get().strip())))
+                    hi = max(lo, min(len(all_sl), int(v_hi.get().strip())))
+                except ValueError:
+                    v_info.set("Enter valid slide numbers.")
+                    return
+                sub = all_sl[lo - 1 : hi]
+                dur = sum(float(x["duration_sec"]) for x in sub)
+                t0 = _fmt_mmss_local(sub[0]["start_sec"])
+                t1 = _fmt_mmss_local(sub[-1]["end_sec"])
+                v_info.set(f"Will export {len(sub)} slide(s) (#{lo}–#{hi} of {len(all_sl)}) · Timeline {t0}–{t1} · Clip length {dur:.1f}s")
+                if tag:
+                    v_pout.set(f"{b_root} [{tag}]{b_ext or '.mp4'}")
+
+            sf = ttk.LabelFrame(f0, text="1. What Part to Export", padding=8)
+            sf.pack(fill="x", pady=(0, 6))
+            ttk.Radiobutton(sf, text=f"Selected Slide(s) (#{def_lo}" + (f"–#{def_hi})" if def_hi != def_lo else " only)"), variable=v_scope, value="selected", command=_apply_scope).pack(anchor="w")
+            if intro_idx is not None:
+                ttk.Radiobutton(sf, text=f"Intro Card Only (Slide #{intro_idx})", variable=v_scope, value="intro", command=_apply_scope).pack(anchor="w")
+            if outro_idx is not None:
+                ttk.Radiobutton(sf, text=f"Outro Card Only (Slide #{outro_idx})", variable=v_scope, value="outro", command=_apply_scope).pack(anchor="w")
+            for yr_k in sorted(yr_ranges.keys()):
+                a_y, b_y = yr_ranges[yr_k]
+                ttk.Radiobutton(sf, text=f"{yr_k} Part Only (Slides #{a_y}–#{b_y})", variable=v_scope, value=f"year_{yr_k}", command=_apply_scope).pack(anchor="w")
+            rr_c = ttk.Frame(sf); rr_c.pack(fill="x", pady=(4, 0))
+            ttk.Radiobutton(rr_c, text="Custom Slide Range:", variable=v_scope, value="custom", command=_apply_scope).pack(side="left")
+            e_lo = ttk.Entry(rr_c, textvariable=v_lo, width=5); e_lo.pack(side="left", padx=(6, 4))
+            ttk.Label(rr_c, text="to").pack(side="left")
+            e_hi = ttk.Entry(rr_c, textvariable=v_hi, width=5); e_hi.pack(side="left", padx=(4, 6))
+            ttk.Label(rr_c, text=f"(1–{len(all_sl)})", foreground="gray").pack(side="left")
+            e_lo.bind("<KeyRelease>", lambda _e: (v_scope.set("custom"), _update_info(f"Slides {v_lo.get()}-{v_hi.get()}")))
+            e_hi.bind("<KeyRelease>", lambda _e: (v_scope.set("custom"), _update_info(f"Slides {v_lo.get()}-{v_hi.get()}")))
+            ttk.Label(sf, textvariable=v_info, font=("Segoe UI", 9, "bold"), foreground="#5885d8").pack(anchor="w", pady=(6, 0))
+
+            af = ttk.LabelFrame(f0, text="2. Audio for This Clip", padding=8)
+            af.pack(fill="x", pady=(0, 6))
+            ttk.Radiobutton(af, text="Exact synced music slice from Master Timeline (matches full video timing)", variable=v_aud, value="timeline_slice").pack(anchor="w")
+            ttk.Radiobutton(af, text="Start chained music from 0:00", variable=v_aud, value="from_start").pack(anchor="w")
+            ttk.Radiobutton(af, text="Silent (video only — fastest check)", variable=v_aud, value="none").pack(anchor="w")
+
+            of = ttk.Frame(f0); of.pack(fill="x", pady=(4, 8))
+            ttk.Label(of, text="Output:").pack(side="left")
+            ttk.Entry(of, textvariable=v_pout, width=52).pack(side="left", fill="x", expand=True, padx=6)
+            def _pick_pout():
+                fp = filedialog.asksaveasfilename(
+                    parent=dlg, title="Save Partial Clip MP4", defaultextension=".mp4",
+                    initialfile=os.path.basename(v_pout.get()), filetypes=[("MP4 Video", "*.mp4")],
+                )
+                if fp:
+                    v_pout.set(fp)
+            ttk.Button(of, text="Save As…", command=_pick_pout).pack(side="right")
+
+            bf = ttk.Frame(f0); bf.pack(fill="x")
+            def _go_part():
+                try:
+                    lo = max(1, min(len(all_sl), int(v_lo.get().strip())))
+                    hi = max(lo, min(len(all_sl), int(v_hi.get().strip())))
+                except ValueError:
+                    messagebox.showinfo(APP_NAME, "Enter valid start and end slide numbers.", parent=dlg)
+                    return
+                out_f = v_pout.get().strip()
+                aud_m = v_aud.get()
+                dlg.destroy()
+                start_render(slide_range=(lo, hi), out_override=out_f, audio_mode=aud_m)
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="✂ Export This Part Now", command=_go_part).pack(side="right")
+            _apply_scope()
 
         for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec, cb_norec_lbl):
             cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))

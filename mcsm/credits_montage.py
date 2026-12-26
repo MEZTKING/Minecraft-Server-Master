@@ -14,6 +14,7 @@ section/title/credits cards):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -76,6 +77,153 @@ BG_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("midnight", "Midnight Slate (#0f141e)"),
 )
 
+CARD_FONT_OPTIONS: tuple[str, ...] = (
+    "Segoe UI",
+    "Georgia",
+    "Bahnschrift",
+    "Cambria",
+    "Trebuchet MS",
+    "Calibri",
+    "Consolas",
+    "Impact",
+    "Times New Roman",
+    "Arial",
+    "Courier New",
+)
+
+CARD_ALIGN_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("center", "Centered"),
+    ("left", "Left-Aligned"),
+    ("right", "Right-Aligned"),
+    ("bottom_left", "Bottom-Left (Cinematic)"),
+)
+
+CARD_DECOR_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("bar", "Accent Bar"),
+    ("thin_line", "Thin Full Divider"),
+    ("double_line", "Double Cinema Rules"),
+    ("frame", "Outer Border Frame"),
+    ("brackets", "Corner Brackets"),
+    ("top_bar", "Top & Bottom Accent Bars"),
+    ("none", "None (Pure Typography)"),
+)
+
+CARD_STYLE_PRESETS: dict[str, dict[str, Any]] = {
+    "Clean Cinema": {
+        "align": "center", "font_family": "Segoe UI", "title_scale": 100, "sub_scale": 100,
+        "body_scale": 100, "letter_spacing": 1, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#0b0d12", "bg_gradient": True, "title_color": "#f0f4fc",
+        "sub_color": "#acb8ce", "body_color": "#d6deec", "accent_color": "#7289da",
+        "decor": "bar",
+    },
+    "Minimal Serif": {
+        "align": "center", "font_family": "Georgia", "title_scale": 112, "sub_scale": 98,
+        "body_scale": 100, "letter_spacing": 3, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#090a0e", "bg_gradient": True, "title_color": "#f6f2e9",
+        "sub_color": "#c7bea9", "body_color": "#dfd8c8", "accent_color": "#d4af6a",
+        "decor": "thin_line",
+    },
+    "Framed Poster": {
+        "align": "center", "font_family": "Bahnschrift", "title_scale": 118, "sub_scale": 100,
+        "body_scale": 96, "letter_spacing": 5, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#0d111a", "bg_gradient": True, "title_color": "#ffffff",
+        "sub_color": "#9db4d8", "body_color": "#d3dfee", "accent_color": "#58a6ff",
+        "decor": "frame",
+    },
+    "Bottom-Left Film": {
+        "align": "bottom_left", "font_family": "Bahnschrift", "title_scale": 108, "sub_scale": 96,
+        "body_scale": 95, "letter_spacing": 2, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#080a0f", "bg_gradient": True, "title_color": "#f4f7fc",
+        "sub_color": "#c2cde0", "body_color": "#d9e1ee", "accent_color": "#4fc18a",
+        "decor": "bar",
+    },
+    "Gold Chapter": {
+        "align": "center", "font_family": "Cambria", "title_scale": 135, "sub_scale": 102,
+        "body_scale": 100, "letter_spacing": 8, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#0d0c10", "bg_gradient": True, "title_color": "#f9e7b8",
+        "sub_color": "#d2c39d", "body_color": "#e9dfc6", "accent_color": "#e6b450",
+        "decor": "double_line",
+    },
+    "Classic Credits": {
+        "align": "center", "font_family": "Trebuchet MS", "title_scale": 96, "sub_scale": 96,
+        "body_scale": 104, "letter_spacing": 2, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#000000", "bg_gradient": False, "title_color": "#f5f5f5",
+        "sub_color": "#b5b5b5", "body_color": "#e2e2e2", "accent_color": "#888888",
+        "decor": "none",
+    },
+    "Arcade / Retro": {
+        "align": "center", "font_family": "Consolas", "title_scale": 105, "sub_scale": 95,
+        "body_scale": 95, "letter_spacing": 2, "offset_x_pct": 0, "offset_y_pct": 0,
+        "bg_color": "#0b1018", "bg_gradient": True, "title_color": "#7ee2a8",
+        "sub_color": "#9bb7d4", "body_color": "#d3e6dc", "accent_color": "#3fb950",
+        "decor": "brackets",
+    },
+}
+
+
+def default_card_style(role: str = "intro") -> dict[str, Any]:
+    base = {
+        "align": "center",
+        "font_family": "Segoe UI",
+        "title_scale": 100,
+        "sub_scale": 100,
+        "body_scale": 100,
+        "letter_spacing": 1,
+        "offset_x_pct": 0,
+        "offset_y_pct": 0,
+        "bg_color": "#0b0d12",
+        "bg_gradient": True,
+        "title_color": "#f0f4fc",
+        "sub_color": "#acb8ce",
+        "body_color": "#d6deec",
+        "accent_color": "#7289da",
+        "decor": "bar",
+        "bg_image": "",
+        "bg_dim_pct": 68,
+        "bg_blur": 8,
+        "hold_sec": 0.0,
+        "kicker": "",
+    }
+    if role == "year":
+        base.update({
+            "font_family": "Cambria",
+            "title_scale": 145,
+            "letter_spacing": 10,
+            "accent_color": "#e6b450",
+            "title_color": "#f9e7b8",
+            "sub_color": "#d2c39d",
+            "decor": "double_line",
+            "kicker": "CHAPTER",
+        })
+    elif role == "norec":
+        base.update({"accent_color": "#f0ad4e"})
+    elif role == "outro":
+        base.update({"decor": "thin_line"})
+    return base
+
+
+def effective_card_style(slide: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    accent = str(slide.get("accent") or "section").lower()
+    role = accent if accent in ("intro", "outro", "year", "norec") else "section"
+    style = default_card_style(role)
+    # Apply background default from global bg_style unless explicitly customized
+    g_bg_hex = "#000000" if settings.get("bg_style") == "black" else ("#0f141e" if settings.get("bg_style") == "midnight" else "#0b0d12")
+    style["bg_color"] = g_bg_hex
+    key_map = {
+        "intro": "intro_style",
+        "outro": "outro_style",
+        "year": "year_style",
+        "section": "section_style",
+        "norec": "section_style",
+    }
+    saved = settings.get(key_map.get(role, "section_style"))
+    if isinstance(saved, dict):
+        style.update({k: v for k, v in saved.items() if v is not None})
+    per_slide = slide.get("style")
+    if isinstance(per_slide, dict):
+        style.update({k: v for k, v in per_slide.items() if v is not None})
+    return style
+
 
 def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
     return {
@@ -99,10 +247,16 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "norec_section_subtitle": "Days without replay recordings — preserved by server screenshots",
         "rec_section_title": "Server Scrapbook",
         "rec_section_subtitle": "Highlights & memories from Discord",
+        "intro_enabled": True,
         "intro_title": f"{world_name} — Server Scrapbook",
         "intro_subtitle": "Memories & Screenshots from Discord",
+        "intro_style": default_card_style("intro"),
+        "outro_enabled": True,
         "outro_title": "Thanks for Playing",
         "outro_lines": "",
+        "outro_style": default_card_style("outro"),
+        "year_style": default_card_style("year"),
+        "section_style": default_card_style("section"),
         "credits_header": "",
         "aspect_mode": "smart",
         "bg_style": "cinema",
@@ -112,6 +266,7 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "song_crossfade_sec": 2.5,
         "fit_to_song": False,
         "normalize_audio": True,
+        "use_slide_cache": True,
     }
 
 
@@ -435,6 +590,88 @@ def build_auto_picks(
     return out
 
 
+def insert_year_separators(
+    items: list[dict[str, Any]],
+    *,
+    mode: str = "all_years",
+    subtitles: dict[str, str] | None = None,
+    titles: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Insert clean Year Separator cards (e.g. ``2025`` & ``2026``) into *items* in chronological order.
+
+    * Strips previous auto-generated year cards (``accent == "year"``) so repeated runs never duplicate.
+    * ``mode == "all_years"`` inserts a card before the first shot of every year (e.g. 2025 and 2026).
+    * ``mode == "transition_only"`` inserts a divider card only when the year changes (e.g. between 2025 & 2026).
+    * Returns ``(new_items, years_inserted)``.
+    """
+    sub_map = {
+        "2025": "Year One · Server Memories",
+        "2026": "Year Two · Continuing the Story",
+        **(subtitles or {}),
+    }
+    title_map = dict(titles or {})
+    cleaned = [x for x in (items or []) if not (str(x.get("kind") or "") == "card" and str(x.get("accent") or "") == "year")]
+    out: list[dict[str, Any]] = []
+    seen_years: list[str] = []
+    inserted_years: list[str] = []
+    last_yr = ""
+    for it in cleaned:
+        kind = str(it.get("kind") or "image")
+        if kind == "image":
+            day = str(it.get("day") or "").strip()
+            yr = day[:4] if re.match(r"^20\d\d", day) else ""
+            if yr and yr != last_yr:
+                should_add = (mode == "all_years" and yr not in seen_years) or (
+                    mode == "transition_only" and bool(seen_years) and yr not in seen_years
+                )
+                if should_add:
+                    out.append({
+                        "id": f"year_sep_{yr}",
+                        "kind": "card",
+                        "accent": "year",
+                        "year": yr,
+                        "title": str(title_map.get(yr) or yr).strip() or yr,
+                        "subtitle": str(sub_map.get(yr) or f"Year {yr} Highlights").strip(),
+                        "comment": "",
+                        "show_comment_on_video": True,
+                    })
+                    inserted_years.append(yr)
+                if yr not in seen_years:
+                    seen_years.append(yr)
+                last_yr = yr
+        out.append(it)
+    return out, inserted_years
+
+
+def year_slide_ranges(slides: list[dict[str, Any]]) -> dict[str, tuple[int, int]]:
+    """Return ``{year: (first_1based_slide_idx, last_1based_slide_idx)}`` for quick partial exports."""
+    ranges: dict[str, tuple[int, int]] = {}
+    for sl in (slides or []):
+        idx = int(sl.get("index") or 0)
+        if idx <= 0:
+            continue
+        yrs: set[str] = set()
+        if sl.get("type") == "card":
+            y = str(sl.get("year") or "").strip()
+            if not y:
+                m = re.search(r"\b(20\d\d)\b", str(sl.get("title") or ""))
+                if m:
+                    y = m.group(1)
+            if y:
+                yrs.add(y)
+        else:
+            for it in (sl.get("items") or []):
+                d = str(it.get("day") or "")
+                if re.match(r"^20\d\d", d):
+                    yrs.add(d[:4])
+        for y in yrs:
+            if y not in ranges:
+                ranges[y] = (idx, idx)
+            else:
+                ranges[y] = (min(ranges[y][0], idx), max(ranges[y][1], idx))
+    return ranges
+
+
 def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> list[dict[str, Any]]:
     """Pack a flat list of items into ordered slide dicts (``card``, ``solo``, ``custom_batch``, or ``grid``).
 
@@ -483,6 +720,8 @@ def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> li
                 "show_comment_on_video": bool(it.get("show_comment_on_video", True)),
                 "lines": str(it.get("lines") or "").strip(),
                 "accent": str(it.get("accent") or "").strip(),
+                "year": str(it.get("year") or "").strip(),
+                "style": dict(it.get("style") or {}) if isinstance(it.get("style"), dict) else {},
             })
             continue
         layout = str(it.get("layout") or "grid").lower()
@@ -521,8 +760,11 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
 
     intro_t = str(s.get("intro_title") or "").strip()
     intro_sub = str(s.get("intro_subtitle") or "").strip()
-    if intro_t or intro_sub:
-        slides.append({"type": "card", "title": intro_t, "subtitle": intro_sub, "lines": "", "accent": "intro"})
+    if bool(s.get("intro_enabled", True)) and (intro_t or intro_sub):
+        slides.append({
+            "type": "card", "id": "__intro__", "title": intro_t, "subtitle": intro_sub,
+            "lines": "", "accent": "intro",
+        })
 
     if s.get("group_norec_section"):
         norec_items = [x for x in items if str(x.get("kind") or "image") == "image" and not x.get("has_rec")]
@@ -531,21 +773,24 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
             t1 = str(s.get("norec_section_title") or "Moments Only Saved in Discord").strip()
             sub1 = str(s.get("norec_section_subtitle") or "").strip()
             if t1:
-                slides.append({"type": "card", "title": t1, "subtitle": sub1, "lines": "", "accent": "norec"})
+                slides.append({"type": "card", "id": "__norec_sec__", "title": t1, "subtitle": sub1, "lines": "", "accent": "norec"})
             slides.extend(_pack_stream_into_slides(norec_items, gs))
         if rec_items:
             t2 = str(s.get("rec_section_title") or "Server Scrapbook").strip()
             sub2 = str(s.get("rec_section_subtitle") or "").strip()
             if t2 and norec_items:
-                slides.append({"type": "card", "title": t2, "subtitle": sub2, "lines": "", "accent": "section"})
+                slides.append({"type": "card", "id": "__rec_sec__", "title": t2, "subtitle": sub2, "lines": "", "accent": "section"})
             slides.extend(_pack_stream_into_slides(rec_items, gs))
     else:
         slides.extend(_pack_stream_into_slides(list(items or []), gs))
 
     outro_t = str(s.get("outro_title") or "").strip()
     outro_l = str(s.get("outro_lines") or "").strip()
-    if outro_t or outro_l:
-        slides.append({"type": "card", "title": outro_t, "subtitle": "", "lines": outro_l, "accent": "outro"})
+    if bool(s.get("outro_enabled", True)) and (outro_t or outro_l):
+        slides.append({
+            "type": "card", "id": "__outro__", "title": outro_t, "subtitle": "",
+            "lines": outro_l, "accent": "outro",
+        })
 
     # Attach timing per slide
     fade = max(0.1, min(2.5, float(s.get("fade_sec") or 0.8)))
@@ -557,36 +802,33 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
     if grid_hold <= solo_hold:
         grid_hold = round(solo_hold + 2.0, 2)
 
+    def _base_hold_for_slide(sl: dict[str, Any]) -> float:
+        if sl["type"] == "card":
+            st_c = effective_card_style(sl, s)
+            custom_h = float(st_c.get("hold_sec") or 0.0)
+            return max(0.8, custom_h) if custom_h >= 0.8 else card_hold
+        if sl["type"] == "solo":
+            return solo_hold
+        cnt_i = len(sl.get("items") or [])
+        if cnt_i <= 2:
+            return round((solo_hold + grid_hold) * 0.5, 2)
+        if cnt_i >= 5:
+            return round(grid_hold * 1.25, 2)
+        return grid_hold
+
     # Optional Auto-Fit to Chained Song duration
     _song_spans, total_music_sec = song_chain_timeline(s)
+    hold_scale = 1.0
     if s.get("fit_to_song") and total_music_sec >= 8.0 and slides:
         fixed_overhead = len(slides) * (2.0 * fade + gap)
         avail_hold = max(len(slides) * 1.0, total_music_sec - fixed_overhead)
-        weights = [
-            (card_hold if sl["type"] == "card" else (solo_hold if sl["type"] == "solo" else grid_hold))
-            for sl in slides
-        ]
-        w_sum = sum(weights) or 1.0
-        scale = avail_hold / w_sum
-        grid_hold = max(1.0, round(grid_hold * scale, 2))
-        solo_hold = max(1.0, round(solo_hold * scale, 2))
-        card_hold = max(1.0, round(card_hold * scale, 2))
+        w_sum = sum(_base_hold_for_slide(sl) for sl in slides) or 1.0
+        hold_scale = avail_hold / w_sum
 
     total_slides = len(slides)
     cursor_t = 0.0
     for idx, sl in enumerate(slides):
-        if sl["type"] == "card":
-            hold = card_hold
-        elif sl["type"] == "solo":
-            hold = solo_hold
-        else:
-            cnt_i = len(sl.get("items") or [])
-            if cnt_i <= 2:
-                hold = round((solo_hold + grid_hold) * 0.5, 2)
-            elif cnt_i >= 5:
-                hold = round(grid_hold * 1.25, 2)
-            else:
-                hold = grid_hold
+        hold = max(0.8, round(_base_hold_for_slide(sl) * hold_scale, 2))
         sl["index"] = idx + 1
         sl["total"] = total_slides
         sl["fade_sec"] = fade
@@ -632,22 +874,57 @@ def _bg_rgb(bg_style: str) -> tuple[int, int, int]:
     return (11, 13, 18)
 
 
-def _load_pil_font(size: int, bold: bool = False, italic: bool = False):
+_WIN_FONT_FILES: dict[str, tuple[str, str, str]] = {
+    # family: (regular, bold, italic)
+    "Segoe UI": ("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf"),
+    "Georgia": ("georgia.ttf", "georgiab.ttf", "georgiai.ttf"),
+    "Bahnschrift": ("bahnschrift.ttf", "bahnschrift.ttf", "bahnschrift.ttf"),
+    "Cambria": ("cambria.ttc", "cambriab.ttf", "cambriai.ttf"),
+    "Trebuchet MS": ("trebuc.ttf", "trebucbd.ttf", "trebucit.ttf"),
+    "Calibri": ("calibri.ttf", "calibrib.ttf", "calibrii.ttf"),
+    "Consolas": ("consola.ttf", "consolab.ttf", "consolai.ttf"),
+    "Impact": ("impact.ttf", "impact.ttf", "impact.ttf"),
+    "Times New Roman": ("times.ttf", "timesbd.ttf", "timesi.ttf"),
+    "Arial": ("arial.ttf", "arialbd.ttf", "ariali.ttf"),
+    "Courier New": ("cour.ttf", "courbd.ttf", "couri.ttf"),
+}
+
+
+def _hex_to_rgb(hex_str: str, fallback: tuple[int, int, int] = (240, 244, 252)) -> tuple[int, int, int]:
+    s = str(hex_str or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return fallback
+
+
+def _load_pil_font(size: int, bold: bool = False, italic: bool = False, family: str = "Segoe UI"):
     from PIL import ImageFont
+    cands: list[str] = []
     if os.name == "nt":
+        fdir = r"C:\Windows\Fonts"
+        fam = _WIN_FONT_FILES.get(str(family or "Segoe UI").strip())
+        if fam:
+            idx = 2 if italic else (1 if bold else 0)
+            cands.append(os.path.join(fdir, fam[idx]))
+            cands.append(os.path.join(fdir, fam[0]))
         if italic:
-            cands = (r"C:\Windows\Fonts\segoeuii.ttf", r"C:\Windows\Fonts\ariali.ttf", r"C:\Windows\Fonts\segoeui.ttf")
+            cands.extend([os.path.join(fdir, "segoeuii.ttf"), os.path.join(fdir, "ariali.ttf"), os.path.join(fdir, "segoeui.ttf")])
         elif bold:
-            cands = (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\segoeui.ttf")
+            cands.extend([os.path.join(fdir, "segoeuib.ttf"), os.path.join(fdir, "arialbd.ttf"), os.path.join(fdir, "segoeui.ttf")])
         else:
-            cands = (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
+            cands.extend([os.path.join(fdir, "segoeui.ttf"), os.path.join(fdir, "arial.ttf")])
     else:
         if italic:
-            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf")
+            cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf"]
         elif bold:
-            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
+            cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]
         else:
-            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+            cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"]
     for fp in cands:
         if os.path.isfile(fp):
             try:
@@ -657,7 +934,39 @@ def _load_pil_font(size: int, bold: bool = False, italic: bool = False):
     return ImageFont.load_default()
 
 
-def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2) -> list[str]:
+def _measure_tracked(draw, text: str, font, tracking: float = 0.0) -> tuple[int, int]:
+    if not text:
+        return (0, 0)
+    if tracking <= 0.1:
+        bb = draw.textbbox((0, 0), text, font=font)
+        return (bb[2] - bb[0], bb[3] - bb[1])
+    total_w = 0.0
+    max_h = 0
+    for i, ch in enumerate(text):
+        bb = draw.textbbox((0, 0), ch, font=font)
+        adv = max(bb[2] - bb[0], int(draw.textlength(ch, font=font)))
+        total_w += adv + (tracking if i < len(text) - 1 else 0.0)
+        max_h = max(max_h, bb[3] - bb[1])
+    return (int(round(total_w)), max_h)
+
+
+def _draw_tracked(draw, x: int, y: int, text: str, font, fill, tracking: float = 0.0, shadow: bool = False) -> None:
+    if not text:
+        return
+    if tracking <= 0.1:
+        if shadow:
+            draw.text((x + 2, y + 2), text, fill=(0, 0, 0), font=font)
+        draw.text((x, y), text, fill=fill, font=font)
+        return
+    cx = float(x)
+    for ch in text:
+        if shadow:
+            draw.text((int(round(cx)) + 2, y + 2), ch, fill=(0, 0, 0), font=font)
+        draw.text((int(round(cx)), y), ch, fill=fill, font=font)
+        cx += float(draw.textlength(ch, font=font)) + tracking
+
+
+def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2, tracking: float = 0.0) -> list[str]:
     clean = re.sub(r"\s+", " ", str(text or "")).strip()
     if not clean:
         return []
@@ -666,8 +975,8 @@ def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2) -> lis
     cur = ""
     for w in words:
         trial = f"{cur} {w}".strip() if cur else w
-        bbox = draw.textbbox((0, 0), trial, font=font)
-        if (bbox[2] - bbox[0]) <= max_width or not cur:
+        tw, _th = _measure_tracked(draw, trial, font, tracking=tracking)
+        if tw <= max_width or not cur:
             cur = trial
         else:
             lines.append(cur)
@@ -677,11 +986,10 @@ def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2) -> lis
     if cur and len(lines) < max_lines:
         lines.append(cur)
     elif cur and len(lines) == max_lines and words:
-        # Ellipsize last line if overflowed
         last = lines[-1]
         while len(last) > 4:
-            bbox = draw.textbbox((0, 0), last + "…", font=font)
-            if (bbox[2] - bbox[0]) <= max_width:
+            tw, _th = _measure_tracked(draw, last + "…", font, tracking=tracking)
+            if tw <= max_width:
                 break
             last = last[:-1].rstrip()
         lines[-1] = last + "…"
@@ -781,23 +1089,133 @@ def compose_slide_image(
 
     stype = slide.get("type") or "grid"
 
-    # 1. Title / Section / Outro Credits Card
+    # 1. Title / Section / Year / Outro Credits Card (fully hand-customizable!)
     if stype == "card":
+        from PIL import ImageFilter
+
+        cst = effective_card_style(slide, s)
+        card_bg = _hex_to_rgb(str(cst.get("bg_color") or ""), bg_col)
+        canvas = Image.new("RGB", (W, H), card_bg)
+
+        # Optional custom background image with blur & dim overlay
+        bg_img_path = str(cst.get("bg_image") or "").strip()
+        if bg_img_path and not os.path.isfile(bg_img_path):
+            cand_bg = os.path.join(dt_mod.discord_dir(world_dir), bg_img_path.replace("/", os.sep))
+            if os.path.isfile(cand_bg):
+                bg_img_path = cand_bg
+        has_bg_img = False
+        if bg_img_path and os.path.isfile(bg_img_path):
+            try:
+                with Image.open(bg_img_path) as bim:
+                    bim.seek(0)
+                    fitted_bg, _r, _m = _fit_or_fill_image(bim, W, H, "fill", scale_pct=100, ui_scale=sc)
+                blur_r = max(0.0, min(28.0, float(cst.get("bg_blur") or 0))) * sc
+                if blur_r >= 0.4:
+                    fitted_bg = fitted_bg.filter(ImageFilter.GaussianBlur(radius=blur_r))
+                dim_alpha = max(0.0, min(0.96, float(cst.get("bg_dim_pct", 68)) / 100.0))
+                dim_layer = Image.new("RGB", (W, H), card_bg)
+                canvas = Image.blend(fitted_bg, dim_layer, dim_alpha)
+                has_bg_img = True
+            except Exception:
+                pass
+
+        # Optional silky-smooth cinema vignette & subtle ambient center glow (upscaled from tiny buffer = zero banding!)
+        if bool(cst.get("bg_gradient", True)):
+            acc_rgb = _hex_to_rgb(str(cst.get("accent_color") or "#7289da"), (114, 137, 218))
+            gw, gh = 160, 90
+            ov_s = Image.new("RGBA", (gw, gh), (0, 0, 0, 0))
+            px_s = ov_s.load()
+            glow_peak = 26.0 if has_bg_img else 34.0
+            vig_peak = 105.0 if has_bg_img else 90.0
+            for yy in range(gh):
+                ny = (yy / float(gh - 1)) * 2.0 - 1.0
+                for xx in range(gw):
+                    nx = (xx / float(gw - 1)) * 2.0 - 1.0
+                    d2 = nx * nx * 0.72 + ny * ny * 1.15
+                    if d2 < 1.0:
+                        g_a = int(round(glow_peak * ((1.0 - d2) ** 1.8)))
+                        px_s[xx, yy] = (acc_rgb[0], acc_rgb[1], acc_rgb[2], g_a)
+                    else:
+                        v_a = int(round(min(vig_peak, vig_peak * ((d2 - 1.0) / 0.85) ** 1.3)))
+                        px_s[xx, yy] = (0, 0, 0, v_a)
+            ov = ov_s.resize((W, H), Image.Resampling.BICUBIC)
+            canvas = Image.alpha_composite(canvas.convert("RGBA"), ov).convert("RGB")
+
+        draw = ImageDraw.Draw(canvas)
+
+        # Re-draw optional top header / slide counter over custom card background
+        if hdr_txt or show_cnt:
+            f_hdr = _load_pil_font(max(12, int(round(20 * sc))), bold=False)
+            if hdr_txt:
+                draw.text((int(round(48 * sc)), int(round(18 * sc))), hdr_txt, fill=(138, 150, 174), font=f_hdr)
+            if show_cnt and slide.get("total"):
+                cnt_s = f"{slide.get('index', 1)} / {slide.get('total', 1)}"
+                bb = draw.textbbox((0, 0), cnt_s, font=f_hdr)
+                draw.text((W - int(round(48 * sc)) - (bb[2] - bb[0]), int(round(18 * sc))), cnt_s, fill=(120, 132, 156), font=f_hdr)
+
         title = str(slide.get("title") or "").strip()
         subtitle = str(slide.get("subtitle") or "").strip()
+        kicker = str(cst.get("kicker") or "").strip()
         show_comm = bool(s.get("show_comments", True)) and bool(slide.get("show_comment_on_video", True))
         comment_raw = str(slide.get("comment") or "").strip() if show_comm else ""
         lines_raw = str(slide.get("lines") or "").strip()
         accent = str(slide.get("accent") or "")
-        accent_col = (240, 173, 78) if accent == "norec" else (114, 137, 218)
 
-        f_title = _load_pil_font(max(24, int(round(62 * sc))), bold=True)
-        f_sub = _load_pil_font(max(16, int(round(28 * sc))), bold=False)
-        f_comm = _load_pil_font(max(15, int(round(26 * sc))), italic=True)
-        f_line = _load_pil_font(max(15, int(round(26 * sc))), bold=False)
+        fam = str(cst.get("font_family") or "Segoe UI")
+        align = str(cst.get("align") or "center").lower()
+        decor = str(cst.get("decor") or "bar").lower()
+        t_scale = max(0.5, min(2.2, float(cst.get("title_scale", 100)) / 100.0))
+        sub_scale = max(0.5, min(1.8, float(cst.get("sub_scale", 100)) / 100.0))
+        body_scale = max(0.5, min(1.8, float(cst.get("body_scale", 100)) / 100.0))
+        tracking = max(0.0, min(24.0, float(cst.get("letter_spacing", 1)))) * sc
+        off_x = int(round((float(cst.get("offset_x_pct", 0)) / 100.0) * W))
+        off_y = int(round((float(cst.get("offset_y_pct", 0)) / 100.0) * H))
 
-        title_lines = _wrap_text(draw, title, f_title, int(W * 0.80), max_lines=2) if title else []
-        sub_lines = _wrap_text(draw, subtitle, f_sub, int(W * 0.74), max_lines=2) if subtitle else []
+        accent_col = _hex_to_rgb(str(cst.get("accent_color") or ""), (240, 173, 78) if accent == "norec" else (114, 137, 218))
+        title_col = _hex_to_rgb(str(cst.get("title_color") or ""), (240, 244, 252))
+        sub_col = _hex_to_rgb(str(cst.get("sub_color") or ""), (172, 184, 206))
+        body_col = _hex_to_rgb(str(cst.get("body_color") or ""), (214, 222, 236))
+
+        # Full-canvas frame / bracket / top-bottom bar decorations
+        pad_f = int(round(56 * sc))
+        lw_f = max(1, int(round(2.5 * sc)))
+        if decor == "frame":
+            draw.rectangle([pad_f, pad_f, W - pad_f, H - pad_f], outline=accent_col, width=lw_f)
+            inner_f = pad_f + int(round(10 * sc))
+            draw.rectangle([inner_f, inner_f, W - inner_f, H - inner_f], outline=(accent_col[0] // 2, accent_col[1] // 2, accent_col[2] // 2), width=1)
+        elif decor == "brackets":
+            blen = int(round(64 * sc))
+            # Top-left
+            draw.line([pad_f, pad_f, pad_f + blen, pad_f], fill=accent_col, width=lw_f)
+            draw.line([pad_f, pad_f, pad_f, pad_f + blen], fill=accent_col, width=lw_f)
+            # Top-right
+            draw.line([W - pad_f - blen, pad_f, W - pad_f, pad_f], fill=accent_col, width=lw_f)
+            draw.line([W - pad_f, pad_f, W - pad_f, pad_f + blen], fill=accent_col, width=lw_f)
+            # Bottom-left
+            draw.line([pad_f, H - pad_f, pad_f + blen, H - pad_f], fill=accent_col, width=lw_f)
+            draw.line([pad_f, H - pad_f - blen, pad_f, H - pad_f], fill=accent_col, width=lw_f)
+            # Bottom-right
+            draw.line([W - pad_f - blen, H - pad_f, W - pad_f, H - pad_f], fill=accent_col, width=lw_f)
+            draw.line([W - pad_f, H - pad_f - blen, W - pad_f, H - pad_f], fill=accent_col, width=lw_f)
+        elif decor == "top_bar":
+            bh_f = max(4, int(round(8 * sc)))
+            draw.rectangle([0, 0, W, bh_f], fill=accent_col)
+            draw.rectangle([0, H - bh_f, W, H], fill=accent_col)
+
+        t_px = max(22, int(round(64 * sc * t_scale)))
+        sub_px = max(14, int(round(28 * sc * sub_scale)))
+        body_px = max(13, int(round(26 * sc * body_scale)))
+        kick_px = max(11, int(round(18 * sc * sub_scale)))
+
+        f_title = _load_pil_font(t_px, bold=True, family=fam)
+        f_sub = _load_pil_font(sub_px, bold=False, family=fam)
+        f_comm = _load_pil_font(max(14, int(round(25 * sc * sub_scale))), italic=True, family=fam)
+        f_line = _load_pil_font(body_px, bold=False, family=fam)
+        f_kick = _load_pil_font(kick_px, bold=True, family=fam)
+
+        max_tw = int(W * (0.76 if align in ("left", "right", "bottom_left") else 0.82))
+        title_lines = _wrap_text(draw, title, f_title, max_tw, max_lines=3, tracking=tracking) if title else []
+        sub_lines = _wrap_text(draw, subtitle, f_sub, int(W * 0.74), max_lines=3) if subtitle else []
         comm_lines: list[str] = []
         if comment_raw:
             for para in comment_raw.splitlines():
@@ -805,64 +1223,102 @@ def compose_slide_image(
                 if para:
                     comm_lines.extend(_wrap_text(draw, para, f_comm, int(W * 0.72), max_lines=4))
             comm_lines = comm_lines[:5]
-        body_lines = [ln.strip() for ln in lines_raw.splitlines() if ln.strip()][:14] if lines_raw else []
+        body_lines = [ln.strip() for ln in lines_raw.splitlines() if ln.strip()][:16] if lines_raw else []
 
-        # Measure vertical stack so it's perfectly centered
+        t_step = int(round(t_px * 1.24))
+        sub_step = int(round(sub_px * 1.42))
+        comm_step = int(round(max(14, int(round(25 * sc * sub_scale))) * 1.42))
+        body_step = int(round(body_px * 1.44))
+
         block_h = 0
         if accent == "norec":
-            block_h += int(round(48 * sc))
-        block_h += len(title_lines) * int(round(76 * sc))
-        if title_lines and (sub_lines or comm_lines or body_lines):
-            block_h += int(round(28 * sc))
-        block_h += len(sub_lines) * int(round(40 * sc))
+            block_h += int(round(50 * sc))
+        if kicker:
+            block_h += int(round(kick_px * 1.8))
+        block_h += len(title_lines) * t_step
+        if title_lines and decor in ("bar", "thin_line", "double_line") and (sub_lines or comm_lines or body_lines or accent == "year"):
+            block_h += int(round(32 * sc))
+        block_h += len(sub_lines) * sub_step
         if comm_lines:
-            block_h += int(round(18 * sc)) + len(comm_lines) * int(round(36 * sc))
+            block_h += int(round(16 * sc)) + len(comm_lines) * comm_step
         if body_lines:
-            block_h += int(round(20 * sc)) + len(body_lines) * int(round(38 * sc))
+            block_h += int(round(18 * sc)) + len(body_lines) * body_step
 
-        y = max(top_pad + int(round(30 * sc)), (H - block_h) // 2)
+        margin_side = int(round(120 * sc))
+        if align == "bottom_left":
+            y = H - block_h - int(round(110 * sc)) + off_y
+        else:
+            y = (H - block_h) // 2 + off_y
+        y = max(int(round(40 * sc)), min(H - int(round(60 * sc)), y))
+
+        def _line_x(line_w: int) -> int:
+            if align in ("left", "bottom_left"):
+                return margin_side + off_x
+            if align == "right":
+                return W - margin_side - line_w + off_x
+            return (W - line_w) // 2 + off_x
 
         if accent == "norec":
             pill_txt = str(s.get("norec_label") or "NO RECORDING").strip() or "NO RECORDING"
-            f_pill = _load_pil_font(max(13, int(round(20 * sc))), bold=True)
+            f_pill = _load_pil_font(max(13, int(round(20 * sc))), bold=True, family=fam)
             bb = draw.textbbox((0, 0), pill_txt, font=f_pill)
             pw, ph = (bb[2] - bb[0]) + int(round(30 * sc)), (bb[3] - bb[1]) + int(round(14 * sc))
-            px = (W - pw) // 2
+            px = _line_x(pw)
             draw.rounded_rectangle([px, y, px + pw, y + ph], radius=int(round(14 * sc)),
-                                   fill=(72, 48, 16), outline=(240, 173, 78), width=max(1, int(round(2 * sc))))
+                                   fill=(72, 48, 16), outline=accent_col, width=max(1, int(round(2 * sc))))
             draw.text((px + int(round(15 * sc)) - bb[0], y + (ph - (bb[3] - bb[1])) // 2 - bb[1]),
                       pill_txt, fill=(255, 214, 130), font=f_pill)
-            y += ph + int(round(24 * sc))
+            y += ph + int(round(22 * sc))
+
+        if kicker:
+            k_up = kicker.upper()
+            k_track = max(tracking * 0.6, 3.5 * sc)
+            kw, _kh = _measure_tracked(draw, k_up, f_kick, tracking=k_track)
+            _draw_tracked(draw, _line_x(kw), y, k_up, f_kick, accent_col, tracking=k_track, shadow=has_bg_img)
+            y += int(round(kick_px * 1.8))
 
         for tl in title_lines:
-            bb = draw.textbbox((0, 0), tl, font=f_title)
-            draw.text(((W - (bb[2] - bb[0])) // 2, y), tl, fill=(240, 244, 252), font=f_title)
-            y += int(round(76 * sc))
+            tw, _th = _measure_tracked(draw, tl, f_title, tracking=tracking)
+            _draw_tracked(draw, _line_x(tw), y, tl, f_title, title_col, tracking=tracking, shadow=has_bg_img)
+            y += t_step
 
-        if title_lines and (sub_lines or comm_lines or body_lines):
-            line_w = int(round(160 * sc))
-            ly = y + int(round(6 * sc))
-            draw.rectangle([(W - line_w) // 2, ly, (W + line_w) // 2, ly + max(2, int(round(3 * sc)))], fill=accent_col)
-            y += int(round(28 * sc))
+        if title_lines and decor in ("bar", "thin_line", "double_line") and (sub_lines or comm_lines or body_lines or accent == "year"):
+            ly = y + int(round(8 * sc))
+            if decor == "bar":
+                rw = int(round(160 * sc))
+                rx0 = _line_x(rw)
+                draw.rectangle([rx0, ly, rx0 + rw, ly + max(2, int(round(4 * sc)))], fill=accent_col)
+            elif decor == "thin_line":
+                rw = int(round(min(W * 0.56, 620 * sc)))
+                rx0 = _line_x(rw)
+                draw.rectangle([rx0, ly, rx0 + rw, ly + max(1, int(round(2 * sc)))], fill=accent_col)
+            elif decor == "double_line":
+                rw = int(round(min(W * 0.44, 480 * sc)))
+                rx0 = _line_x(rw)
+                draw.rectangle([rx0, ly, rx0 + rw, ly + max(1, int(round(2 * sc)))], fill=accent_col)
+                rw2 = int(rw * 0.55)
+                rx2 = _line_x(rw2)
+                draw.rectangle([rx2, ly + int(round(7 * sc)), rx2 + rw2, ly + int(round(8.5 * sc))], fill=(accent_col[0] // 2, accent_col[1] // 2, accent_col[2] // 2))
+            y += int(round(32 * sc))
 
         for sln in sub_lines:
-            bb = draw.textbbox((0, 0), sln, font=f_sub)
-            draw.text(((W - (bb[2] - bb[0])) // 2, y), sln, fill=(172, 184, 206), font=f_sub)
-            y += int(round(40 * sc))
+            sw_t, _sh_t = _measure_tracked(draw, sln, f_sub)
+            _draw_tracked(draw, _line_x(sw_t), y, sln, f_sub, sub_col, shadow=has_bg_img)
+            y += sub_step
 
         if comm_lines:
-            y += int(round(14 * sc))
+            y += int(round(12 * sc))
             for cl in comm_lines:
-                bb = draw.textbbox((0, 0), cl, font=f_comm)
-                draw.text(((W - (bb[2] - bb[0])) // 2, y), cl, fill=(242, 214, 152), font=f_comm)
-                y += int(round(36 * sc))
+                cw_t, _ch_t = _measure_tracked(draw, cl, f_comm)
+                _draw_tracked(draw, _line_x(cw_t), y, cl, f_comm, (242, 214, 152), shadow=has_bg_img)
+                y += comm_step
 
         if body_lines:
             y += int(round(14 * sc))
             for bl in body_lines:
-                bb = draw.textbbox((0, 0), bl, font=f_line)
-                draw.text(((W - (bb[2] - bb[0])) // 2, y), bl, fill=(214, 222, 236), font=f_line)
-                y += int(round(38 * sc))
+                bw_t, _bh_t = _measure_tracked(draw, bl, f_line)
+                _draw_tracked(draw, _line_x(bw_t), y, bl, f_line, body_col, shadow=has_bg_img)
+                y += body_step
 
         return canvas
 
@@ -1100,15 +1556,45 @@ def _run_ffmpeg_cancelable(cmd: list[str], *, label: str = "ffmpeg") -> None:
                 pass
 
 
+def slide_cache_dir(world_dir: str) -> str:
+    return os.path.join(dt_mod.discord_dir(world_dir), "_credits_slide_cache")
+
+
+def clear_slide_cache(world_dir: str) -> int:
+    """Remove cached rendered slide segments and return the count deleted."""
+    cdir = slide_cache_dir(world_dir)
+    if not os.path.isdir(cdir):
+        return 0
+    removed = 0
+    for fn in os.listdir(cdir):
+        if fn.endswith(".mp4"):
+            try:
+                os.remove(os.path.join(cdir, fn))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def render_credits_montage(
     world_dir: str,
     items: list[dict[str, Any]],
     settings: dict[str, Any],
     out_mp4: str,
     *,
+    slide_range: tuple[int, int] | None = None,
+    audio_mode: str = "timeline_slice",
+    use_cache: bool | None = None,
     say: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Render the custom End-Credits Screenshot Montage MP4 (pure phase-in/phase-out, no effects)."""
+    """Render the custom End-Credits Screenshot Montage MP4 (pure phase-in/phase-out, no effects).
+
+    * ``slide_range=(start_1based, end_1based)`` exports ONLY that subset of slides (e.g. a single
+      tweaked image, Intro/Outro only, or 2025/2026 only) with exact timestamp-synced audio!
+    * ``use_cache=True`` caches each slide's encoded H.264 segment keyed by its exact composed
+      pixels + timing, so tweaking 1 image and re-rendering the full video only re-encodes that
+      1 changed slide and rebuilds the full MP4 in seconds!
+    """
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg was not found on PATH or bundled tools.")
@@ -1118,43 +1604,83 @@ def render_credits_montage(
         raise RuntimeError("Pillow (PIL) is required to composite End Credits slides.") from exc
 
     s = {**default_settings(), **(settings or {})}
-    slides = plan_slides(items, s)
-    if not slides:
+    all_slides = plan_slides(items, s)
+    if not all_slides:
         raise RuntimeError("No slides to render — pick at least one screenshot or add a title card first.")
+
+    if slide_range is not None:
+        r_lo = max(1, min(len(all_slides), int(slide_range[0])))
+        r_hi = max(r_lo, min(len(all_slides), int(slide_range[1])))
+        slides = all_slides[r_lo - 1 : r_hi]
+        is_partial = (r_lo > 1 or r_hi < len(all_slides))
+    else:
+        r_lo, r_hi = 1, len(all_slides)
+        slides = all_slides
+        is_partial = False
 
     W = int(s.get("width") or 1920)
     H = int(s.get("height") or 1080)
     fps = int(s.get("fps") or 30)
     total_slides = len(slides)
+    slice_start_sec = float(slides[0]["start_sec"]) if slides else 0.0
     total_sec = sum(float(sl["duration_sec"]) for sl in slides)
+
+    caching = bool(s.get("use_slide_cache", True)) if use_cache is None else bool(use_cache)
+    cdir = slide_cache_dir(world_dir)
+    if caching:
+        os.makedirs(cdir, exist_ok=True)
 
     out_abs = os.path.abspath(out_mp4)
     os.makedirs(os.path.dirname(out_abs), exist_ok=True)
 
+    part_tag = f" [Slides {r_lo}–{r_hi} of {len(all_slides)}]" if is_partial else ""
     if say:
-        say(f"Preparing {total_slides} End Credits slide(s) ({total_sec:.1f}s @ {W}x{H} {fps}fps)…")
-    prog_mod.report(0, total_slides + 2, f"Compositing {total_slides} slides…")
+        say(f"Preparing {total_slides} End Credits slide(s){part_tag} ({total_sec:.1f}s @ {W}x{H} {fps}fps)…")
+    prog_mod.report(0, total_slides + 2, f"Compositing {total_slides} slide(s){part_tag}…")
+
+    cache_hits = 0
+    encoded_new = 0
 
     with tempfile.TemporaryDirectory(prefix="mcsm_credits_") as tmp:
         seg_paths: list[str] = []
         for idx, sl in enumerate(slides, 1):
             if prog_mod.is_cancelled():
                 raise prog_mod.CancelledError("End Credits render cancelled.")
-            prog_mod.report(idx - 1, total_slides + 2, f"Rendering slide {idx}/{total_slides} ({sl['type']})…")
 
-            png_path = os.path.join(tmp, f"slide_{idx:04d}.png")
             im = compose_slide_image(sl, s, world_dir, width=W, height=H)
-            im.save(png_path, format="PNG", compress_level=1)
-
             fade = float(sl["fade_sec"])
             hold = float(sl["hold_sec"])
             gap = float(sl["gap_sec"])
             vis_dur = fade + hold + fade
             seg_dur = vis_dur + gap
             fade_out_start = max(0.05, fade + hold)
-            bg_hex = "#000000" if s.get("bg_style") == "black" else ("#0f141e" if s.get("bg_style") == "midnight" else "#0b0d12")
+            if sl.get("type") == "card":
+                cst = effective_card_style(sl, s)
+                bg_hex = str(cst.get("bg_color") or "#0b0d12").strip()
+                if not re.match(r"^#[0-9a-fA-F]{6}$", bg_hex):
+                    bg_hex = "#0b0d12"
+            else:
+                bg_hex = "#000000" if s.get("bg_style") == "black" else ("#0f141e" if s.get("bg_style") == "midnight" else "#0b0d12")
 
-            seg_path = os.path.join(tmp, f"seg_{idx:04d}.mp4")
+            # Deterministic pixel + timing hash so unchanged slides reuse cached H.264 segments instantaneously!
+            h = hashlib.blake2b(digest_size=12)
+            h.update(f"v2|{W}x{H}|{fps}|{fade:.3f}|{hold:.3f}|{gap:.3f}|{bg_hex}".encode("ascii"))
+            h.update(im.tobytes())
+            seg_key = h.hexdigest()
+            cached_seg = os.path.join(cdir, f"seg_{seg_key}.mp4")
+
+            if caching and os.path.isfile(cached_seg) and os.path.getsize(cached_seg) > 1024:
+                seg_paths.append(cached_seg)
+                cache_hits += 1
+                prog_mod.report(idx, total_slides + 2, f"Cached slide {idx}/{total_slides} ({cache_hits} reused)…")
+                continue
+
+            prog_mod.report(idx - 1, total_slides + 2, f"Rendering slide {idx}/{total_slides} ({sl['type']})…")
+            png_path = os.path.join(tmp, f"slide_{idx:04d}.png")
+            im.save(png_path, format="PNG", compress_level=1)
+
+            seg_target = cached_seg if caching else os.path.join(tmp, f"seg_{idx:04d}.mp4")
+            seg_part = seg_target + ".part.mp4" if caching else seg_target
             vf = (
                 f"format=yuv420p,"
                 f"fade=t=in:st=0:d={fade:.3f}:color={bg_hex},"
@@ -1168,16 +1694,19 @@ def render_credits_montage(
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
                 "-pix_fmt", "yuv420p", "-r", str(fps),
                 "-an",
-                seg_path,
+                seg_part,
             ]
             _run_ffmpeg_cancelable(cmd, label=f"Slide {idx}/{total_slides}")
-            seg_paths.append(seg_path)
-            if say and (idx == 1 or idx == total_slides or idx % 5 == 0):
+            if caching:
+                os.replace(seg_part, cached_seg)
+            seg_paths.append(seg_target)
+            encoded_new += 1
+            if say and (encoded_new == 1 or idx == total_slides or encoded_new % 5 == 0):
                 say(f"  Rendered slide {idx}/{total_slides} ({sl['type']}, {seg_dur:.1f}s)")
 
         if prog_mod.is_cancelled():
             raise prog_mod.CancelledError("End Credits render cancelled.")
-        prog_mod.report(total_slides, total_slides + 2, "Joining slides…")
+        prog_mod.report(total_slides, total_slides + 2, f"Joining {total_slides} slides ({cache_hits} cached, {encoded_new} encoded)…")
 
         concat_txt = os.path.join(tmp, "concat.txt")
         with open(concat_txt, "w", encoding="utf-8") as fh:
@@ -1185,9 +1714,14 @@ def render_credits_montage(
                 esc = sp.replace("\\", "/").replace("'", "'\\''")
                 fh.write(f"file '{esc}'\n")
 
-        song_spans, _music_tot = song_chain_timeline(s)
+        song_spans, music_tot = song_chain_timeline(s)
+        want_audio = bool(song_spans) and (audio_mode != "none")
+        aud_seek = slice_start_sec if (is_partial and audio_mode == "timeline_slice") else 0.0
+        if want_audio and music_tot > 0 and aud_seek >= (music_tot - 0.35):
+            want_audio = False
+
         out_part = out_abs + ".part.mp4"
-        if song_spans:
+        if want_audio:
             prog_mod.report(total_slides + 1, total_slides + 2, f"Mixing {len(song_spans)} chained song(s) & finishing MP4…")
             cmd_fin = [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -1199,7 +1733,6 @@ def render_credits_montage(
                     cmd_fin.extend(["-t", f"{float(tr['duration_sec']):.3f}"])
                 cmd_fin.extend(["-i", tr["path"]])
 
-            # Build smooth chained audio filtergraph (acrossfade between consecutive songs + fade in/out + -14 LUFS)
             fc_parts: list[str] = []
             for idx_a, tr in enumerate(song_spans):
                 in_i = idx_a + 1
@@ -1215,12 +1748,15 @@ def render_credits_montage(
                     fc_parts.append(f"[{cur_lbl}][{nxt}]concat=n=2:v=0:a=1[{out_l}]")
                 cur_lbl = out_l
 
-            post_f: list[str] = [f"atrim=0:{total_sec:.3f}", "asetpts=PTS-STARTPTS"]
-            if s.get("normalize_audio", True):
+            aud_dur = min(total_sec, max(0.5, music_tot - aud_seek)) if music_tot > 0 else total_sec
+            post_f: list[str] = [f"atrim=start={aud_seek:.3f}:duration={aud_dur:.3f}", "asetpts=PTS-STARTPTS"]
+            if s.get("normalize_audio", True) and aud_dur >= 2.5:
                 post_f.append("loudnorm=I=-14:TP=-1.5:LRA=11")
-            post_f.append("afade=t=in:st=0:d=0.8")
-            if total_sec > 3.5:
-                post_f.append(f"afade=t=out:st={max(0.0, total_sec - 2.5):.3f}:d=2.5")
+            fi_d = min(0.8, max(0.15, aud_dur * 0.12))
+            fo_d = min(2.5, max(0.25, aud_dur * 0.18))
+            post_f.append(f"afade=t=in:st=0:d={fi_d:.3f}")
+            if aud_dur > (fi_d + fo_d + 0.3):
+                post_f.append(f"afade=t=out:st={max(0.0, aud_dur - fo_d):.3f}:d={fo_d:.3f}")
             fc_parts.append(f"[{cur_lbl}]{','.join(post_f)}[aout]")
 
             cmd_fin.extend([
@@ -1248,10 +1784,18 @@ def render_credits_montage(
     prog_mod.report(total_slides + 2, total_slides + 2, "Done!")
     size_mb = os.path.getsize(out_abs) / (1024 * 1024) if os.path.isfile(out_abs) else 0.0
     if say:
-        say(f"Rendered End Credits Montage: {out_abs} ({size_mb:.1f} MB, {total_slides} slides, {total_sec:.1f}s)")
+        say(
+            f"Rendered End Credits{part_tag}: {out_abs} "
+            f"({size_mb:.1f} MB, {total_slides} slides [{cache_hits} cached, {encoded_new} new], {total_sec:.1f}s)"
+        )
     return {
         "out_path": out_abs,
         "slides": total_slides,
+        "total_slides": len(all_slides),
+        "slide_range": (r_lo, r_hi),
+        "is_partial": is_partial,
+        "cache_hits": cache_hits,
+        "encoded_new": encoded_new,
         "duration_sec": round(total_sec, 1),
         "size_mb": round(size_mb, 2),
     }
