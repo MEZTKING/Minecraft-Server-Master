@@ -70,9 +70,9 @@ BG_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
 def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
     return {
         "grid_size": 4,
-        "grid_hold_sec": 4.2,
-        "solo_hold_sec": 4.8,
-        "card_hold_sec": 3.8,
+        "grid_hold_sec": 6.5,
+        "solo_hold_sec": 4.2,
+        "card_hold_sec": 3.5,
         "fade_sec": 0.8,
         "gap_black_sec": 0.25,
         "width": 1920,
@@ -540,9 +540,12 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
     # Attach timing per slide
     fade = max(0.1, min(2.5, float(s.get("fade_sec") or 0.8)))
     gap = max(0.0, min(2.0, float(s.get("gap_black_sec") or 0.25)))
-    grid_hold = max(0.8, float(s.get("grid_hold_sec") or 4.2))
-    solo_hold = max(0.8, float(s.get("solo_hold_sec") or 4.8))
-    card_hold = max(0.8, float(s.get("card_hold_sec") or 3.8))
+    grid_hold = max(0.8, float(s.get("grid_hold_sec") or 6.5))
+    solo_hold = max(0.8, float(s.get("solo_hold_sec") or 4.2))
+    card_hold = max(0.8, float(s.get("card_hold_sec") or 3.5))
+    # Ensure multi-image grids (especially 4-up / 6-up) stay on screen longer than a single solo shot
+    if grid_hold <= solo_hold:
+        grid_hold = round(solo_hold + 2.0, 2)
 
     # Optional Auto-Fit to Chained Song duration
     _song_spans, total_music_sec = song_chain_timeline(s)
@@ -562,7 +565,18 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
     total_slides = len(slides)
     cursor_t = 0.0
     for idx, sl in enumerate(slides):
-        hold = card_hold if sl["type"] == "card" else (solo_hold if sl["type"] == "solo" else grid_hold)
+        if sl["type"] == "card":
+            hold = card_hold
+        elif sl["type"] == "solo":
+            hold = solo_hold
+        else:
+            cnt_i = len(sl.get("items") or [])
+            if cnt_i <= 2:
+                hold = round((solo_hold + grid_hold) * 0.5, 2)
+            elif cnt_i >= 5:
+                hold = round(grid_hold * 1.25, 2)
+            else:
+                hold = grid_hold
         sl["index"] = idx + 1
         sl["total"] = total_slides
         sl["fade_sec"] = fade
@@ -870,7 +884,7 @@ def compose_slide_image(
         f_badge = _load_pil_font(max(11, int(round(16 * sc))), bold=True)
     else:
         base_lh = 48 if (show_meta and show_cap) else (28 if (show_meta or show_cap) else 0)
-        comm_lh = 24 if has_any_comm else 0
+        comm_lh = 32 if has_any_comm else 0
         label_h = int(round((base_lh + comm_lh) * sc))
         f_meta = _load_pil_font(max(11, int(round(16 * sc))), bold=True)
         f_cap = _load_pil_font(max(11, int(round(15 * sc))), bold=False)

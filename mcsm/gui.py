@@ -2984,8 +2984,12 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         self._credits_studio_win = win
         win.title(f"Discord Timeline Picker & End Credits Studio — {wname}")
-        win.geometry("1280x840")
-        win.minsize(1060, 700)
+        sw = max(1280, win.winfo_screenwidth())
+        sh = max(800, win.winfo_screenheight())
+        win_w = min(1480, sw - 40)
+        win_h = min(900, sh - 70)
+        win.geometry(f"{win_w}x{win_h}")
+        win.minsize(1220, 720)
         try:
             self._apply_theme_to_toplevel(win)
         except Exception:
@@ -3032,6 +3036,11 @@ class App(ttk.Frame):
         right_outer = ttk.Frame(paned)
         paned.add(left, weight=3)
         paned.add(right_outer, weight=2)
+        try:
+            paned.pane(left, minsize=680)
+            paned.pane(right_outer, minsize=450)
+        except Exception:
+            pass
 
         # Left top: Picked screenshots & cards Treeview
         list_frm = ttk.LabelFrame(left, text="Picked Screenshots & Section Cards (exact credits order)", padding=(6, 6))
@@ -3118,8 +3127,8 @@ class App(ttk.Frame):
         bg_val_to_lbl = {val: lbl for val, lbl in cm_mod.BG_STYLE_OPTIONS}
 
         v_grid = tk.StringVar(value=grid_val_to_lbl.get(int(cfg.get("grid_size") or 4), grid_val_to_lbl[4]))
-        v_grid_hold = tk.StringVar(value=str(cfg.get("grid_hold_sec", 4.2)))
-        v_solo_hold = tk.StringVar(value=str(cfg.get("solo_hold_sec", 4.8)))
+        v_grid_hold = tk.StringVar(value=str(cfg.get("grid_hold_sec", 6.5)))
+        v_solo_hold = tk.StringVar(value=str(cfg.get("solo_hold_sec", 4.2)))
         v_fade = tk.StringVar(value=str(cfg.get("fade_sec", 0.8)))
         v_gap = tk.StringVar(value=str(cfg.get("gap_black_sec", 0.25)))
         v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "fit"), aspect_val_to_lbl["fit"]))
@@ -3243,8 +3252,8 @@ class App(ttk.Frame):
 
         r4b = ttk.Frame(s4); r4b.pack(fill="x", pady=2)
         ttk.Label(r4b, text="Crossfade (s):").pack(side="left")
-        ttk.Entry(r4b, textvariable=v_xfade, width=5).pack(side="left", padx=(4, 8))
-        ttk.Checkbutton(r4b, text="Fit Slides to Music", variable=v_fit_song, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Entry(r4b, textvariable=v_xfade, width=4).pack(side="left", padx=(4, 8))
+        ttk.Checkbutton(r4b, text="Fit to Music", variable=v_fit_song, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(r4b, text="-14 LUFS", variable=v_norm_aud).pack(side="left")
 
         r4c = ttk.Frame(s4); r4c.pack(fill="x", pady=2)
@@ -3275,8 +3284,8 @@ class App(ttk.Frame):
             return {
                 **cfg,
                 "grid_size": grid_lbl_to_val.get(v_grid.get(), 4),
-                "grid_hold_sec": max(0.8, _flt(v_grid_hold, 4.2)),
-                "solo_hold_sec": max(0.8, _flt(v_solo_hold, 4.8)),
+                "grid_hold_sec": max(0.8, _flt(v_grid_hold, 6.5)),
+                "solo_hold_sec": max(0.8, _flt(v_solo_hold, 4.2)),
                 "fade_sec": max(0.1, min(2.5, _flt(v_fade, 0.8))),
                 "gap_black_sec": max(0.0, min(2.0, _flt(v_gap, 0.25))),
                 "aspect_mode": aspect_lbl_to_val.get(v_aspect.get(), "fit"),
