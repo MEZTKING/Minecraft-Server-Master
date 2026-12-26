@@ -49,6 +49,7 @@ public final class ExportHelper {
         public float timelapse_game_vol = 0.0f;
         public boolean normalize_game_sfx = true; // dynamically normalize Minecraft SFX (footsteps/jukebox/explosions) independently of music
         public float normal_game_vol = 0.65f;     // balanced Minecraft SFX level on normal (non-timelapse) exports (0..1.5)
+        public double measured_export_fps_1080p = 0.0; // auto-calibrated real export render speed normalized to 1080p (0 = uncalibrated)
         public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
         public boolean anti_gap_cuts = true;     // auto warmup frames on camera cuts/jumps + Fully Blocking chunks during export
         public boolean prewarm_chunks_live = true; // keep Nearby/Blocking chunk builds + jump pre-warm active during replay editing
@@ -74,6 +75,7 @@ public final class ExportHelper {
             if (export_dummy_frames < 0 || export_dummy_frames > 12) export_dummy_frames = 0;
             if (timelapse_game_vol < 0.0f || timelapse_game_vol > 2.0f) timelapse_game_vol = 0.0f;
             if (normal_game_vol < 0.0f || normal_game_vol > 2.0f) normal_game_vol = 0.65f;
+            if (measured_export_fps_1080p < 0.0 || measured_export_fps_1080p > 5000.0) measured_export_fps_1080p = 0.0;
             if (christmas_chests == null) christmas_chests = "off";
             String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);
             if (!"off".equals(xc) && !"auto".equals(xc) && !"on".equals(xc)) xc = "off";
@@ -133,6 +135,35 @@ public final class ExportHelper {
 
     private static volatile List<FolderPreset> cachedPresets = null;
     private static volatile long lastPresetsPollMs = 0L;
+
+    private static volatile String cachedFreeFolder = "";
+    private static volatile long cachedFreeBytes = -1L;
+    private static volatile long lastFreePollMs = 0L;
+
+    /** Cached free disk space (bytes) on the drive holding {@code folderPath} (polls at most every 5s). */
+    public static long cachedFreeSpaceBytes(String folderPath) {
+        String key = folderPath == null ? "" : folderPath.trim();
+        long now = System.currentTimeMillis();
+        if (cachedFreeBytes >= 0L && key.equals(cachedFreeFolder) && now - lastFreePollMs < 5000L) {
+            return cachedFreeBytes;
+        }
+        lastFreePollMs = now;
+        cachedFreeFolder = key;
+        try {
+            Path p = safePath(key);
+            if (p == null) p = defaultVideosDir();
+            Path cur = p;
+            while (cur != null && !Files.exists(cur)) {
+                cur = cur.getParent();
+            }
+            if (cur != null) {
+                cachedFreeBytes = Files.getFileStore(cur).getUsableSpace();
+                return cachedFreeBytes;
+            }
+        } catch (Throwable ignored) {}
+        cachedFreeBytes = -1L;
+        return -1L;
+    }
 
     private ExportHelper() {}
 

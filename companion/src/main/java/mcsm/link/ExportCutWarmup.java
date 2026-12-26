@@ -67,6 +67,14 @@ public final class ExportCutWarmup {
     private static boolean jobNormalizeGameSfx = true;
     private static boolean jobNormalizeOnly = false;
 
+    // Real export speed telemetry (auto-calibrates future pre-export time estimates!)
+    private static long calStartWallMs = 0L;
+    private static double calEstFrames = 0.0;
+    private static int calWidth = 1920;
+    private static int calHeight = 1080;
+    private static boolean calSsaa = false;
+    private static int calDummyFrames = 0;
+
     private ExportCutWarmup() {}
 
     /**
@@ -83,13 +91,35 @@ public final class ExportCutWarmup {
         jobTimelapseGameVol = 0.0f;
         jobNormalizeGameSfx = true;
         jobNormalizeOnly = false;
+        calStartWallMs = 0L;
+        calEstFrames = 0.0;
 
         try {
+            Object settings = readSettings(exportJob);
+            if (settings == null) return;
+            // Capture speed calibration metrics for ALL exports (including Smart Cut segments!)
+            try {
+                int sTick = invokeInt(settings, "startTick", 0);
+                int eTick = invokeInt(settings, "endTick", -1);
+                int fpsVal = invokeInt(settings, "framerate", 60);
+                int wVal = invokeInt(settings, "width", 1920);
+                int hVal = invokeInt(settings, "height", 1080);
+                boolean ssaaVal = invokeBool(settings, "ssaa", false);
+                if (eTick > sTick && fpsVal > 0) {
+                    double durSec = Math.max(0.0,
+                            FlashbackBridge.videoSecondsAt(eTick) - FlashbackBridge.videoSecondsAt(sTick));
+                    calStartWallMs = System.currentTimeMillis();
+                    calEstFrames = durSec * fpsVal;
+                    calWidth = Math.max(320, wVal);
+                    calHeight = Math.max(240, hVal);
+                    calSsaa = ssaaVal;
+                    calDummyFrames = ExportHelper.loadConfig().export_dummy_frames;
+                }
+            } catch (Throwable ignored) {}
+
             // When CutManager's Smart Multi-Segment Export is running, it renders kept segments cleanly
             // and runs ONE lossless concat + 1x music mux at the end — skip per-segment muxing here!
             if (CutManager.isSmartExportActive()) return;
-            Object settings = readSettings(exportJob);
-            if (settings == null) return;
             boolean recordAudio = invokeBool(settings, "recordAudio", true);
             Path outPath = invokePath(settings, "output");
             int startTick = invokeInt(settings, "startTick", 0);
@@ -178,6 +208,29 @@ public final class ExportCutWarmup {
         final float gameVol = jobTimelapseGameVol;
         final boolean normSfx = jobNormalizeGameSfx;
         final boolean normOnly = jobNormalizeOnly;
+
+        // Auto-calibrate real 1080p-equivalent export render speed from this completed export!
+        if (calStartWallMs > 0L && calEstFrames >= 60.0) {
+            double wallSec = (System.currentTimeMillis() - calStartWallMs) / 1000.0;
+            if (wallSec >= 2.0) {
+                double rawFps = calEstFrames / wallSec;
+                double pxScale = ((double) calWidth * (double) calHeight) / (1920.0 * 1080.0);
+                double ssaaScale = calSsaa ? 3.2 : 1.0;
+                double dummyScale = 1.0 + Math.max(0, calDummyFrames);
+                double norm1080Fps = rawFps * Math.pow(Math.max(0.25, pxScale), 0.72) * ssaaScale * dummyScale;
+                if (norm1080Fps >= 3.0 && norm1080Fps <= 2000.0) {
+                    try {
+                        ExportHelper.Config c = ExportHelper.loadConfig();
+                        c.measured_export_fps_1080p = (c.measured_export_fps_1080p > 1.0)
+                                ? (c.measured_export_fps_1080p * 0.6 + norm1080Fps * 0.4)
+                                : norm1080Fps;
+                        ExportHelper.saveConfig(c);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        calStartWallMs = 0L;
+        calEstFrames = 0.0;
 
         jobSettingsEditorState = null;
         jobMutedSettingsTracks = Collections.emptyList();

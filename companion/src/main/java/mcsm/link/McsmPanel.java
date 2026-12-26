@@ -5278,15 +5278,113 @@ public final class McsmPanel {
         }
 
         boolean hasActiveCutsInExp = CutManager.hasActiveCutsInRange(doc, range[0], range[1]);
+        java.util.List<int[]> keptSegs = CutManager.keptSegments(doc.cuts, range[0], range[1]);
+        double rawSpanSec = Math.max(0.0, (range[1] - range[0]) / 20.0);
+        double tlSpanSec = Math.max(0.0,
+                FlashbackBridge.videoSecondsAt(range[1]) - FlashbackBridge.videoSecondsAt(range[0]));
+        double cutRemSec = CutManager.totalRemovedSec(doc.cuts, range[0], range[1]);
+        double finalOutSec = Math.max(0.0,
+                CutManager.cutAdjustedVideoSeconds(doc.cuts, range[1])
+                - CutManager.cutAdjustedVideoSeconds(doc.cuts, range[0]));
+        long totalOutFrames = Math.max(1L, Math.round(finalOutSec * cfg.fps));
+
+        // --- PRE-EXPORT ESTIMATE CARD (Length, File Size, Disk Space, Render ETA & Mix Summary) ---
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f, "PRE-EXPORT ESTIMATE");
+        StringBuilder spanBreakdown = new StringBuilder();
+        if (Math.abs(rawSpanSec - finalOutSec) > 1.0) {
+            spanBreakdown.append("from ").append(fmtSec(rawSpanSec)).append(" replay");
+            if (expTimelapses.size() > 0) spanBreakdown.append(", ").append(expTimelapses.size()).append(" TL");
+            if (hasActiveCutsInExp) spanBreakdown.append(", -").append(fmtSec(cutRemSec)).append(" cut");
+        } else {
+            spanBreakdown.append("1:1 realtime");
+        }
+        ImGuiBridge.textColored(0.92f, 0.96f, 1.0f, 1.0f, String.format(Locale.ROOT,
+                "  Final Video:  %s  (%,d frames @ %d FPS)  [%s]",
+                fmtSec(finalOutSec), totalOutFrames, cfg.fps, spanBreakdown));
+
+        // Estimated MP4 size: (video Mbps + 0.32 Mbps AAC) * sec / 8  (typical VBR lands ~80%-100% of cap)
+        double totalMbps = cfg.bitrate_mbps + (cfg.record_audio ? 0.32 : 0.0);
+        long estMaxBytes = Math.max(65536L, Math.round((totalMbps * 1_000_000.0 / 8.0) * finalOutSec));
+        long estLowBytes = Math.round(estMaxBytes * 0.78);
+        long freeBytes = ExportHelper.cachedFreeSpaceBytes(cfg.active_folder);
+        String driveTag = (cfg.active_folder != null && cfg.active_folder.length() >= 2 && cfg.active_folder.charAt(1) == ':')
+                ? cfg.active_folder.substring(0, 2).toUpperCase(Locale.ROOT)
+                : "drive";
+        boolean lowDisk = freeBytes >= 0L && freeBytes < Math.max(estMaxBytes * 2L, 512L * 1024L * 1024L);
+        String sizeLine = String.format(Locale.ROOT,
+                "  Est. Size:    ~%s - %s  (%dm H264%s)  |  Free on %s %s",
+                ExportHelper.formatBytes(estLowBytes), ExportHelper.formatBytes(estMaxBytes),
+                cfg.bitrate_mbps, cfg.record_audio ? "+320k AAC" : "",
+                driveTag, ExportHelper.formatBytes(freeBytes));
+        if (lowDisk) {
+            ImGuiBridge.textColored(1.0f, 0.42f, 0.35f, 1.0f, sizeLine + "  [LOW DISK!]");
+        } else {
+            ImGuiBridge.textColored(0.84f, 0.90f, 0.96f, 1.0f, sizeLine);
+        }
+
+        // Estimated export render time (self-calibrated from previous real exports, or derived from live MC FPS)
+        boolean isCalibrated = cfg.measured_export_fps_1080p > 1.0;
+        double base1080Fps;
+        if (isCalibrated) {
+            base1080Fps = cfg.measured_export_fps_1080p;
+        } else {
+            int liveFps = 60;
+            try {
+                net.minecraft.client.Minecraft mcInst = net.minecraft.client.Minecraft.getInstance();
+                if (mcInst != null && mcInst.getFps() > 5) liveFps = mcInst.getFps();
+            } catch (Throwable ignored) {}
+            // Offline frame readback + H264 encode typically runs ~45%-65% of live viewport FPS
+            base1080Fps = Math.max(18.0, Math.min(140.0, liveFps * 0.55));
+        }
+        double pxScale = ((double) cfg.width * (double) cfg.height) / (1920.0 * 1080.0);
+        double ssaaScale = cfg.ssaa ? 3.2 : 1.0;
+        double dummyScale = 1.0 + Math.max(0, cfg.export_dummy_frames);
+        double effRenderFps = Math.max(2.0, base1080Fps / (Math.pow(Math.max(0.25, pxScale), 0.72) * ssaaScale * dummyScale));
+        // Estimate warmup frames on cuts/timelapses + tick-stepping overhead during fast timelapses
+        int estCutWarmupTotal = cfg.anti_gap_cuts
+                ? (Math.max(1, keptSegs.size()) + Math.min(20, stats.cameraKeyframes / 3)) * Math.max(0, cfg.cut_warmup_frames)
+                : 0;
+        double tlExtraTicks = Math.max(0.0, (rawSpanSec - cutRemSec - finalOutSec) * 20.0);
+        double tlTickOverheadSec = tlExtraTicks / 1800.0; // ~1800 replay ticks/sec headless stepping
+        double postMuxSec = (hasActiveCutsInExp || hasMcsmSongs || cfg.normalize_game_sfx)
+                ? Math.max(2.0, finalOutSec * 0.025) : 0.0;
+        double estSecMid = ((totalOutFrames + estCutWarmupTotal) / effRenderFps) + tlTickOverheadSec + postMuxSec;
+        double estSecFast = Math.max(1.0, estSecMid * (isCalibrated ? 0.85 : 0.72));
+        double estSecSlow = Math.max(2.0, estSecMid * (isCalibrated ? 1.18 : 1.38));
+        ImGuiBridge.textColored(0.75f, 0.94f, 0.78f, 1.0f, String.format(Locale.ROOT,
+                "  Est. Time:    ~%s - %s  (@ ~%.0f render fps · %s%s)",
+                fmtSec(estSecFast), fmtSec(estSecSlow), effRenderFps,
+                isCalibrated ? "calibrated to your PC" : "est. from live FPS",
+                cfg.ssaa ? " · SSAA slow!" : ""));
+
+        // Count songs active inside [range[0]..range[1]]
+        int songsInRange = 0;
+        if (hasMcsmSongs) {
+            double rStartPost = CutManager.cutAdjustedVideoSeconds(doc.cuts, range[0]);
+            double rEndPost = CutManager.cutAdjustedVideoSeconds(doc.cuts, range[1]);
+            for (SidecarData.MusicConfig s : doc.songs) {
+                if (s == null) continue;
+                String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                int[] tks = FlashbackBridge.getAudioTicksForTrack(tr);
+                int sTick = (tks != null && tks.length > 0) ? tks[0] : range[0];
+                double sPost = CutManager.cutAdjustedVideoSeconds(doc.cuts, sTick);
+                double sDur = (s.clip_length > 0.1) ? (s.clip_length / Math.max(0.5, s.speed))
+                        : ((s.duration != null && s.duration > 0.1) ? Math.max(0.5, (s.duration - Math.max(0.0, s.offset)) / Math.max(0.5, s.speed)) : 120.0);
+                if (sPost < rEndPost - 0.05 && (sPost + sDur) > rStartPost + 0.05) songsInRange++;
+            }
+        }
+        String sfxSummary = !cfg.record_audio ? "Audio OFF"
+                : String.format(Locale.ROOT, "%d song(s) in range · Minecraft SFX %s @ %d%%",
+                songsInRange,
+                cfg.normalize_game_sfx ? "Normalized" : "Raw",
+                Math.round((hasTimeWarp ? cfg.timelapse_game_vol : cfg.normal_game_vol) * 100.0f));
+        ImGuiBridge.textColored(0.76f, 0.82f, 0.90f, 1.0f, "  Audio Mix:    " + sfxSummary);
+
         if (hasActiveCutsInExp) {
-            java.util.List<int[]> keptSegs = CutManager.keptSegments(doc.cuts, range[0], range[1]);
-            double cutRemSec = CutManager.totalRemovedSec(doc.cuts, range[0], range[1]);
-            double finalPostCutSec = Math.max(0.0,
-                    CutManager.cutAdjustedVideoSeconds(doc.cuts, range[1])
-                    - CutManager.cutAdjustedVideoSeconds(doc.cuts, range[0]));
             ImGuiBridge.textColored(1.0f, 0.58f, 0.58f, 1.0f, String.format(Locale.ROOT,
-                    "[SMART CUT EXPORT] Skipping -%s across %d kept segment(s) -> final length %s (0 flash frames!)",
-                    fmtSec(cutRemSec), keptSegs.size(), fmtSec(finalPostCutSec)));
+                    "  [SMART CUT]   Skips -%s completely -> renders ONLY %d kept segment(s) (0 flash frames!)",
+                    fmtSec(cutRemSec), keptSegs.size()));
         }
         if (CutManager.isSmartExportActive()) {
             ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f, CutManager.getSmartExportStatus());
