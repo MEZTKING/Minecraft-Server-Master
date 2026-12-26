@@ -67,6 +67,7 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "fps": 30,
         "show_date_author": True,
         "show_caption": True,
+        "show_comments": True,
         "show_slide_counter": False,
         "norec_mode": "badge",
         "norec_label": "NO RECORDING",
@@ -330,8 +331,11 @@ def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> li
             flush()
             slides.append({
                 "type": "card",
+                "id": str(it.get("id") or ""),
                 "title": str(it.get("title") or it.get("caption") or "").strip(),
                 "subtitle": str(it.get("subtitle") or "").strip(),
+                "comment": str(it.get("comment") or "").strip(),
+                "show_comment_on_video": bool(it.get("show_comment_on_video", True)),
                 "lines": str(it.get("lines") or "").strip(),
                 "accent": str(it.get("accent") or "").strip(),
             })
@@ -449,20 +453,22 @@ def _bg_rgb(bg_style: str) -> tuple[int, int, int]:
     return (11, 13, 18)
 
 
-def _load_pil_font(size: int, bold: bool = False):
+def _load_pil_font(size: int, bold: bool = False, italic: bool = False):
     from PIL import ImageFont
     if os.name == "nt":
-        cands = (
-            (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\segoeui.ttf")
-            if bold else
-            (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
-        )
+        if italic:
+            cands = (r"C:\Windows\Fonts\segoeuii.ttf", r"C:\Windows\Fonts\ariali.ttf", r"C:\Windows\Fonts\segoeui.ttf")
+        elif bold:
+            cands = (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\segoeui.ttf")
+        else:
+            cands = (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
     else:
-        cands = (
-            ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
-            if bold else
-            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
-        )
+        if italic:
+            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf")
+        elif bold:
+            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
+        else:
+            cands = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
     for fp in cands:
         if os.path.isfile(fp):
             try:
@@ -575,16 +581,26 @@ def compose_slide_image(
     if stype == "card":
         title = str(slide.get("title") or "").strip()
         subtitle = str(slide.get("subtitle") or "").strip()
+        show_comm = bool(s.get("show_comments", True)) and bool(slide.get("show_comment_on_video", True))
+        comment_raw = str(slide.get("comment") or "").strip() if show_comm else ""
         lines_raw = str(slide.get("lines") or "").strip()
         accent = str(slide.get("accent") or "")
         accent_col = (240, 173, 78) if accent == "norec" else (114, 137, 218)
 
         f_title = _load_pil_font(max(24, int(round(62 * sc))), bold=True)
         f_sub = _load_pil_font(max(16, int(round(28 * sc))), bold=False)
+        f_comm = _load_pil_font(max(15, int(round(26 * sc))), italic=True)
         f_line = _load_pil_font(max(15, int(round(26 * sc))), bold=False)
 
         title_lines = _wrap_text(draw, title, f_title, int(W * 0.80), max_lines=2) if title else []
         sub_lines = _wrap_text(draw, subtitle, f_sub, int(W * 0.74), max_lines=2) if subtitle else []
+        comm_lines: list[str] = []
+        if comment_raw:
+            for para in comment_raw.splitlines():
+                para = para.strip()
+                if para:
+                    comm_lines.extend(_wrap_text(draw, para, f_comm, int(W * 0.72), max_lines=4))
+            comm_lines = comm_lines[:5]
         body_lines = [ln.strip() for ln in lines_raw.splitlines() if ln.strip()][:14] if lines_raw else []
 
         # Measure vertical stack so it's perfectly centered
@@ -592,9 +608,11 @@ def compose_slide_image(
         if accent == "norec":
             block_h += int(round(48 * sc))
         block_h += len(title_lines) * int(round(76 * sc))
-        if title_lines and (sub_lines or body_lines):
+        if title_lines and (sub_lines or comm_lines or body_lines):
             block_h += int(round(28 * sc))
         block_h += len(sub_lines) * int(round(40 * sc))
+        if comm_lines:
+            block_h += int(round(18 * sc)) + len(comm_lines) * int(round(36 * sc))
         if body_lines:
             block_h += int(round(20 * sc)) + len(body_lines) * int(round(38 * sc))
 
@@ -617,7 +635,7 @@ def compose_slide_image(
             draw.text(((W - (bb[2] - bb[0])) // 2, y), tl, fill=(240, 244, 252), font=f_title)
             y += int(round(76 * sc))
 
-        if title_lines and (sub_lines or body_lines):
+        if title_lines and (sub_lines or comm_lines or body_lines):
             line_w = int(round(160 * sc))
             ly = y + int(round(6 * sc))
             draw.rectangle([(W - line_w) // 2, ly, (W + line_w) // 2, ly + max(2, int(round(3 * sc)))], fill=accent_col)
@@ -627,6 +645,13 @@ def compose_slide_image(
             bb = draw.textbbox((0, 0), sln, font=f_sub)
             draw.text(((W - (bb[2] - bb[0])) // 2, y), sln, fill=(172, 184, 206), font=f_sub)
             y += int(round(40 * sc))
+
+        if comm_lines:
+            y += int(round(14 * sc))
+            for cl in comm_lines:
+                bb = draw.textbbox((0, 0), cl, font=f_comm)
+                draw.text(((W - (bb[2] - bb[0])) // 2, y), cl, fill=(242, 214, 152), font=f_comm)
+                y += int(round(36 * sc))
 
         if body_lines:
             y += int(round(14 * sc))
@@ -651,9 +676,15 @@ def compose_slide_image(
 
     show_meta = bool(s.get("show_date_author", True))
     show_cap = bool(s.get("show_caption", True))
+    show_comm = bool(s.get("show_comments", True))
     norec_mode = str(s.get("norec_mode") or "badge")
     norec_lbl = str(s.get("norec_label") or "NO RECORDING").strip() or "NO RECORDING"
     aspect_mode = str(s.get("aspect_mode") or "fit")
+
+    has_any_comm = show_comm and any(
+        str(it.get("comment") or "").strip() and bool(it.get("show_comment_on_video", True))
+        for it in items
+    )
 
     margin_x = int(round((72 if n == 1 else 44) * sc))
     margin_bottom = int(round((44 if n == 1 else 32) * sc))
@@ -665,21 +696,30 @@ def compose_slide_image(
     cell_w = max(80, avail_w // cols)
     cell_h = max(80, avail_h // rows)
 
-    # Reserve clean label strip below each image if date/author or caption enabled
+    # Reserve clean label strip below each image (expands slightly only when comments are present on this slide)
     if n == 1:
-        label_h = int(round((72 if (show_meta and show_cap) else (44 if (show_meta or show_cap) else 0)) * sc))
+        base_lh = 72 if (show_meta and show_cap) else (44 if (show_meta or show_cap) else 0)
+        comm_lh = 56 if has_any_comm else 0
+        label_h = int(round((base_lh + comm_lh) * sc))
         f_meta = _load_pil_font(max(14, int(round(23 * sc))), bold=True)
         f_cap = _load_pil_font(max(13, int(round(22 * sc))), bold=False)
+        f_comm = _load_pil_font(max(13, int(round(22 * sc))), italic=True)
         f_badge = _load_pil_font(max(12, int(round(18 * sc))), bold=True)
     elif n == 2:
-        label_h = int(round((58 if (show_meta and show_cap) else (34 if (show_meta or show_cap) else 0)) * sc))
+        base_lh = 58 if (show_meta and show_cap) else (34 if (show_meta or show_cap) else 0)
+        comm_lh = 44 if has_any_comm else 0
+        label_h = int(round((base_lh + comm_lh) * sc))
         f_meta = _load_pil_font(max(12, int(round(19 * sc))), bold=True)
         f_cap = _load_pil_font(max(12, int(round(18 * sc))), bold=False)
+        f_comm = _load_pil_font(max(12, int(round(18 * sc))), italic=True)
         f_badge = _load_pil_font(max(11, int(round(16 * sc))), bold=True)
     else:
-        label_h = int(round((48 if (show_meta and show_cap) else (28 if (show_meta or show_cap) else 0)) * sc))
+        base_lh = 48 if (show_meta and show_cap) else (28 if (show_meta or show_cap) else 0)
+        comm_lh = 24 if has_any_comm else 0
+        label_h = int(round((base_lh + comm_lh) * sc))
         f_meta = _load_pil_font(max(11, int(round(16 * sc))), bold=True)
         f_cap = _load_pil_font(max(11, int(round(15 * sc))), bold=False)
+        f_comm = _load_pil_font(max(11, int(round(15 * sc))), italic=True)
         f_badge = _load_pil_font(max(10, int(round(14 * sc))), bold=True)
 
     img_box_h = max(60, cell_h - label_h)
@@ -766,6 +806,21 @@ def compose_slide_image(
                     else:
                         kx = cx + int(round(4 * sc))
                     draw.text((kx, ty), cap_lines[0], fill=(154, 166, 188), font=f_cap)
+                    ty += int(round((26 if n == 1 else (22 if n == 2 else 19)) * sc))
+
+            comment = str(it.get("comment") or "").strip() if (show_comm and bool(it.get("show_comment_on_video", True))) else ""
+            if comment:
+                max_cl = 2 if n <= 2 else 1
+                c_lines = _wrap_text(draw, comment, f_comm, cell_w - int(round(8 * sc)), max_lines=max_cl)
+                step_c = int(round((26 if n == 1 else (21 if n == 2 else 18)) * sc))
+                for cl in c_lines:
+                    if n == 1:
+                        bb = draw.textbbox((0, 0), cl, font=f_comm)
+                        kx = cx + max(0, (cell_w - (bb[2] - bb[0])) // 2)
+                    else:
+                        kx = cx + int(round(4 * sc))
+                    draw.text((kx, ty), cl, fill=(242, 214, 152), font=f_comm)
+                    ty += step_c
 
     return canvas
 

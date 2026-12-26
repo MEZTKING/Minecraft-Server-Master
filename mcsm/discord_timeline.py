@@ -1402,6 +1402,7 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   .tp-btn:hover { background: rgba(88,101,242,.92); border-color: #8ea1ff; }
   .tp-btn.on { background: #5865f2; border-color: #8ea1ff; color: #fff; }
   .tp-btn.solo-on { background: #d98a1c; border-color: #ffd682; color: #fff; }
+  .tp-btn.note-on { background: #2f7d4d; border-color: #7ee2a8; color: #fff; }
   #credits-bar {
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 60;
     background: rgba(17, 22, 33, .96); backdrop-filter: blur(8px);
@@ -1661,6 +1662,30 @@ function toggleSoloPick(ev, gIdx) {
   syncPicksToServer(false);
 }
 
+function editPickComment(ev, gIdx) {
+  if (ev) ev.stopPropagation();
+  const it = galleryItems[gIdx];
+  if (!it || !it.file || it.kind !== "image") return;
+  let cur = creditsPicks.get(it.file);
+  const existing = (cur && cur.comment) ? cur.comment : "";
+  const val = window.prompt(
+    `Write your End Credits comment / note for this screenshot (${it.day} · ${it.author}):\n(Leave blank to remove comment)`,
+    existing
+  );
+  if (val === null) return;
+  if (!cur) {
+    cur = makePickFromGallery(gIdx, "grid");
+    if (!cur) return;
+  }
+  cur.comment = val.trim();
+  cur.show_comment_on_video = true;
+  creditsPicks.set(cur.id, cur);
+  refreshPickVisuals(it.file);
+  updateCreditsBar();
+  syncPicksToServer(true);
+  showToast(cur.comment ? `Saved comment on ${it.day} screenshot!` : "Cleared screenshot comment.");
+}
+
 function refreshPickVisuals(fileId) {
   const p = creditsPicks.get(fileId);
   document.querySelectorAll(`.thumb[data-pick-id="${CSS.escape(fileId)}"]`).forEach(el => {
@@ -1668,12 +1693,18 @@ function refreshPickVisuals(fileId) {
     el.classList.toggle("solo", Boolean(p && p.layout === "solo"));
     const b1 = el.querySelector(".tp-pick");
     const b2 = el.querySelector(".tp-solo");
+    const b3 = el.querySelector(".tp-note");
     if (b1) {
       b1.classList.toggle("on", Boolean(p));
       b1.textContent = p ? (p.layout === "solo" ? "✓ Solo" : "✓ 4-Grid") : "+ Pick";
     }
     if (b2) {
       b2.classList.toggle("solo-on", Boolean(p && p.layout === "solo"));
+    }
+    if (b3) {
+      const hasC = Boolean(p && p.comment);
+      b3.classList.toggle("note-on", hasC);
+      b3.title = hasC ? ("Comment: " + p.comment) : "Write your own End Credits comment for this screenshot";
     }
   });
   if (document.getElementById("lightbox").classList.contains("open")) {
@@ -2061,6 +2092,7 @@ function renderDays() {
         const pickBar = `<div class="thumb-pick-bar" onclick="event.stopPropagation()">
           <button class="tp-btn tp-pick${p ? " on" : ""}" onclick="togglePick(event, ${gIdx})" title="Add/remove this screenshot for End Credits">${pickLbl}</button>
           <button class="tp-btn tp-solo${p && p.layout === "solo" ? " solo-on" : ""}" onclick="toggleSoloPick(event, ${gIdx})" title="Display this highlight ALONE (Solo) instead of grouped in 4s">★</button>
+          <button class="tp-btn tp-note${p && p.comment ? " note-on" : ""}" onclick="editPickComment(event, ${gIdx})" title="${p && p.comment ? ("Comment: " + esc(p.comment)) : "Write your own End Credits comment for this screenshot"}">✎</button>
         </div>`;
         return `<div class="thumb${cls}" data-pick-id="${esc(a.file)}" onclick="openLb(${gIdx})">${noRecBadge}${pickBar}<img src="${esc(src)}" loading="lazy" decoding="async" alt="${esc(a.name)}" /><div class="cap">${esc(a.name)}</div></div>`;
       }).join("");
@@ -2204,6 +2236,10 @@ function openLb(idx) {
     const p = creditsPicks.get(it.file);
     acts.push(`<button class="mini-btn${p ? " rec-fb" : ""}" onclick="togglePick(event, ${lbIdx})">${p ? (p.layout === "solo" ? "✓ Picked (Solo)" : "✓ Picked (4-Grid)") : "+ Pick for End Credits"}</button>`);
     acts.push(`<button class="mini-btn${p && p.layout === "solo" ? " discord" : ""}" onclick="toggleSoloPick(event, ${lbIdx})">${p && p.layout === "solo" ? "★ Solo Highlight (ON)" : "☆ Highlight Solo"}</button>`);
+    acts.push(`<button class="mini-btn${p && p.comment ? " rec-fb" : ""}" onclick="editPickComment(event, ${lbIdx})">${p && p.comment ? "✎ Edit Comment" : "✎ Add Comment"}</button>`);
+  }
+  if (it.hasLocal && it.file && creditsPicks.get(it.file)?.comment) {
+    document.getElementById("lb-info").textContent = (it.content ? it.content + "  |  " : "") + "✎ " + creditsPicks.get(it.file).comment;
   }
   if (!it.has_rec) {
     acts.push(`<span class="badge gap" style="padding:3px 9px">🩹 No Recording</span>`);

@@ -3003,18 +3003,19 @@ class App(ttk.Frame):
         list_frm = ttk.LabelFrame(left, text="Picked Screenshots & Section Cards (exact credits order)", padding=(6, 6))
         list_frm.pack(fill="both", expand=True)
 
-        cols = ("num", "layout", "rec", "day", "author", "caption")
-        tree = ttk.Treeview(list_frm, columns=cols, show="headings", selectmode="extended", height=14)
+        cols = ("num", "layout", "rec", "day", "author", "caption", "comment")
+        tree = ttk.Treeview(list_frm, columns=cols, show="headings", selectmode="extended", height=12)
         for cid, hdr, w_col in (
-            ("num", "#", 38),
-            ("layout", "Layout", 86),
-            ("rec", "Recording", 96),
-            ("day", "Date", 88),
-            ("author", "Author", 110),
-            ("caption", "Caption / Title", 270),
+            ("num", "#", 36),
+            ("layout", "Layout", 82),
+            ("rec", "Recording", 92),
+            ("day", "Date", 84),
+            ("author", "Author", 98),
+            ("caption", "Caption / Title", 200),
+            ("comment", "My Comment", 180),
         ):
             tree.heading(cid, text=hdr)
-            tree.column(cid, width=w_col, stretch=(cid == "caption"))
+            tree.column(cid, width=w_col, stretch=(cid in ("caption", "comment")))
         ysb = ttk.Scrollbar(list_frm, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=ysb.set)
         tree.pack(side="left", fill="both", expand=True)
@@ -3031,6 +3032,24 @@ class App(ttk.Frame):
         ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtn1, text="Remove", command=lambda: remove_selected()).pack(side="right", padx=(4, 0))
         ttk.Button(lbtn1, text="Clear All", command=lambda: clear_all()).pack(side="right")
+
+        # Inline Comment / Note Editor for the selected image or section card
+        comm_frm = ttk.LabelFrame(left, text="Comment / Note for Selected Image or Section", padding=(6, 4))
+        comm_frm.pack(fill="x", pady=(4, 0))
+        comm_top = ttk.Frame(comm_frm)
+        comm_top.pack(fill="x")
+        comm_target_var = tk.StringVar(value="Select an image or section card above to write a comment…")
+        ttk.Label(comm_top, textvariable=comm_target_var, foreground="gray").pack(side="left", fill="x", expand=True)
+        v_item_show_comm = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            comm_top, text="Show on video", variable=v_item_show_comm,
+            command=lambda: apply_inline_comment(save_disk=True),
+        ).pack(side="right", padx=(6, 4))
+        ttk.Button(comm_top, text="Save Comment", command=lambda: apply_inline_comment(save_disk=True)).pack(side="right", padx=(4, 0))
+        ttk.Button(comm_top, text="Clear", width=6, command=lambda: clear_inline_comment()).pack(side="right")
+        comm_txt = tk.Text(comm_frm, height=2, wrap="word", font=("Segoe UI", 9))
+        comm_txt.pack(fill="x", pady=(3, 0))
+        active_comm_idx: list[int | None] = [None]
 
         # Left bottom: Live Slide Preview
         prev_frm = ttk.LabelFrame(left, text="Live Slide Preview (pure phase-in / phase-out — no effects)", padding=(6, 4))
@@ -3076,6 +3095,7 @@ class App(ttk.Frame):
 
         v_show_meta = tk.BooleanVar(value=bool(cfg.get("show_date_author", True)))
         v_show_cap = tk.BooleanVar(value=bool(cfg.get("show_caption", True)))
+        v_show_comm = tk.BooleanVar(value=bool(cfg.get("show_comments", True)))
         v_show_cnt = tk.BooleanVar(value=bool(cfg.get("show_slide_counter", False)))
         v_header = tk.StringVar(value=str(cfg.get("credits_header", "")))
         v_intro_t = tk.StringVar(value=str(cfg.get("intro_title", f"{wname} — Server Scrapbook")))
@@ -3147,8 +3167,9 @@ class App(ttk.Frame):
         s3 = ttk.LabelFrame(rinner, text="3. Labels & Credits Cards", padding=(8, 6))
         s3.pack(fill="x", pady=(0, 6))
         r3a = ttk.Frame(s3); r3a.pack(fill="x", pady=1)
-        ttk.Checkbutton(r3a, text="Date & Author", variable=v_show_meta, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(r3a, text="Caption", variable=v_show_cap, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(r3a, text="Date & Author", variable=v_show_meta, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(r3a, text="Caption", variable=v_show_cap, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(r3a, text="My Comments", variable=v_show_comm, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 6))
         ttk.Checkbutton(r3a, text="Slide #", variable=v_show_cnt, command=lambda: refresh_summary_and_preview()).pack(side="left")
 
         for lbl_t, var_t in (
@@ -3221,6 +3242,7 @@ class App(ttk.Frame):
                 "group_norec_section": bool(v_group_norec.get()),
                 "show_date_author": bool(v_show_meta.get()),
                 "show_caption": bool(v_show_cap.get()),
+                "show_comments": bool(v_show_comm.get()),
                 "show_slide_counter": bool(v_show_cnt.get()),
                 "credits_header": v_header.get().strip(),
                 "intro_title": v_intro_t.get().strip(),
@@ -3246,6 +3268,11 @@ class App(ttk.Frame):
             gs = grid_lbl_to_val.get(v_grid.get(), 4)
             for idx, it in enumerate(items):
                 kind = str(it.get("kind") or "image")
+                raw_c = str(it.get("comment") or "").strip().replace("\n", " ")
+                if raw_c and not bool(it.get("show_comment_on_video", True)):
+                    comm_s = f"[Note] {raw_c}"
+                else:
+                    comm_s = raw_c
                 if kind == "card":
                     lay = "Section Card"
                     rec_s = "—"
@@ -3258,12 +3285,65 @@ class App(ttk.Frame):
                     day_s = str(it.get("day") or "")
                     auth_s = str(it.get("author") or "")
                     cap_s = str(it.get("caption") or os.path.basename(str(it.get("file") or it.get("abs_path") or "")))
-                tree.insert("", "end", iid=str(idx), values=(f"#{idx + 1}", lay, rec_s, day_s, auth_s, cap_s))
+                tree.insert("", "end", iid=str(idx), values=(f"#{idx + 1}", lay, rec_s, day_s, auth_s, cap_s, comm_s))
             if keep_indices:
                 valid = [str(i) for i in keep_indices if 0 <= i < len(items)]
                 if valid:
                     tree.selection_set(valid)
                     tree.see(valid[0])
+            load_inline_comment()
+            refresh_summary_and_preview()
+
+        def load_inline_comment() -> None:
+            idxs = selected_indices()
+            if not idxs or idxs[0] >= len(items):
+                active_comm_idx[0] = None
+                comm_target_var.set("Select an image or section card above to write a comment…")
+                comm_txt.delete("1.0", "end")
+                return
+            i = idxs[0]
+            active_comm_idx[0] = i
+            it = items[i]
+            lbl = (
+                f"Section Card #{i + 1}: {it.get('title') or 'Untitled'}"
+                if it.get("kind") == "card"
+                else f"Image #{i + 1}: {it.get('day') or ''} · {it.get('author') or 'Discord'}"
+            )
+            comm_target_var.set(f"{lbl}  (Ctrl+Enter to save & preview)")
+            v_item_show_comm.set(bool(it.get("show_comment_on_video", True)))
+            comm_txt.delete("1.0", "end")
+            if it.get("comment"):
+                comm_txt.insert("1.0", str(it.get("comment")))
+
+        def apply_inline_comment(save_disk: bool = True) -> None:
+            i = active_comm_idx[0]
+            if i is None or not (0 <= i < len(items)):
+                return
+            new_c = comm_txt.get("1.0", "end").strip()
+            new_show = bool(v_item_show_comm.get())
+            changed = (str(items[i].get("comment") or "").strip() != new_c) or (
+                bool(items[i].get("show_comment_on_video", True)) != new_show
+            )
+            items[i]["comment"] = new_c
+            items[i]["show_comment_on_video"] = new_show
+            if changed:
+                # Update just that row's My Comment column cleanly without resetting selection
+                vals = list(tree.item(str(i), "values"))
+                if len(vals) >= 7:
+                    vals[6] = (f"[Note] {new_c}" if (new_c and not new_show) else new_c).replace("\n", " ")
+                    tree.item(str(i), values=vals)
+                if save_disk:
+                    save_now()
+                refresh_summary_and_preview()
+
+        def clear_inline_comment() -> None:
+            comm_txt.delete("1.0", "end")
+            apply_inline_comment(save_disk=True)
+
+        def on_tree_select(_e=None) -> None:
+            # Auto-save any typed comment for the previously active row before switching
+            apply_inline_comment(save_disk=True)
+            load_inline_comment()
             refresh_summary_and_preview()
 
         def refresh_summary_and_preview(*_args) -> None:
@@ -3290,7 +3370,9 @@ class App(ttk.Frame):
                     sel_it = items[sel_idx]
                     sel_id = sel_it.get("id")
                     for sl in slides:
-                        if sl["type"] == "card" and sel_it.get("kind") == "card" and sl.get("title") == sel_it.get("title"):
+                        if sl["type"] == "card" and sel_it.get("kind") == "card" and (
+                            (sel_id and sl.get("id") == sel_id) or sl.get("title") == sel_it.get("title")
+                        ):
                             target_slide = sl
                             break
                         if any(x.get("id") == sel_id for x in (sl.get("items") or [])):
@@ -3351,13 +3433,18 @@ class App(ttk.Frame):
             vt = tk.StringVar(value="Moments Only Saved in Discord")
             vs = tk.StringVar(value="No recording — preserved by server screenshots")
             va = tk.BooleanVar(value=True)
+            vshow = tk.BooleanVar(value=True)
             f0 = ttk.Frame(dlg, padding=12); f0.pack(fill="both", expand=True)
             ttk.Label(f0, text="Card Title:").grid(row=0, column=0, sticky="w", pady=3)
-            ttk.Entry(f0, textvariable=vt, width=42).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=3)
+            ttk.Entry(f0, textvariable=vt, width=46).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=3)
             ttk.Label(f0, text="Subtitle:").grid(row=1, column=0, sticky="w", pady=3)
-            ttk.Entry(f0, textvariable=vs, width=42).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=3)
-            ttk.Checkbutton(f0, text="Amber 'NO RECORDING' highlight badge on card", variable=va).grid(row=2, column=0, columnspan=2, sticky="w", pady=6)
-            bf = ttk.Frame(f0); bf.grid(row=3, column=0, columnspan=2, sticky="e", pady=(6, 0))
+            ttk.Entry(f0, textvariable=vs, width=46).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=3)
+            ttk.Label(f0, text="Comment / Note:").grid(row=2, column=0, sticky="nw", pady=3)
+            ct = tk.Text(f0, height=3, width=46, wrap="word", font=("Segoe UI", 9))
+            ct.grid(row=2, column=1, sticky="ew", padx=(6, 0), pady=3)
+            ttk.Checkbutton(f0, text="Show comment on section card in video", variable=vshow).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 2))
+            ttk.Checkbutton(f0, text="Amber 'NO RECORDING' highlight badge on card", variable=va).grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 6))
+            bf = ttk.Frame(f0); bf.grid(row=5, column=0, columnspan=2, sticky="e", pady=(6, 0))
             def ok():
                 t = vt.get().strip()
                 if not t:
@@ -3369,6 +3456,8 @@ class App(ttk.Frame):
                     "kind": "card",
                     "title": t,
                     "subtitle": vs.get().strip(),
+                    "comment": ct.get("1.0", "end").strip(),
+                    "show_comment_on_video": bool(vshow.get()),
                     "accent": "norec" if va.get() else "section",
                 })
                 dlg.destroy()
@@ -3577,6 +3666,7 @@ class App(ttk.Frame):
             messagebox.showinfo(APP_NAME, f"Added End Credits Montage to '{tgt_act}' in your Master Plan!", parent=win)
 
         def start_render() -> None:
+            apply_inline_comment(save_disk=False)
             cur_s = collect_settings()
             save_now()
             out_p = v_out.get().strip()
@@ -3612,8 +3702,10 @@ class App(ttk.Frame):
 
         for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec):
             cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))
-        tree.bind("<<TreeviewSelect>>", refresh_summary_and_preview)
+        tree.bind("<<TreeviewSelect>>", on_tree_select)
         tree.bind("<Double-1>", lambda _e: toggle_solo())
+        comm_txt.bind("<Control-Return>", lambda _e: (apply_inline_comment(save_disk=True), "break")[1])
+        comm_txt.bind("<FocusOut>", lambda _e: apply_inline_comment(save_disk=True))
 
         rebuild_tree([0] if items else None)
 
