@@ -903,6 +903,145 @@ def _chunk_sort_key(cname: str) -> tuple[int, str]:
     return (10**9, cname)
 
 
+_CHUNK_CACHE_PER_FILE = 10000
+
+
+class _ChunkCacheMerger:
+    """Streams Flashback ``level_chunk_caches/<k>`` files from 1+ replays into one unified cache.
+
+    Flashback stores cached terrain chunks as big-endian ``int32 length + packet bytes``,
+    10,000 entries per file (``level_chunk_caches/0``, ``1``, ``2``, ...). Every subsequent
+    source replay gets an exact ``id_offset`` so ``flashback:action/level_chunk_cached``
+    indices inside its ``c*.flashback`` chunks resolve 1-to-1 with zero missing terrain!
+    """
+
+    def __init__(self, stage_dir: str):
+        self.cache_dir = os.path.join(stage_dir, "level_chunk_caches")
+        self.file_idx = 0
+        self.in_file = 0
+        self.total_entries = 0
+        self._fh = None
+
+    def _ensure_fh(self):
+        if self._fh is None:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            p = os.path.join(self.cache_dir, str(self.file_idx))
+            self._fh = open(p, "wb", buffering=1024 * 1024)
+        return self._fh
+
+    def append_from_zip(self, zin: zipfile.ZipFile) -> int:
+        """Append all ``level_chunk_caches/*`` entries from *zin*, returning this source's ``id_offset``."""
+        cache_names = sorted(
+            [n for n in zin.namelist() if n.startswith("level_chunk_caches/") and n.split("/", 1)[1].isdigit()],
+            key=lambda s: int(s.split("/", 1)[1]),
+        )
+        if not cache_names:
+            return 0
+        id_offset = self.total_entries
+        unpack_i = struct.Struct(">i").unpack
+        for cname in cache_names:
+            with zin.open(cname, "r") as rfh:
+                while True:
+                    hdr = rfh.read(4)
+                    if len(hdr) < 4:
+                        break
+                    plen = unpack_i(hdr)[0]
+                    if plen < 0 or plen > 64 * 1024 * 1024:
+                        break
+                    payload = rfh.read(plen)
+                    if len(payload) < plen:
+                        break
+                    fh = self._ensure_fh()
+                    fh.write(hdr)
+                    fh.write(payload)
+                    self.in_file += 1
+                    self.total_entries += 1
+                    if self.in_file >= _CHUNK_CACHE_PER_FILE:
+                        fh.close()
+                        self._fh = None
+                        self.file_idx += 1
+                        self.in_file = 0
+        return id_offset
+
+    def close(self) -> None:
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+
+
+def _copy_flashback_chunk_remapped(zin: zipfile.ZipFile, cname: str, out_path: str, id_offset: int) -> None:
+    """Copy a ``cN.flashback`` chunk, remapping ``flashback:action/level_chunk_cached`` VarInts by *id_offset*."""
+    if id_offset <= 0:
+        with zin.open(cname, "r") as rfh, open(out_path, "wb", buffering=1024 * 1024) as wfh:
+            shutil.copyfileobj(rfh, wfh, 1024 * 1024)
+        return
+
+    raw = memoryview(zin.read(cname))
+    n = len(raw)
+    if n < 12:
+        with open(out_path, "wb") as wfh:
+            wfh.write(raw)
+        return
+
+    pos = 4  # magic
+    n_act, pos = _read_varint_pos(raw, pos)
+    pal: list[str] = []
+    for _ in range(n_act):
+        slen, pos = _read_varint_pos(raw, pos)
+        pal.append(bytes(raw[pos:pos + slen]).decode("utf-8", "replace"))
+        pos += slen
+
+    if "flashback:action/level_chunk_cached" not in pal:
+        with open(out_path, "wb", buffering=1024 * 1024) as wfh:
+            wfh.write(raw)
+        return
+
+    act_cc = pal.index("flashback:action/level_chunk_cached")
+    act_cc_bytes = _encode_varint(act_cc)
+    header_end = pos
+    snap_len = struct.unpack_from(">I", raw, pos)[0]
+    snap_start = pos + 4
+    snap_end = min(n, snap_start + snap_len)
+    unpack_u32 = struct.Struct(">I").unpack_from
+    pack_u32 = struct.Struct(">I").pack
+
+    def _remap_slice(p_start: int, p_end: int) -> bytes:
+        out = bytearray()
+        copy_from = p_start
+        p = p_start
+        while p + 5 <= p_end:
+            rec_start = p
+            aid, p2 = _read_varint_pos(raw, p)
+            if p2 + 4 > p_end:
+                break
+            alen = unpack_u32(raw, p2)[0]
+            p_pay = p2 + 4
+            aend = p_pay + alen
+            if aend > p_end:
+                break
+            if aid == act_cc and alen >= 1:
+                if rec_start > copy_from:
+                    out.extend(raw[copy_from:rec_start])
+                old_id, _ = _read_varint_pos(raw, p_pay)
+                new_pay = _encode_varint(old_id + id_offset)
+                out.extend(act_cc_bytes)
+                out.extend(pack_u32(len(new_pay)))
+                out.extend(new_pay)
+                copy_from = aend
+            p = aend
+        if copy_from < p_end:
+            out.extend(raw[copy_from:p_end])
+        return bytes(out)
+
+    new_snap = _remap_slice(snap_start, snap_end)
+    new_body = _remap_slice(snap_end, n)
+    with open(out_path, "wb", buffering=1024 * 1024) as wfh:
+        wfh.write(raw[:header_end])
+        wfh.write(pack_u32(len(new_snap)))
+        wfh.write(new_snap)
+        wfh.write(new_body)
+
+
 def merge_replays_to_flashback(
     sources: list[str],
     dst_zip: str,
@@ -929,8 +1068,8 @@ def merge_replays_to_flashback(
     All original recordings are strictly read-only and never modified.
     """
     clean_sources = [os.path.abspath(s) for s in (sources or []) if s and os.path.isfile(s)]
-    if len(clean_sources) < 2:
-        raise ValueError("Select at least 2 existing recordings (.zip or .mcpr) to combine.")
+    if not clean_sources:
+        raise ValueError("Select at least 1 existing recording (.zip or .mcpr) to combine.")
     dst_abs = os.path.abspath(dst_zip)
     for s in clean_sources:
         if os.path.normcase(s) == os.path.normcase(dst_abs):
@@ -963,6 +1102,7 @@ def merge_replays_to_flashback(
         base_world: str = "Main_World"
         first_start_ms: int | None = None
         source_names: list[str] = []
+        cache_merger = _ChunkCacheMerger(stage)
 
         n_src = len(clean_sources)
         for si, src_path in enumerate(clean_sources):
@@ -1036,6 +1176,9 @@ def merge_replays_to_flashback(
                             int(mval.get("colour") or 0xFFCC33),
                         )
 
+                # Merge Flashback's level_chunk_caches/* and get exact ID offset for this recording!
+                chunk_id_offset = cache_merger.append_from_zip(zin)
+
                 part_ticks = 0
                 for ci_local, cname in enumerate(ordered_cnames):
                     cmeta = src_chunks.get(cname) or {}
@@ -1043,8 +1186,7 @@ def merge_replays_to_flashback(
                     force_snap = bool(cmeta.get("forcePlaySnapshot", False)) or (si > 0 and ci_local == 0)
                     out_cname = f"c{out_chunk_idx}.flashback"
                     out_cpath = os.path.join(stage, out_cname)
-                    with zin.open(cname, "r") as rfh, open(out_cpath, "wb", buffering=1024 * 1024) as wfh:
-                        shutil.copyfileobj(rfh, wfh, 1024 * 1024)
+                    _copy_flashback_chunk_remapped(zin, cname, out_cpath, chunk_id_offset)
                     chunks_meta[out_cname] = {
                         "duration": dur,
                         "forcePlaySnapshot": force_snap,
@@ -1063,6 +1205,7 @@ def merge_replays_to_flashback(
                 })
                 total_ticks += part_ticks
 
+        cache_merger.close()
         final_name = (display_name or f"Combined ({n_src} parts) — {source_names[0]}").strip()
         fb_meta = {
             "uuid": replay_uuid,
@@ -1111,11 +1254,17 @@ def merge_replays_to_flashback(
             "meta": fb_meta,
             "parts": len(seams),
             "seams": seams,
+            "part_start_ticks": [s["start_tick"] for s in seams],
+            "cached_chunks": cache_merger.total_entries,
             "chunk_count": len(chunks_meta),
             "total_ticks": fb_meta["total_ticks"],
             "duration_sec": round(fb_meta["total_ticks"] / 20.0, 2),
             "engine": engine,
         }
     finally:
+        try:
+            cache_merger.close()
+        except Exception:
+            pass
         shutil.rmtree(stage, ignore_errors=True)
         shutil.rmtree(conv_tmp, ignore_errors=True)
