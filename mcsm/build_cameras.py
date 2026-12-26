@@ -725,6 +725,7 @@ def build_fixed_camera_timelapse(
     adaptive_build_speed: bool = False,
     build_speed: float = 4.0,
     idle_speed: float = 30.0,
+    away_mode: str = "fast_forward",
     filter_to_builder: bool = True,
     open_after: bool = True,
     say=print,
@@ -767,6 +768,7 @@ def build_fixed_camera_timelapse(
         adaptive_build_speed=adaptive_build_speed,
         build_speed=build_speed,
         idle_speed=idle_speed,
+        away_mode=away_mode,
         soft_ramp=soft_ramp,
         say=say,
     )

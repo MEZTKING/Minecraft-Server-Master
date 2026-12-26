@@ -651,6 +651,7 @@ def build_multi_recording_area_timelapse(
     adaptive_build_speed: bool = False,
     build_speed: float = 4.0,
     idle_speed: float = 30.0,
+    away_mode: str = "fast_forward",   # "fast_forward" (no cuts, best for music), "none" (no cuts), or "cut"
     soft_ramp: bool = True,
     say: Callable[[str], None] = print,
 ) -> dict:
@@ -737,27 +738,31 @@ def build_multi_recording_area_timelapse(
                 else:
                     unified_build.append((ua, ub))
 
-    # Build True Cut List for every away break between/around active windows!
-    cuts_list: list[dict] = []
+    amode = str(away_mode or "fast_forward").strip().lower()
+    if amode not in ("fast_forward", "none", "cut"):
+        amode = "fast_forward"
+
+    # Find every away-from-base gap outside unified_active
+    away_gaps: list[tuple[int, int]] = []
     cursor = 0
     for ua, ub in unified_active:
         if ua - cursor >= 20:
-            cuts_list.append({
-                "id": uuid_mod.uuid4().hex[:8],
-                "start_tick": cursor,
-                "end_tick": ua,
-                "enabled": True,
-                "label": "Away break",
-            })
+            away_gaps.append((cursor, ua))
         cursor = max(cursor, ub)
     if total_ticks - cursor >= 20:
-        cuts_list.append({
-            "id": uuid_mod.uuid4().hex[:8],
-            "start_tick": cursor,
-            "end_tick": total_ticks,
-            "enabled": True,
-            "label": "Away tail",
-        })
+        away_gaps.append((cursor, total_ticks))
+
+    # Only write True Cut List when away_mode == "cut"; otherwise keep 0 cuts for continuous music!
+    cuts_list: list[dict] = []
+    if amode == "cut":
+        for gi, (ga, gb) in enumerate(away_gaps):
+            cuts_list.append({
+                "id": uuid_mod.uuid4().hex[:8],
+                "start_tick": ga,
+                "end_tick": gb,
+                "enabled": True,
+                "label": "Away tail" if (gi == len(away_gaps) - 1 and gb >= total_ticks - 20) else "Away break",
+            })
 
     # Compute exact timelapse output seconds for each active window
     if target_output_sec and target_output_sec >= 2.0 and total_active_sec > 0.1:
@@ -770,122 +775,155 @@ def build_multi_recording_area_timelapse(
     est_final_sec = 0.0
     build_raw_sec = 0.0
     idle_raw_sec = 0.0
+    away_out_sec = 0.0
     b_spd = max(1.0, float(build_speed or 4.0))
     i_spd = max(b_spd, float(idle_speed or 30.0))
 
-    if adaptive_build_speed:
-        # Split every active window into Slow Physical-Building (block placement) vs Fast Idle sub-segments!
-        prev_end = -10
-        seg_num = 0
-        for ua, ub in unified_active:
-            # Find building intervals inside [ua, ub]
+    # Assemble chronological sequence of (start_tick, end_tick, kind) where kind in {"away", "build", "idle", "active"}
+    timeline_segs: list[tuple[int, int, str]] = []
+    if amode in ("fast_forward", "none"):
+        for ga, gb in away_gaps:
+            timeline_segs.append((ga, gb, "away"))
+    for ua, ub in unified_active:
+        if adaptive_build_speed:
             in_builds: list[tuple[int, int]] = []
             for ba, bb in unified_build:
                 ca = max(ua, ba)
                 cb = min(ub, bb)
                 if cb - ca >= 20:
-                    if in_builds and ca - in_builds[-1][1] <= 120:  # absorb <= 6s idle flicker
+                    if in_builds and ca - in_builds[-1][1] <= 120:
                         in_builds[-1] = (in_builds[-1][0], max(in_builds[-1][1], cb))
                     else:
                         in_builds.append((ca, cb))
-            # Partition [ua, ub] into alternating ("idle" | "build") segments
-            raw_segs: list[tuple[int, int, str]] = []
             pos_t = ua
+            sub_segs: list[tuple[int, int, str]] = []
             for ba, bb in in_builds:
-                if ba - pos_t >= 40:  # >= 2s idle gap -> fast speed
-                    raw_segs.append((pos_t, ba, "idle"))
+                if ba - pos_t >= 40:
+                    sub_segs.append((pos_t, ba, "idle"))
                 else:
                     ba = pos_t
-                raw_segs.append((ba, bb, "build"))
+                sub_segs.append((ba, bb, "build"))
                 pos_t = bb
             if ub - pos_t >= 40:
-                raw_segs.append((pos_t, ub, "idle"))
-            elif raw_segs:
-                raw_segs[-1] = (raw_segs[-1][0], ub, raw_segs[-1][2])
+                sub_segs.append((pos_t, ub, "idle"))
+            elif sub_segs:
+                sub_segs[-1] = (sub_segs[-1][0], ub, sub_segs[-1][2])
             else:
-                raw_segs.append((ua, ub, "idle"))
+                sub_segs.append((ua, ub, "idle"))
+            timeline_segs.extend(sub_segs)
+        else:
+            timeline_segs.append((ua, ub, "active"))
 
-            for sa, sb, kind in raw_segs:
-                # Leave a 2-tick safety gap between adjacent Flashback timelapse spans so they never overlap!
-                sa_g = max(sa, prev_end + 2)
-                if sb - sa_g < 20:
-                    continue
-                seg_sec = (sb - sa_g) / 20.0
-                spd = b_spd if kind == "build" else i_spd
-                if kind == "build":
-                    build_raw_sec += seg_sec
-                else:
-                    idle_raw_sec += seg_sec
-                seg_num += 1
-                if spd <= 1.05:
-                    # Pure 1.0x real-time for physical building — no timelapse span needed!
-                    est_final_sec += seg_sec
-                    markers.append({
-                        "id": uuid_mod.uuid4().hex[:8],
-                        "tick": sa_g,
-                        "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s @ 1x real-time)",
-                        "category": "Build",
-                        "colour": "#22C55E",
-                        "note": f"Active block placement inside ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
-                    })
-                    prev_end = sb
-                    continue
+    timeline_segs.sort(key=lambda s: s[0])
+
+    prev_end = -10
+    seg_num = 0
+    for sa, sb, kind in timeline_segs:
+        # 2-tick safety gap between adjacent Flashback timelapse spans so they never overlap!
+        sa_g = max(sa, prev_end + 2)
+        if sb - sa_g < 20:
+            continue
+        seg_sec = (sb - sa_g) / 20.0
+        seg_num += 1
+
+        if kind == "away":
+            if amode == "fast_forward":
+                # Compress away breaks cleanly to ~1.0-2.0s ultra-fast sky sweep (0 cuts -> continuous music!)
+                out_sec = round(max(1.0, min(2.0, seg_sec / 180.0)), 2)
+                ff_spd = max(1.0, seg_sec / out_sec)
+            else:
+                spd = i_spd if adaptive_build_speed else eff_speed
                 out_sec = max(1.0, round(seg_sec / spd, 2))
-                est_final_sec += out_sec
-                soft_s = round(min(0.8, out_sec * 0.25), 2) if (soft_ramp and out_sec >= 3.5) else 0.0
-                tl_spans.append({
-                    "start_tick": sa_g,
-                    "end_tick": sb,
-                    "output_sec": out_sec,
-                    "soft_sec": soft_s,
-                })
-                prev_end = sb
-                if kind == "build":
-                    markers.append({
-                        "id": uuid_mod.uuid4().hex[:8],
-                        "tick": sa_g,
-                        "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {spd:.0f}x)",
-                        "category": "Build",
-                        "colour": "#22C55E",
-                        "note": "Slow speed while placing blocks",
-                    })
-                else:
-                    markers.append({
-                        "id": uuid_mod.uuid4().hex[:8],
-                        "tick": sa_g,
-                        "title": f"Not building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {spd:.0f}x)",
-                        "category": "Build",
-                        "colour": "#F59E0B",
-                        "note": "Fast speed while idle / not placing blocks",
-                    })
-        # Ensure at least one marker-span anchor exists if all building segments were 1x real-time
-        if not tl_spans and unified_active:
-            tl_spans.append({
-                "start_tick": unified_active[0][0],
-                "end_tick": min(unified_active[0][0] + 5, unified_active[-1][1]),
-                "output_sec": 1.0,
-                "soft_sec": 0.0,
-            })
-        eff_speed = round(max(1.0, total_active_sec / max(1.0, est_final_sec)), 1)
-    else:
-        for idx, (ua, ub) in enumerate(unified_active, 1):
-            span_sec = max(1.0, (ub - ua) / 20.0)
-            out_sec = max(1.0, round(span_sec / eff_speed, 2))
+                ff_spd = spd
+            away_out_sec += out_sec
             est_final_sec += out_sec
             tl_spans.append({
-                "start_tick": ua,
-                "end_tick": ub,
+                "start_tick": sa_g,
+                "end_tick": sb,
+                "output_sec": out_sec,
+                "soft_sec": 0.0,
+            })
+            prev_end = sb
+            markers.append({
+                "id": uuid_mod.uuid4().hex[:8],
+                "tick": sa_g,
+                "title": f"Away fast-forward ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.1f}s @ {ff_spd:.0f}x)",
+                "category": "Build",
+                "colour": "#94A3B8",
+                "note": "No cut — continuous timeline for seamless music!",
+            })
+            continue
+
+        if kind == "build":
+            build_raw_sec += seg_sec
+            if b_spd <= 1.05:
+                est_final_sec += seg_sec
+                markers.append({
+                    "id": uuid_mod.uuid4().hex[:8],
+                    "tick": sa_g,
+                    "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s @ 1x real-time)",
+                    "category": "Build",
+                    "colour": "#22C55E",
+                    "note": f"Active block placement inside ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
+                })
+                prev_end = sb
+                continue
+            out_sec = max(1.0, round(seg_sec / b_spd, 2))
+            est_final_sec += out_sec
+            soft_s = round(min(0.8, out_sec * 0.25), 2) if (soft_ramp and out_sec >= 3.5) else 0.0
+            tl_spans.append({"start_tick": sa_g, "end_tick": sb, "output_sec": out_sec, "soft_sec": soft_s})
+            prev_end = sb
+            markers.append({
+                "id": uuid_mod.uuid4().hex[:8],
+                "tick": sa_g,
+                "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {b_spd:.0f}x)",
+                "category": "Build",
+                "colour": "#22C55E",
+                "note": "Slow speed while placing blocks",
+            })
+        elif kind == "idle":
+            idle_raw_sec += seg_sec
+            out_sec = max(1.0, round(seg_sec / i_spd, 2))
+            est_final_sec += out_sec
+            soft_s = round(min(0.8, out_sec * 0.25), 2) if (soft_ramp and out_sec >= 3.5) else 0.0
+            tl_spans.append({"start_tick": sa_g, "end_tick": sb, "output_sec": out_sec, "soft_sec": soft_s})
+            prev_end = sb
+            markers.append({
+                "id": uuid_mod.uuid4().hex[:8],
+                "tick": sa_g,
+                "title": f"Not building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {i_spd:.0f}x)",
+                "category": "Build",
+                "colour": "#F59E0B",
+                "note": "Fast speed while idle / not placing blocks",
+            })
+        else:  # "active" (non-adaptive)
+            out_sec = max(1.0, round(seg_sec / eff_speed, 2))
+            est_final_sec += out_sec
+            tl_spans.append({
+                "start_tick": sa_g,
+                "end_tick": sb,
                 "output_sec": out_sec,
                 "soft_sec": 1.2 if (soft_ramp and out_sec >= 5.0) else 0.0,
             })
+            prev_end = sb
             markers.append({
                 "id": uuid_mod.uuid4().hex[:8],
-                "tick": ua,
-                "title": f"Build Window #{idx} ({int(span_sec // 60)}m {int(span_sec % 60):02d}s -> {out_sec:.0f}s)",
+                "tick": sa_g,
+                "title": f"Build Window #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s)",
                 "category": "Build",
                 "colour": "#33CCFF",
                 "note": f"Area ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
             })
+
+    if not tl_spans and unified_active:
+        tl_spans.append({
+            "start_tick": unified_active[0][0],
+            "end_tick": min(unified_active[0][0] + 5, unified_active[-1][1]),
+            "output_sec": 1.0,
+            "soft_sec": 0.0,
+        })
+    if adaptive_build_speed:
+        eff_speed = round(max(1.0, total_active_sec / max(1.0, est_final_sec)), 1)
 
     # Write MCSM sidecar with True Cut List + auto-applied Timelapse & Camera plan!
     doc = fbpanel.read_panel(flashback_dir, uid)
@@ -932,6 +970,8 @@ def build_multi_recording_area_timelapse(
         "recordings_skipped": len(source_paths) - len(active_paths),
         "active_windows": len(tl_spans),
         "breaks_cut": len(cuts_list),
+        "away_mode": amode,
+        "away_out_sec": round(away_out_sec, 1),
         "active_sec": round(total_active_sec, 1),
         "build_sec": round(build_raw_sec, 1),
         "idle_sec": round(idle_raw_sec, 1),

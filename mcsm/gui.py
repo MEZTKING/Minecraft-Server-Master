@@ -7548,9 +7548,19 @@ class App(ttk.Frame):
         ttk.Label(adapt_row, text="Not building:").pack(side="left", padx=(0, 2))
         ttk.Entry(adapt_row, textvariable=ispd_var, width=5).pack(side="left")
 
-        ttk.Label(cfg_f, text="Target Instance:").grid(row=6, column=0, sticky="w", padx=(0, 4), pady=2)
-        ttk.Combobox(cfg_f, textvariable=inst_var, values=inst_labels, state="readonly", width=36).grid(
+        ttk.Label(cfg_f, text="Away breaks:").grid(row=6, column=0, sticky="w", padx=(0, 4), pady=2)
+        away_opts = [
+            ("🚀 Fast-forward away (no cuts — best for music!)", "fast_forward"),
+            ("🚫 No cuts / keep full timeline (music-friendly)", "none"),
+            ("✂ Auto-cut away breaks (True Cut List)", "cut"),
+        ]
+        away_var = tk.StringVar(value=away_opts[0][0])
+        ttk.Combobox(cfg_f, textvariable=away_var, values=[o[0] for o in away_opts], state="readonly", width=44).grid(
             row=6, column=1, columnspan=5, sticky="w", pady=2)
+
+        ttk.Label(cfg_f, text="Target Instance:").grid(row=7, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Combobox(cfg_f, textvariable=inst_var, values=inst_labels, state="readonly", width=36).grid(
+            row=7, column=1, columnspan=5, sticky="w", pady=2)
 
         def _build():
             if not items:
@@ -7580,7 +7590,7 @@ class App(ttk.Frame):
             paths = [x["path"] for x in items]
             disp = name_var.get().strip() or f"Area Timelapse ({int(round(cx))}, {int(round(cz))})"
             use_adapt = bool(adapt_var.get())
-            win.destroy()
+            amode = dict(away_opts).get(away_var.get(), "fast_forward")
 
             def job(_data):
                 return areatimelapse.build_multi_recording_area_timelapse(
@@ -7594,6 +7604,7 @@ class App(ttk.Frame):
                     adaptive_build_speed=use_adapt,
                     build_speed=b_spd,
                     idle_speed=i_spd,
+                    away_mode=amode,
                     soft_ramp=soft_var.get(),
                     say=print,
                 )
@@ -7606,15 +7617,22 @@ class App(ttk.Frame):
                     f"{res.get('idle_sec', 0) / 60:.1f}m not building @ {res.get('idle_speed', 30):.0f}x\n"
                     if res.get("adaptive_build_speed") else ""
                 )
+                away_line = (
+                    f"Away breaks: {res['breaks_cut']} auto-cut(s) (True Cut List)\n"
+                    if res.get("away_mode") == "cut"
+                    else f"Away breaks: 0 cuts (continuous music-ready timeline; away compressed to ~{res.get('away_out_sec', 0):.1f}s)\n"
+                )
+                if win.winfo_exists():
+                    win.destroy()
                 messagebox.showinfo(
                     APP_NAME,
                     f"Smart Area Timelapse created!\n\n"
                     f"Replay: {res['name']}\n"
                     f"Active recordings used: {res['recordings_used']} (skipped {res['recordings_skipped']} empty)\n"
-                    f"Timelapse spans: {res['active_windows']}  ·  Away breaks auto-cut: {res['breaks_cut']}\n"
-                    f"{adapt_line}"
+                    f"Timelapse spans: {res['active_windows']}\n"
+                    f"{away_line}{adapt_line}"
                     f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n\n"
-                    f"Open it in Flashback Studio — mcsm-link will automatically apply the timelapses, cuts & overhead camera!",
+                    f"Open it in Flashback Studio — mcsm-link will automatically apply the timelapses & overhead camera!",
                 )
 
             self._run(f"Building Smart Area Timelapse ({len(paths)} rec)…", job, done)
@@ -8011,13 +8029,23 @@ class App(ttk.Frame):
         bbar = ttk.Frame(rec_lf)
         bbar.grid(row=6, column=0, sticky="ew")
 
-        ttk.Label(bbar, text="Target Output (s):").pack(side="left", padx=(0, 3))
-        ent_out = ttk.Entry(bbar, textvariable=v_out_sec, width=6)
-        ent_out.pack(side="left", padx=(0, 8))
-        ttk.Label(bbar, text="Skip break > (s):").pack(side="left", padx=(0, 3))
-        ttk.Entry(bbar, textvariable=v_gap_sec, width=5).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(bbar, text="Soft ramp", variable=v_soft).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(bbar, text="Open in Flashback", variable=v_open_after).pack(side="left", padx=(0, 8))
+        bc_away_opts = [
+            ("🚀 Fast-forward away (no cuts — best for music)", "fast_forward"),
+            ("🚫 No cuts / full timeline (music-friendly)", "none"),
+            ("✂ Auto-cut away breaks (True Cut List)", "cut"),
+        ]
+        v_away_mode = tk.StringVar(value=bc_away_opts[0][0])
+
+        ttk.Label(bbar, text="Away:").pack(side="left", padx=(0, 3))
+        ttk.Combobox(bbar, textvariable=v_away_mode, values=[o[0] for o in bc_away_opts],
+                     state="readonly", width=36).pack(side="left", padx=(0, 8))
+        ttk.Label(bbar, text="Out (s):").pack(side="left", padx=(0, 3))
+        ent_out = ttk.Entry(bbar, textvariable=v_out_sec, width=5)
+        ent_out.pack(side="left", padx=(0, 6))
+        ttk.Label(bbar, text="Gap (s):").pack(side="left", padx=(0, 3))
+        ttk.Entry(bbar, textvariable=v_gap_sec, width=4).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(bbar, text="Soft ramp", variable=v_soft).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(bbar, text="Open in Flashback", variable=v_open_after).pack(side="left", padx=(0, 6))
 
         def _sync_speed_mode() -> None:
             on = bool(v_adaptive.get())
@@ -8729,6 +8757,7 @@ class App(ttk.Frame):
             b_snap = _copy.deepcopy(_cur_build())
             soft = bool(v_soft.get())
             use_adapt = bool(v_adaptive.get())
+            amode = dict(bc_away_opts).get(v_away_mode.get(), "fast_forward")
             builder_only = bool(v_builder_only.get())
             open_after = bool(v_open_after.get())
 
@@ -8741,6 +8770,7 @@ class App(ttk.Frame):
                     adaptive_build_speed=use_adapt,
                     build_speed=b_spd,
                     idle_speed=i_spd,
+                    away_mode=amode,
                     filter_to_builder=builder_only,
                     open_after=open_after,
                     say=print,
@@ -8755,13 +8785,18 @@ class App(ttk.Frame):
                     f"{res.get('idle_sec', 0) / 60:.1f}m not building @ {res.get('idle_speed', 30):.0f}x\n"
                     if res.get("adaptive_build_speed") else ""
                 )
+                away_line = (
+                    f"Away breaks: {res['breaks_cut']} auto-cut(s) (True Cut List)\n"
+                    if res.get("away_mode") == "cut"
+                    else f"Away breaks: 0 cuts (continuous music-ready timeline; away compressed to ~{res.get('away_out_sec', 0):.1f}s)\n"
+                )
                 messagebox.showinfo(
                     APP_NAME,
                     f"Fixed-Camera Build Timelapse created!\n\n"
                     f"Replay: {res['name']}\n"
                     f"Active recordings merged: {res['recordings_used']} (skipped {res['recordings_skipped']} away)\n"
-                    f"Timelapse spans: {res['active_windows']}  ·  Away breaks cut: {res['breaks_cut']}\n"
-                    f"{adapt_line}"
+                    f"Timelapse spans: {res['active_windows']}\n"
+                    f"{away_line}{adapt_line}"
                     f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n"
                     + (f"\n{open_msg}" if open_msg else ""),
                     parent=win,
@@ -14876,22 +14911,104 @@ class App(ttk.Frame):
             b.configure(state="disabled" if busy or (needs_data and self.data is None) else "normal")
         self.root.configure(cursor="watch" if busy else "")
 
+    def _open_toplevel_windows(self) -> list[tk.Toplevel]:
+        """Return every currently alive real popup window (skipping tooltips/dropdowns)."""
+        out: list[tk.Toplevel] = []
+        seen: set[int] = set()
+
+        def _collect(parent):
+            try:
+                kids = parent.winfo_children()
+            except tk.TclError:
+                return
+            for c in kids:
+                if isinstance(c, tk.Toplevel):
+                    try:
+                        if c.winfo_exists() and c.winfo_class() == "Toplevel" and not c.overrideredirect():
+                            if id(c) not in seen:
+                                seen.add(id(c))
+                                out.append(c)
+                    except tk.TclError:
+                        pass
+                _collect(c)
+
+        _collect(self.root)
+        return out
+
+    def _ensure_popup_job_bar(self, win: tk.Toplevel) -> dict | None:
+        """Create (once) an overlay loading bar + % + Cancel strip anchored to the bottom of *win*."""
+        bar_info = getattr(win, "_mcsm_job_bar", None)
+        if bar_info is not None:
+            try:
+                if bar_info["frame"].winfo_exists():
+                    return bar_info
+            except tk.TclError:
+                pass
+        try:
+            dark = getattr(self, "dark_mode", False)
+            bg = "#161f2e" if dark else "#e8f0fe"
+            fg = "#e6edf3" if dark else "#1e293b"
+            brd = "#38bdf8" if dark else "#2563eb"
+            frm = tk.Frame(win, bg=bg, highlightbackground=brd, highlightthickness=1, padx=10, pady=6)
+            frm.columnconfigure(1, weight=1)
+            txt_var = tk.StringVar(value="")
+            pct_var = tk.StringVar(value="")
+            lbl = tk.Label(frm, textvariable=txt_var, bg=bg, fg=fg, font=("Segoe UI", 9, "bold"), anchor="w")
+            lbl.grid(row=0, column=0, sticky="w", padx=(0, 10))
+            pbar = ttk.Progressbar(frm, mode="indeterminate", length=220)
+            pbar.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+            pct_lbl = tk.Label(frm, textvariable=pct_var, bg=bg, fg=brd, font=("Segoe UI", 9, "bold"), width=5, anchor="e")
+            pct_lbl.grid(row=0, column=2, sticky="e", padx=(0, 8))
+            cbtn = ttk.Button(frm, text="⏹ Cancel", command=self._cancel_job)
+            cbtn.grid(row=0, column=3, sticky="e")
+            bar_info = {"win": win, "frame": frm, "text": txt_var, "pct": pct_var, "bar": pbar, "cancel": cbtn}
+            win._mcsm_job_bar = bar_info
+            return bar_info
+        except tk.TclError:
+            return None
+
     def _show_job(self, title: str | None) -> None:
-        """Show the loading bar for a job (*title*), or hide it (None)."""
+        """Show the loading bar for a job (*title*) on BOTH the main app and every open popup, or hide it (None)."""
         if title is None:
             self.job_bar.stop()
             self.job_frame.grid_remove()
+            for w in self._open_toplevel_windows():
+                info = getattr(w, "_mcsm_job_bar", None)
+                if info:
+                    try:
+                        info["bar"].stop()
+                        info["frame"].place_forget()
+                        w.configure(cursor="")
+                    except tk.TclError:
+                        pass
             return
         self.job_text.set(title + "…")
         self.job_bar.configure(mode="indeterminate", value=0)
         self.job_bar.start(12)
         self.job_cancel.configure(state="normal", text="Cancel")
         self.job_frame.grid()
+        for w in self._open_toplevel_windows():
+            info = self._ensure_popup_job_bar(w)
+            if info:
+                try:
+                    info["text"].set(title + "…")
+                    info["pct"].set("")
+                    info["bar"].configure(mode="indeterminate", value=0)
+                    info["bar"].start(12)
+                    info["cancel"].configure(state="normal", text="⏹ Cancel")
+                    info["frame"].place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
+                    info["frame"].lift()
+                    w.configure(cursor="watch")
+                except tk.TclError:
+                    pass
 
     def _job_progress(self, done, total, text) -> None:
         if text:
             self.job_text.set(text)
+        pct_str = ""
         if total:
+            pct = max(0, min(100, int(round(100.0 * float(done or 0) / float(total)))))
+            pct_str = f"{pct}%"
             if str(self.job_bar.cget("mode")) != "determinate":
                 self.job_bar.stop()
                 self.job_bar.configure(mode="determinate")
@@ -14900,11 +15017,46 @@ class App(ttk.Frame):
             self.job_bar.configure(mode="indeterminate", value=0)
             self.job_bar.start(12)
 
+        for w in self._open_toplevel_windows():
+            info = getattr(w, "_mcsm_job_bar", None)
+            if info is None and self.job is not None:
+                info = self._ensure_popup_job_bar(w)
+                if info:
+                    try:
+                        info["frame"].place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
+                        info["frame"].lift()
+                    except tk.TclError:
+                        pass
+            if not info:
+                continue
+            try:
+                if text:
+                    info["text"].set(text)
+                info["pct"].set(pct_str)
+                if total:
+                    if str(info["bar"].cget("mode")) != "determinate":
+                        info["bar"].stop()
+                        info["bar"].configure(mode="determinate")
+                    info["bar"].configure(maximum=total, value=min(done or 0, total))
+                elif str(info["bar"].cget("mode")) != "indeterminate":
+                    info["bar"].configure(mode="indeterminate", value=0)
+                    info["bar"].start(12)
+            except tk.TclError:
+                pass
+
     def _cancel_job(self) -> None:
         if self.job is not None:
             self.job.cancel()
             self.job_text.set("Cancelling… (stopping process immediately)")
             self.job_cancel.configure(state="disabled")
+            for w in self._open_toplevel_windows():
+                info = getattr(w, "_mcsm_job_bar", None)
+                if info:
+                    try:
+                        info["text"].set("Cancelling… (stopping process immediately)")
+                        info["cancel"].configure(state="disabled")
+                    except tk.TclError:
+                        pass
 
     def _poll(self) -> None:
         try:
