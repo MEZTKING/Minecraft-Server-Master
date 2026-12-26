@@ -1048,6 +1048,25 @@ class DiscordTimelineServer:
             pass
         _ = offline_path
 
+    def _serve_live_html(self) -> bytes:
+        """Return live HTML with the freshest saved picks always injected so browser F5 never loses progress."""
+        html_txt = self._live_html
+        try:
+            from . import credits_montage as cm_mod
+            fresh_picks = cm_mod.load_picks(self.world_dir).get("items") or []
+            marker = '"credits_picks": '
+            idx = html_txt.rfind(marker)
+            if idx != -1:
+                arr_start = idx + len(marker)
+                # Find matching end of JSON array before "};"
+                end_obj = html_txt.find("};\nconst state =", arr_start)
+                if end_obj != -1:
+                    fresh_json = json.dumps(fresh_picks, ensure_ascii=False).replace("</", "<\\/")
+                    html_txt = html_txt[:arr_start] + fresh_json + html_txt[end_obj:]
+        except Exception:
+            pass
+        return html_txt.encode("utf-8")
+
     def start(self) -> str:
         if self._httpd is not None:
             self.rebuild(self.data)
@@ -1072,9 +1091,10 @@ class DiscordTimelineServer:
                 parsed = urllib.parse.urlparse(self.path)
                 p = urllib.parse.unquote(parsed.path)
                 if p in ("/", "/timeline.html"):
-                    raw = srv._live_html.encode("utf-8")
+                    raw = srv._serve_live_html()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
@@ -1155,7 +1175,7 @@ class DiscordTimelineServer:
                     from . import credits_montage as cm_mod
                     items = list(body.get("items") or [])
                     cm_mod.save_picks(srv.world_dir, items)
-                    self._send_json(200, {"ok": True, "count": len(items), "message": f"Saved {len(items)} End Credits pick(s)."})
+                    self._send_json(200, {"ok": True, "count": len(items), "message": f"Saved {len(items)} Discord Timeline Picker item(s)."})
                     return
 
                 if self.path == "/api/open-credits-studio":
@@ -1165,11 +1185,11 @@ class DiscordTimelineServer:
                     if srv.on_open_credits is not None:
                         try:
                             srv.on_open_credits()
-                            self._send_json(200, {"ok": True, "message": "Opened End Credits Montage Studio in MCSM!"})
+                            self._send_json(200, {"ok": True, "message": "Opened Discord Timeline Picker & End Credits Studio in MCSM!"})
                         except Exception as exc:
                             self._send_json(500, {"ok": False, "error": str(exc)})
                     else:
-                        self._send_json(200, {"ok": True, "message": "Picks saved! Open MCSM -> Extra / Niche -> End Credits Montage to customize & render."})
+                        self._send_json(200, {"ok": True, "message": "Picks saved! Open MCSM -> Extra / Niche -> Discord Timeline Picker & Credits to customize & render."})
                     return
 
                 if self.path == "/api/reveal-recording":
@@ -1535,7 +1555,7 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
     <button id="b-near" title="Show only posts made within ±2 hours of a live Minecraft server event">Near server event</button>
     <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; recordings beside Discord posts">Show server &amp; recs</button>
     <input type="search" id="f-q" placeholder="Search Discord texts, captions, authors, filenames, or server events…" />
-    <button id="b-credits" title="Toggle End Credits Screenshot Picker overlay on every thumbnail">🎬 Credits Picker</button>
+    <button id="b-credits" title="Toggle Discord Timeline Picker overlay on every screenshot (auto-saved between sessions)">🎬 Discord Timeline Picker</button>
     <button id="b-theme" title="Toggle Dark / Light mode">☀ Light</button>
   </div>
   <div class="minimap" id="minimap"></div>
@@ -1544,10 +1564,11 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
 <div id="credits-bar">
   <div class="cb-info" id="cb-info"></div>
   <div class="cb-btns">
-    <button id="cb-pick-vis" title="Add all currently visible screenshots (non-GIF) to your End Credits list">+ Pick Visible</button>
+    <button id="cb-pick-vis" title="Add all currently visible screenshots (non-GIF) to Discord Timeline Picker">+ Pick Visible</button>
     <button id="cb-pick-norec" title="Add all visible screenshots from No-Recording days">+ Pick Visible No-Rec</button>
-    <button id="cb-clear" title="Clear all End Credits picks">Clear</button>
-    <button id="cb-open" class="cb-primary" title="Save picks and open the End Credits Montage Studio in MCSM to arrange grids/solo highlights &amp; render MP4">🎬 Open End Credits Studio</button>
+    <button id="cb-export" title="Download a backup JSON copy of your picks &amp; comments">⬇ Backup</button>
+    <button id="cb-clear" title="Clear all picked screenshots (a safety backup is kept on disk)">Clear</button>
+    <button id="cb-open" class="cb-primary" title="Save picks and open Discord Timeline Picker &amp; End Credits Studio in MCSM">🎬 Open Picker &amp; Credits Studio</button>
   </div>
 </div>
 <div id="toast"></div>
@@ -1574,32 +1595,110 @@ let currentSvByDay = new Map();
 let lbIdx = 0;
 let toastTimer = null;
 
-// End Credits Screenshot Picker state (ordered Map: id -> pickItem)
+// Discord Timeline Picker state (ordered Map: id -> pickItem, persisted to BOTH MCSM disk & localStorage!)
+const LS_PICKS_KEY = "mcsm_timeline_picker_v1_" + (DATA.world_name || "default");
 const creditsPicks = new Map();
-for (const it of (DATA.credits_picks || [])) {
-  if (it && it.id) creditsPicks.set(it.id, it);
-}
+let saveStatusText = "";
 let savePicksTimer = null;
+
+function loadPicksFromLocalStorage() {
+  try {
+    const raw = localStorage.getItem(LS_PICKS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.items)) return parsed;
+  } catch (e) {}
+  return null;
+}
+
+function writePicksToLocalStorage() {
+  try {
+    localStorage.setItem(LS_PICKS_KEY, JSON.stringify({ updated_ms: Date.now(), items: creditsItemsArray() }));
+  } catch (e) {}
+}
+
+function hydratePicksList(list) {
+  creditsPicks.clear();
+  for (const it of (list || [])) {
+    if (it && it.id) creditsPicks.set(it.id, it);
+  }
+}
+
+// Initial hydration: start from server-injected picks, or recover from localStorage when opened offline
+hydratePicksList(DATA.credits_picks || []);
+const _lsInit = loadPicksFromLocalStorage();
+if (!DATA.live && _lsInit && _lsInit.items.length) {
+  hydratePicksList(_lsInit.items);
+} else if (DATA.live && creditsPicks.size === 0 && _lsInit && _lsInit.items.length) {
+  // Recover any offline browser picks seamlessly into MCSM disk store!
+  hydratePicksList(_lsInit.items);
+  setTimeout(() => syncPicksToServer(true), 250);
+}
+
+// Always pull freshest picks from MCSM disk on load (survives browser F5, MCSM studio edits & restarts!)
+async function fetchFreshPicksFromServer() {
+  if (!DATA.live) return;
+  try {
+    const r = await fetch("/api/credits-picks", { cache: "no-store" });
+    const j = await r.json();
+    if (j && j.ok && Array.isArray(j.items)) {
+      if (j.items.length > 0 || creditsPicks.size === 0) {
+        hydratePicksList(j.items);
+        writePicksToLocalStorage();
+        saveStatusText = "● Saved";
+        renderDays();
+        updateCreditsBar();
+      }
+    }
+  } catch (e) {}
+}
 
 function creditsItemsArray() {
   return [...creditsPicks.values()];
 }
 
 async function syncPicksToServer(immediate = false) {
+  writePicksToLocalStorage();
+  saveStatusText = DATA.live ? "Saving…" : "● Saved in browser";
+  updateCreditsBar();
   const send = async () => {
     if (!DATA.live) return;
     try {
-      await fetch("/api/credits-picks", {
+      const r = await fetch("/api/credits-picks", {
         method: "POST",
+        keepalive: true,
+        headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
+        body: JSON.stringify({ items: creditsItemsArray() })
+      });
+      if (r.ok) {
+        saveStatusText = "● Saved";
+        updateCreditsBar();
+      }
+    } catch (e) {
+      saveStatusText = "● Saved locally";
+      updateCreditsBar();
+    }
+  };
+  if (savePicksTimer) clearTimeout(savePicksTimer);
+  if (immediate) await send();
+  else savePicksTimer = setTimeout(send, 250);
+}
+
+window.addEventListener("beforeunload", () => {
+  writePicksToLocalStorage();
+  if (DATA.live && savePicksTimer) {
+    clearTimeout(savePicksTimer);
+    savePicksTimer = null;
+    try {
+      fetch("/api/credits-picks", {
+        method: "POST",
+        keepalive: true,
         headers: { "Content-Type": "application/json", "X-MCSM-Token": DATA.live_token },
         body: JSON.stringify({ items: creditsItemsArray() })
       });
     } catch (e) {}
-  };
-  if (savePicksTimer) clearTimeout(savePicksTimer);
-  if (immediate) await send();
-  else savePicksTimer = setTimeout(send, 350);
-}
+  }
+});
 
 function updateCreditsBar() {
   const bar = document.getElementById("credits-bar");
@@ -1607,18 +1706,21 @@ function updateCreditsBar() {
   if (!bar || !info) return;
   const items = creditsItemsArray();
   const imgs = items.filter(x => (x.kind || "image") === "image");
-  const show = state.pickMode || imgs.length > 0;
+  const cards = items.filter(x => x.kind === "card");
+  const show = state.pickMode || items.length > 0;
   bar.classList.toggle("show", show);
   document.body.classList.toggle("has-credits-bar", show);
   const norec = imgs.filter(x => !x.has_rec).length;
   const solos = imgs.filter(x => x.layout === "solo").length;
+  const noted = items.filter(x => x.comment && x.comment.trim()).length;
   const grids = imgs.length - solos;
   const gridBatches = Math.ceil(grids / 4);
-  const estSec = Math.round(solos * 6.4 + gridBatches * 5.8 + (imgs.length ? 11 : 0));
+  const estSec = Math.round(solos * 6.4 + gridBatches * 5.8 + cards.length * 5.4 + (imgs.length ? 11 : 0));
   const mm = Math.floor(estSec / 60), ss = String(estSec % 60).padStart(2, "0");
-  info.innerHTML = imgs.length
-    ? `<b>🎬 End Credits: ${imgs.length} picked</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"} · ~${mm}:${ss})</span>`
-    : `<b>🎬 End Credits Picker active</b> <span>Click <b>+ Pick</b> on any screenshot (or <b>★</b> to spotlight alone as a highlight).</span>`;
+  const savedBadge = saveStatusText ? `<span style="color:var(--accent2);font-size:12px">${esc(saveStatusText)}</span>` : "";
+  info.innerHTML = items.length
+    ? `<b>🎬 Discord Timeline Picker: ${imgs.length} picked${cards.length ? ` + ${cards.length} card${cards.length===1?"":"s"}` : ""}</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"}${noted ? ` · ${noted} ✎` : ""} · ~${mm}:${ss})</span> ${savedBadge}`
+    : `<b>🎬 Discord Timeline Picker active</b> <span>Click <b>+ Pick</b> on any screenshot, <b>★</b> for Solo highlight, or <b>✎</b> to add a comment — saved automatically between sessions.</span>`;
 }
 
 function makePickFromGallery(gIdx, layout = "grid") {
@@ -1928,16 +2030,26 @@ function initFilters() {
   };
   document.getElementById("cb-pick-vis").onclick = () => pickVisibleImages(false);
   document.getElementById("cb-pick-norec").onclick = () => pickVisibleImages(true);
+  document.getElementById("cb-export").onclick = () => {
+    const blob = new Blob([JSON.stringify({ version: 1, items: creditsItemsArray() }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "discord_timeline_picker_backup.json";
+    a.click();
+    showToast("Downloaded backup of your Discord Timeline Picker list!");
+  };
   document.getElementById("cb-clear").onclick = () => {
     if (!creditsPicks.size) return;
+    if (!window.confirm(`Clear all ${creditsPicks.size} picked item(s) from Discord Timeline Picker?`)) return;
     creditsPicks.clear();
     renderDays();
     updateCreditsBar();
     syncPicksToServer(true);
-    showToast("Cleared End Credits picks.");
+    showToast("Cleared Discord Timeline Picker (safety backup kept on disk).");
   };
   document.getElementById("cb-open").onclick = openCreditsStudio;
   updateCreditsBar();
+  fetchFreshPicksFromServer();
   document.getElementById("b-theme").onclick = e => {
     const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", cur);

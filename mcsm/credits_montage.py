@@ -115,20 +115,28 @@ def load_picks(world_dir: str, *, world_name: str = "") -> dict[str, Any]:
 
 
 def save_picks(world_dir: str, items: list[dict[str, Any]], settings: dict[str, Any] | None = None) -> str:
-    """Persist End Credits picks & settings atomically into ``<world>/discord/credits_picks.json``."""
+    """Persist Discord Timeline Picker & End Credits picks atomically (with rolling backup)."""
     wdir = dt_mod.resolve_world_dir(world_dir)
     cur = load_picks(wdir)
     merged_settings = dict(cur["settings"])
     if isinstance(settings, dict):
         merged_settings.update(settings)
+    new_items = list(items or [])
+    p = picks_path(wdir)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    # Keep a safety backup whenever a populated list is shrunk or cleared so progress is never lost
+    old_items = list(cur.get("items") or [])
+    if os.path.isfile(p) and len(old_items) >= 3 and len(new_items) < len(old_items):
+        try:
+            shutil.copy2(p, p + ".backup.json")
+        except OSError:
+            pass
     out = {
         "version": 1,
         "updated_utc": datetime.now(timezone.utc).isoformat(),
         "settings": merged_settings,
-        "items": list(items or []),
+        "items": new_items,
     }
-    p = picks_path(wdir)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
     part = p + ".part"
     with open(part, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, ensure_ascii=False)

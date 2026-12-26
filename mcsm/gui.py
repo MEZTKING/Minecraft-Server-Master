@@ -2681,7 +2681,7 @@ class App(ttk.Frame):
         ttk.Button(r5, text="Import Discord JSON…", command=self._discord_import_json).pack(side="left", padx=(0, 6))
         ttk.Button(r5, text="Import screenshot folder…", command=self._discord_import_folder).pack(side="left", padx=(0, 6))
         ttk.Button(r5, text="Open Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 6))
-        ttk.Button(r5, text="🎬 End Credits Montage…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 12))
+        ttk.Button(r5, text="🎬 Discord Timeline Picker…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 12))
         self.discord_summary_var = tk.StringVar(value="No Discord messages imported yet.")
         ttk.Label(r5, textvariable=self.discord_summary_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -2969,7 +2969,7 @@ class App(ttk.Frame):
 
         win = tk.Toplevel(self.root)
         self._credits_studio_win = win
-        win.title(f"End Credits Screenshot Montage Studio — {wname}")
+        win.title(f"Discord Timeline Picker & End Credits Studio — {wname}")
         win.geometry("1220x780")
         win.minsize(1020, 660)
         try:
@@ -12000,7 +12000,7 @@ class App(ttk.Frame):
         ttk.Button(act, text="+ From Flashback…", command=self._mp_add_from_flashback).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Discord…", command=self._mp_add_from_discord).pack(side="left", padx=(0, 3))
-        ttk.Button(act, text="🎬 End Credits…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="🎬 Timeline Picker…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 3))
