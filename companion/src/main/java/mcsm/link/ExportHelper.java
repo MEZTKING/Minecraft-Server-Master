@@ -49,6 +49,9 @@ public final class ExportHelper {
         public float timelapse_game_vol = 0.0f;
         public boolean normalize_game_sfx = true; // dynamically normalize Minecraft SFX (footsteps/jukebox/explosions) independently of music
         public float normal_game_vol = 0.65f;     // balanced Minecraft SFX level on normal (non-timelapse) exports (0..1.5)
+        public boolean auto_level_new_songs = true; // automatically match newly imported songs to auto_level_target_db
+        public double auto_level_target_db = -18.0; // -24 (BG), -18 (Balanced), -14 (Loud)
+        public boolean youtube_master_lufs = true;  // 2-pass linear FFmpeg loudnorm (-14 LUFS / -1.5 dBTP) YouTube master lock
         public double measured_export_fps_1080p = 0.0; // auto-calibrated real export render speed normalized to 1080p (0 = uncalibrated)
         public String christmas_chests = "off"; // "off" (normal wood chests), "auto" (PC date Dec 24-26), "on" (force xmas)
         public boolean anti_gap_cuts = true;     // auto warmup frames on camera cuts/jumps + Fully Blocking chunks during export
@@ -75,6 +78,7 @@ public final class ExportHelper {
             if (export_dummy_frames < 0 || export_dummy_frames > 12) export_dummy_frames = 0;
             if (timelapse_game_vol < 0.0f || timelapse_game_vol > 2.0f) timelapse_game_vol = 0.0f;
             if (normal_game_vol < 0.0f || normal_game_vol > 2.0f) normal_game_vol = 0.65f;
+            if (auto_level_target_db < -32.0 || auto_level_target_db > -8.0) auto_level_target_db = -18.0;
             if (measured_export_fps_1080p < 0.0 || measured_export_fps_1080p > 5000.0) measured_export_fps_1080p = 0.0;
             if (christmas_chests == null) christmas_chests = "off";
             String xc = christmas_chests.trim().toLowerCase(Locale.ROOT);

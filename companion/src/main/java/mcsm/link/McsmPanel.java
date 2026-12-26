@@ -2242,6 +2242,27 @@ public final class McsmPanel {
             if (ImGuiBridge.smallButton("Loud -14dB")) {
                 equaliseVolumeToTarget(doc, m, lp, onTimeline, primaryTick, -14.0);
             }
+            ExportHelper.Config eqCfg = ExportHelper.loadConfig();
+            if (doc.songs != null && doc.songs.size() > 1) {
+                ImGuiBridge.text("Match ALL (" + doc.songs.size() + "):");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("All -24dB##eq_all_24")) {
+                    equaliseAllSongsToTarget(doc, -24.0);
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("All -18dB##eq_all_18")) {
+                    equaliseAllSongsToTarget(doc, -18.0);
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("All -14dB##eq_all_14")) {
+                    equaliseAllSongsToTarget(doc, -14.0);
+                }
+            }
+            if (ImGuiBridge.checkbox(String.format(Locale.ROOT, "Auto-level new songs to %.0fdB##eq_auto_new", eqCfg.auto_level_target_db), eqCfg.auto_level_new_songs)) {
+                eqCfg.auto_level_new_songs = !eqCfg.auto_level_new_songs;
+                ExportHelper.saveConfig(eqCfg);
+            }
+            ImGuiBridge.tooltip("Automatically matches every newly added song to the same loudness level so songs never jump in volume.");
         } else {
             ImGuiBridge.textColored(0.65f, 0.70f, 0.78f, 1.0f, "Loudness meter: analyzing audio...");
         }
@@ -3403,6 +3424,16 @@ public final class McsmPanel {
                 if (initialOffsetSec > 0.05) {
                     cfg.offset = Math.round(initialOffsetSec * 10.0) / 10.0;
                 }
+                // Auto-level newly imported songs so every track starts at one consistent loudness!
+                ExportHelper.Config ecfg = ExportHelper.loadConfig();
+                if (ecfg != null && ecfg.auto_level_new_songs) {
+                    AudioProcessor.LoudnessProfile lp = AudioProcessor.measureLoudnessSync(cfg);
+                    if (lp != null) {
+                        cfg.measured_rms_db = lp.srcRmsDb;
+                        cfg.measured_peak_db = lp.srcPeakDb;
+                        cfg.volume = AudioProcessor.recommendedGainForTarget(lp, cfg, ecfg.auto_level_target_db);
+                    }
+                }
                 net.minecraft.client.Minecraft.getInstance().execute(() -> {
                     WorldCaptionManager.pushUndo("add_song");
                     if (replaceTarget != null) {
@@ -3497,6 +3528,73 @@ public final class McsmPanel {
             if (onTimeline) renderAndPlaceOnTimeline(doc, m, 0, true, true);
             else renderAndPlaceOnTimeline(doc, m, primaryTick, true, false);
         }
+    }
+
+    /** Measures & gain-matches EVERY song in the current replay to {@code targetDb} in 1 click! */
+    private static void equaliseAllSongsToTarget(SidecarData.PanelDoc doc, double targetDb) {
+        if (doc == null || doc.songs == null || doc.songs.isEmpty() || audioRendering) return;
+        ExportHelper.Config ecfg = ExportHelper.loadConfig();
+        ecfg.auto_level_target_db = targetDb;
+        ExportHelper.saveConfig(ecfg);
+
+        audioRendering = true;
+        timelineAudioMsg = String.format(Locale.ROOT, "Matching all %d songs to %.0f dB...", doc.songs.size(), targetDb);
+        WorldCaptionManager.pushUndo(String.format(Locale.ROOT, "Equalise all songs to %.0f dB", targetDb));
+        final java.util.List<SidecarData.MusicConfig> snapshot = new java.util.ArrayList<>(doc.songs);
+        final java.nio.file.Path audioDir = FlashbackBridge.mcsmDir().resolve("audio");
+        AUDIO_WORKER.execute(() -> {
+            int done = 0;
+            java.util.List<String> errs = new java.util.ArrayList<>();
+            java.util.List<java.nio.file.Path> renderedPaths = new java.util.ArrayList<>();
+            java.util.List<SidecarData.MusicConfig> updatedSongs = new java.util.ArrayList<>();
+            for (SidecarData.MusicConfig s : snapshot) {
+                if (s == null) continue;
+                try {
+                    AudioProcessor.LoudnessProfile lp = AudioProcessor.measureLoudnessSync(s);
+                    if (lp != null) {
+                        s.measured_rms_db = lp.srcRmsDb;
+                        s.measured_peak_db = lp.srcPeakDb;
+                        s.volume = AudioProcessor.recommendedGainForTarget(lp, s, targetDb);
+                    }
+                    java.nio.file.Path outWav = AudioProcessor.renderProcessedWav(s, audioDir, doc.replay + "-" + s.id);
+                    s.timeline_file = outWav.toAbsolutePath().toString();
+                    renderedPaths.add(outWav);
+                    updatedSongs.add(s);
+                    done++;
+                } catch (Throwable t) {
+                    errs.add((s.name != null ? s.name : s.id) + ": " + t.getMessage());
+                }
+            }
+            final int fDone = done;
+            net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                try {
+                    for (int i = 0; i < updatedSongs.size(); i++) {
+                        SidecarData.MusicConfig s = updatedSongs.get(i);
+                        String pathStr = renderedPaths.get(i).toAbsolutePath().toString();
+                        String tr = (s.track_name == null || s.track_name.isEmpty()) ? "mcsm music" : s.track_name;
+                        if (FlashbackBridge.isTimelineAudioSupported()) {
+                            FlashbackBridge.updateAudioPathOnTrack(tr, pathStr);
+                        }
+                        TimelineMusicOverlay.invalidateDurationCache(pathStr);
+                        MusicPlayer.invalidateCachedFile(pathStr);
+                    }
+                    WorldCaptionManager.saveNow();
+                    if (live1xPreviewOn) {
+                        ensureLive1xTracksMuted(doc);
+                        MusicPlayer.preloadAll(collectSongWavs(doc));
+                    } else {
+                        MusicPlayer.warmCacheBackground(collectSongWavs(doc));
+                    }
+                    timelineAudioMsg = errs.isEmpty()
+                            ? String.format(Locale.ROOT, "Matched all %d songs to %.0f dB!", fDone, targetDb)
+                            : ("Matched " + fDone + " songs (" + errs.size() + " warning: " + errs.get(0) + ")");
+                    camKeyToast = timelineAudioMsg;
+                    camKeyToastUntilMs = System.currentTimeMillis() + 3200L;
+                } finally {
+                    audioRendering = false;
+                }
+            });
+        });
     }
 
     private static void applyPreset(SidecarData.PanelDoc doc, SidecarData.MusicConfig m,
@@ -5234,6 +5332,11 @@ public final class McsmPanel {
                     }
                 }
             }
+            if (ImGuiBridge.checkbox("YouTube Master Lock (-14 LUFS / -1.5 dBTP, 2-pass linear)##exp_yt_lufs", cfg.youtube_master_lufs)) {
+                cfg.youtube_master_lufs = !cfg.youtube_master_lufs;
+                ExportHelper.saveConfig(cfg);
+            }
+            ImGuiBridge.tooltip("Locks every exported clip to YouTube's exact -14 LUFS integrated loudness target (linear 2-pass = zero pumping!) so all clips in your montage match volume.");
         }
 
         boolean hasTimeWarp = FlashbackBridge.hasTimelapseOrSpeedKeyframes();
@@ -5375,10 +5478,11 @@ public final class McsmPanel {
             }
         }
         String sfxSummary = !cfg.record_audio ? "Audio OFF"
-                : String.format(Locale.ROOT, "%d song(s) in range · Minecraft SFX %s @ %d%%",
+                : String.format(Locale.ROOT, "%d song(s) in range · MC SFX %s @ %d%%%s",
                 songsInRange,
-                cfg.normalize_game_sfx ? "Normalized" : "Raw",
-                Math.round((hasTimeWarp ? cfg.timelapse_game_vol : cfg.normal_game_vol) * 100.0f));
+                cfg.normalize_game_sfx ? "Norm" : "Raw",
+                Math.round((hasTimeWarp ? cfg.timelapse_game_vol : cfg.normal_game_vol) * 100.0f),
+                cfg.youtube_master_lufs ? " · YT -14 LUFS" : "");
         ImGuiBridge.textColored(0.76f, 0.82f, 0.90f, 1.0f, "  Audio Mix:    " + sfxSummary);
 
         if (hasActiveCutsInExp) {

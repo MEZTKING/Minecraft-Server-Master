@@ -688,6 +688,25 @@ public final class AudioProcessor {
      * Non-blocking cached loudness & 100ms VU envelope analyzer for a song segment.
      * Returns immediately with cached profile, or schedules a fast background read on first call.
      */
+    /** Synchronous loudness measurement (for background worker threads); shares cache with async meter. */
+    public static LoudnessProfile measureLoudnessSync(SidecarData.MusicConfig m) {
+        if (m == null) return null;
+        String srcPath = m.playablePath();
+        if (srcPath == null || srcPath.isBlank()) return null;
+        long offQ = Math.round(Math.max(0.0, m.offset) * 10.0);
+        long lenQ = Math.round(Math.max(0.0, m.clip_length) * 10.0);
+        long spdQ = Math.round(Math.max(0.5, m.speed) * 20.0);
+        String key = srcPath + "|" + offQ + "|" + lenQ + "|" + spdQ;
+        LoudnessProfile cached = LOUDNESS_CACHE.get(key);
+        if (cached != null) return cached;
+        LoudnessProfile p = computeLoudnessProfile(Path.of(srcPath),
+                Math.max(0.0, m.offset), Math.max(0.0, m.clip_length), Math.max(0.5, m.speed));
+        if (p != null) {
+            LOUDNESS_CACHE.put(key, p);
+        }
+        return p;
+    }
+
     public static LoudnessProfile getOrMeasureLoudnessAsync(SidecarData.MusicConfig m) {
         if (m == null) return null;
         String srcPath = m.playablePath();
@@ -1176,6 +1195,102 @@ public final class AudioProcessor {
         } finally {
             try { Files.deleteIfExists(listFile); } catch (Throwable ignored) {}
         }
+    }
+
+    /**
+     * True 2-pass linear YouTube loudness mastering ({@code -14.0 LUFS / -1.5 dBTP}, {@code linear=true})
+     * with lossless video copy ({@code -c:v copy}) and 320 kbps AAC. Preserves your exact internal
+     * dynamic balance (zero pumping on quiet scenes) while matching YouTube's exact playback target!
+     */
+    public static String masterYouTubeLufs(Path mp4Path) {
+        if (mp4Path == null || !Files.isRegularFile(mp4Path)) return "Exported MP4 not found";
+        String ffmpeg = findFfmpeg();
+        if (ffmpeg == null) return "ffmpeg not found for YouTube -14 LUFS mastering";
+        if (!mp4HasAudioStream(ffmpeg, mp4Path)) return "";
+
+        Path tmpOut = mp4Path.resolveSibling(mp4Path.getFileName().toString() + ".yt14lufs.mp4");
+        try {
+            // Pass 1: measure true integrated LUFS, LRA, true peak, threshold & offset
+            ProcessBuilder p1 = new ProcessBuilder(
+                    ffmpeg, "-hide_banner", "-y",
+                    "-i", mp4Path.toAbsolutePath().toString(),
+                    "-vn",
+                    "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
+                    "-f", "null", "-"
+            );
+            p1.redirectErrorStream(true);
+            Process proc1 = p1.start();
+            String log1 = new String(proc1.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int code1 = proc1.waitFor();
+            if (code1 != 0) return "YouTube LUFS pass 1 failed (" + code1 + ")";
+
+            String mI = extractJsonVal(log1, "input_i");
+            String mTp = extractJsonVal(log1, "input_tp");
+            String mLra = extractJsonVal(log1, "input_lra");
+            String mThr = extractJsonVal(log1, "input_thresh");
+            String mOff = extractJsonVal(log1, "target_offset");
+            if (mI == null || mTp == null || mLra == null || mThr == null || mOff == null) {
+                return ""; // skip silently if audio couldn't be measured
+            }
+            double inI;
+            try {
+                inI = Double.parseDouble(mI);
+            } catch (NumberFormatException nfe) {
+                return ""; // e.g. "-inf" (completely silent clip)
+            }
+            if (!Double.isFinite(inI) || inI < -60.0) return ""; // silent clip — leave untouched
+            // Already within 0.6 LU of -14.0 LUFS and true peak <= -1.0 dBTP? Skip unnecessary re-encode!
+            try {
+                double inTp = Double.parseDouble(mTp);
+                if (Math.abs(inI - (-14.0)) <= 0.6 && inTp <= -1.0) return "";
+            } catch (Throwable ignored) {}
+
+            // Pass 2: linear transparent gain + true-peak limiter to exact -14.0 LUFS / -1.5 dBTP
+            String af2 = String.format(java.util.Locale.ROOT,
+                    "loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=%s:measured_TP=%s:measured_LRA=%s:measured_thresh=%s:offset=%s:linear=true",
+                    mI, mTp, mLra, mThr, mOff);
+            ProcessBuilder p2 = new ProcessBuilder(
+                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", mp4Path.toAbsolutePath().toString(),
+                    "-map", "0:v:0", "-map", "0:a:0",
+                    "-c:v", "copy",
+                    "-af", af2,
+                    "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
+                    "-movflags", "+faststart",
+                    tmpOut.toAbsolutePath().toString()
+            );
+            p2.redirectErrorStream(true);
+            Process proc2 = p2.start();
+            String err2 = new String(proc2.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int code2 = proc2.waitFor();
+            if (code2 != 0 || !Files.isRegularFile(tmpOut) || Files.size(tmpOut) < 4096L) {
+                try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+                return "YouTube LUFS pass 2 failed (" + code2 + "): " + err2.trim();
+            }
+            try {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Throwable ignored) {
+                Files.move(tmpOut, mp4Path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return "";
+        } catch (Throwable t) {
+            try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+            return "YouTube LUFS master error: " + t.getMessage();
+        }
+    }
+
+    private static String extractJsonVal(String text, String key) {
+        if (text == null) return null;
+        String needle = "\"" + key + "\"";
+        int idx = text.lastIndexOf(needle);
+        if (idx < 0) return null;
+        int colon = text.indexOf(':', idx + needle.length());
+        if (colon < 0) return null;
+        int q1 = text.indexOf('"', colon + 1);
+        if (q1 < 0) return null;
+        int q2 = text.indexOf('"', q1 + 1);
+        if (q2 <= q1) return null;
+        return text.substring(q1 + 1, q2).trim();
     }
 
     private static boolean mp4HasAudioStream(String ffmpeg, Path mp4Path) {

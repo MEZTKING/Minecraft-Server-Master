@@ -66,6 +66,7 @@ public final class ExportCutWarmup {
     private static float jobTimelapseGameVol = 0.0f;
     private static boolean jobNormalizeGameSfx = true;
     private static boolean jobNormalizeOnly = false;
+    private static boolean jobYoutubeMasterLufs = true;
 
     // Real export speed telemetry (auto-calibrates future pre-export time estimates!)
     private static long calStartWallMs = 0L;
@@ -91,6 +92,7 @@ public final class ExportCutWarmup {
         jobTimelapseGameVol = 0.0f;
         jobNormalizeGameSfx = true;
         jobNormalizeOnly = false;
+        jobYoutubeMasterLufs = false;
         calStartWallMs = 0L;
         calEstFrames = 0.0;
 
@@ -137,12 +139,13 @@ public final class ExportCutWarmup {
             boolean want1xTimelapseMux = hasTl && cfg.timelapse_safe_music && hasSongs;
             boolean wantIndependentNormMux = cfg.normalize_game_sfx && hasSongs;
             if (!want1xTimelapseMux && !wantIndependentNormMux) {
-                if (cfg.normalize_game_sfx) {
-                    // Pure Minecraft audio clip (no MCSM songs): normalize Game SFX cleanly after export!
+                if (cfg.normalize_game_sfx || cfg.youtube_master_lufs) {
+                    // Pure Minecraft audio clip (no MCSM songs) or standalone YouTube -14 LUFS master lock
                     jobOutputPath = outPath;
                     jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
-                    jobNormalizeGameSfx = true;
-                    jobNormalizeOnly = true;
+                    jobNormalizeGameSfx = cfg.normalize_game_sfx;
+                    jobNormalizeOnly = cfg.normalize_game_sfx;
+                    jobYoutubeMasterLufs = cfg.youtube_master_lufs;
                 }
                 return;
             }
@@ -186,11 +189,13 @@ public final class ExportCutWarmup {
                 jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
                 jobNormalizeGameSfx = cfg.normalize_game_sfx;
                 jobNormalizeOnly = false;
-            } else if (cfg.normalize_game_sfx) {
+                jobYoutubeMasterLufs = cfg.youtube_master_lufs;
+            } else if (cfg.normalize_game_sfx || cfg.youtube_master_lufs) {
                 jobOutputPath = outPath;
                 jobTimelapseGameVol = hasTl ? cfg.timelapse_game_vol : cfg.normal_game_vol;
-                jobNormalizeGameSfx = true;
-                jobNormalizeOnly = true;
+                jobNormalizeGameSfx = cfg.normalize_game_sfx;
+                jobNormalizeOnly = cfg.normalize_game_sfx;
+                jobYoutubeMasterLufs = cfg.youtube_master_lufs;
             }
         } catch (Throwable ignored) {}
     }
@@ -208,6 +213,7 @@ public final class ExportCutWarmup {
         final float gameVol = jobTimelapseGameVol;
         final boolean normSfx = jobNormalizeGameSfx;
         final boolean normOnly = jobNormalizeOnly;
+        final boolean ytMaster = jobYoutubeMasterLufs;
 
         // Auto-calibrate real 1080p-equivalent export render speed from this completed export!
         if (calStartWallMs > 0L && calEstFrames >= 60.0) {
@@ -238,6 +244,7 @@ public final class ExportCutWarmup {
         jobRealTimeTracks = Collections.emptyList();
         jobOutputPath = null;
         jobNormalizeOnly = false;
+        jobYoutubeMasterLufs = false;
 
         try {
             if (es != null && !mutedS.isEmpty()) {
@@ -248,7 +255,7 @@ public final class ExportCutWarmup {
             }
         } catch (Throwable ignored) {}
 
-        if (outPath == null || (rt.isEmpty() && !normOnly)) return;
+        if (outPath == null || (rt.isEmpty() && !normOnly && !ytMaster)) return;
 
         MUX_WORKER.execute(() -> {
             try {
@@ -259,22 +266,20 @@ public final class ExportCutWarmup {
                 }
                 if (!Files.isRegularFile(outPath) || Files.size(outPath) < 4096L) return;
                 Thread.sleep(200L);
-                if (normOnly) {
-                    String err = AudioProcessor.normalizeMp4GameAudio(outPath, gameVol);
-                    if (err.isEmpty()) {
-                        McsmPanel.postExportToast("Normalized Minecraft SFX in " + outPath.getFileName() + "!", false);
-                    } else {
-                        McsmPanel.postExportToast("Game SFX normalize warning: " + err, true);
-                    }
+                String err = "";
+                if (!rt.isEmpty()) {
+                    err = AudioProcessor.muxRealTimeMusicOntoMp4(outPath, rt, gameVol, normSfx);
+                } else if (normOnly) {
+                    err = AudioProcessor.normalizeMp4GameAudio(outPath, gameVol);
+                }
+                if (err.isEmpty() && ytMaster) {
+                    err = AudioProcessor.masterYouTubeLufs(outPath);
+                }
+                if (err.isEmpty()) {
+                    String tag = ytMaster ? " (-14 LUFS YouTube Master!)" : "!";
+                    McsmPanel.postExportToast("Audio balanced & finalized on " + outPath.getFileName() + tag, false);
                 } else {
-                    String err = AudioProcessor.muxRealTimeMusicOntoMp4(outPath, rt, gameVol, normSfx);
-                    if (err.isEmpty()) {
-                        McsmPanel.postExportToast(
-                                (normSfx ? "1x music + balanced Minecraft SFX muxed onto " : "1x music muxed onto ")
-                                        + outPath.getFileName() + "!", false);
-                    } else {
-                        McsmPanel.postExportToast("1x music mux warning: " + err, true);
-                    }
+                    McsmPanel.postExportToast("Post-export audio warning: " + err, true);
                 }
             } catch (Throwable t) {
                 McsmPanel.postExportToast("Post-export audio error: " + t.getMessage(), true);

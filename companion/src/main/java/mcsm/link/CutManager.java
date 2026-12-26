@@ -51,6 +51,7 @@ public final class CutManager {
         final boolean recordAudio;
         final float gameVol;
         final boolean normalizeGameSfx;
+        final boolean youtubeMasterLufs;
         int currentSegIdx = 0;
         boolean sawRunning = false;
         boolean muxing = false;
@@ -60,7 +61,8 @@ public final class CutManager {
         SmartExportSession(SidecarData.PanelDoc doc, ExportHelper.Config cfg, Path finalOutPath,
                            Path tempDir, List<int[]> segments, List<Path> segFiles,
                            List<AudioProcessor.RealTimeTrack> rtTracks, List<String> mutedTracks,
-                           boolean markSidecar, boolean recordAudio, float gameVol, boolean normalizeGameSfx) {
+                           boolean markSidecar, boolean recordAudio, float gameVol,
+                           boolean normalizeGameSfx, boolean youtubeMasterLufs) {
             this.doc = doc;
             this.cfg = cfg;
             this.finalOutPath = finalOutPath;
@@ -73,6 +75,7 @@ public final class CutManager {
             this.recordAudio = recordAudio;
             this.gameVol = gameVol;
             this.normalizeGameSfx = normalizeGameSfx;
+            this.youtubeMasterLufs = youtubeMasterLufs;
         }
     }
 
@@ -311,7 +314,8 @@ public final class CutManager {
 
         SmartExportSession sess = new SmartExportSession(
                 doc, cfg, outPath, tempDir, segs, segFiles, rtTracks, muted,
-                markSidecar, cfg.record_audio, gameVol, cfg.normalize_game_sfx);
+                markSidecar, cfg.record_audio, gameVol, cfg.normalize_game_sfx,
+                cfg.record_audio && cfg.youtube_master_lufs);
         activeSession = sess;
 
         String err = launchSegment(sess, 0);
@@ -412,9 +416,13 @@ public final class CutManager {
                 String err = AudioProcessor.concatSegmentsAndMuxMusic(
                         sess.segFiles, sess.finalOutPath, sess.rtTracks,
                         sess.gameVol, sess.recordAudio, sess.normalizeGameSfx);
+                if (err.isEmpty() && sess.youtubeMasterLufs) {
+                    err = AudioProcessor.masterYouTubeLufs(sess.finalOutPath);
+                }
+                final String finalErr = err;
                 Minecraft.getInstance().execute(() -> {
                     cleanupSession(sess, true);
-                    if (err.isEmpty()) {
+                    if (finalErr.isEmpty()) {
                         if (sess.markSidecar && sess.doc != null) {
                             sess.doc.status = "Exported";
                             sess.doc.exported_file = sess.finalOutPath.toString();
@@ -427,7 +435,7 @@ public final class CutManager {
                         McsmPanel.postExportToast(smartStatus, false);
                     } else {
                         smartStatusError = true;
-                        smartStatus = "Smart Cut stitch failed: " + err;
+                        smartStatus = "Smart Cut stitch failed: " + finalErr;
                         McsmPanel.postExportToast(smartStatus, true);
                     }
                 });
