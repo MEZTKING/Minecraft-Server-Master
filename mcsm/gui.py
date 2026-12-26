@@ -2912,6 +2912,16 @@ class App(ttk.Frame):
         import webbrowser
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
+        cur_data = getattr(self, "data", None)
+        if cur_data is None:
+            # Auto-hydrate from MCSM's saved world cache so Days w/ Recording is never 0!
+            try:
+                from contextlib import ExitStack
+                from . import loadcache
+                with ExitStack() as _st:
+                    cur_data = loadcache.load([wdir], _st, say=lambda _m: None)
+            except Exception:
+                cur_data = None
         try:
             srv = getattr(self, "_discord_server", None)
             if srv is not None and os.path.normcase(srv.world_dir) != os.path.normcase(dt_mod.resolve_world_dir(wdir)):
@@ -2919,12 +2929,12 @@ class App(ttk.Frame):
                 srv = None
             if srv is None:
                 srv = dt_mod.DiscordTimelineServer(
-                    wdir, getattr(self, "data", None), vault_backup_dir=vdir,
+                    wdir, cur_data, vault_backup_dir=vdir,
                     on_open_credits=lambda: self.root.after(0, self._open_credits_montage_studio),
                 )
                 self._discord_server = srv
             else:
-                srv.data = getattr(self, "data", None)
+                srv.data = cur_data or srv.data
                 srv.vault_backup_dir = vdir
                 srv.on_open_credits = lambda: self.root.after(0, self._open_credits_montage_studio)
             url = srv.start()
@@ -2966,6 +2976,10 @@ class App(ttk.Frame):
         doc = cm_mod.load_picks(wdir, world_name=wname)
         items: list[dict] = list(doc.get("items") or [])
         cfg: dict = dict(doc.get("settings") or cm_mod.default_settings(wname))
+        # Auto-sync accurate No-Recording flags from loaded/cached server recordings
+        _sync_data = getattr(self, "data", None) or getattr(getattr(self, "_discord_server", None), "data", None)
+        if _sync_data is not None and cm_mod.refresh_picks_recording_status(wdir, items, _sync_data) > 0:
+            cm_mod.save_picks(wdir, items, cfg)
 
         win = tk.Toplevel(self.root)
         self._credits_studio_win = win
@@ -3322,10 +3336,12 @@ class App(ttk.Frame):
                     cap_s = str(it.get("title") or "Section") + (f" — {it.get('subtitle')}" if it.get("subtitle") else "")
                 else:
                     bid = str(it.get("batch_id") or "").strip()
-                    if it.get("layout") == "solo" or (gs == 1 and not bid):
+                    if it.get("layout") == "solo":
                         lay = "★ Solo"
                     elif bid and bid in batch_order:
                         lay = f"⊞ Batch #{batch_order[bid]} ({batch_counts[bid]})"
+                    elif gs == 1:
+                        lay = "Grid (1-up)"
                     else:
                         lay = f"{gs}-Grid"
                     rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Rec"
@@ -3788,6 +3804,9 @@ class App(ttk.Frame):
         def reload_from_disk() -> None:
             fresh = cm_mod.load_picks(wdir, world_name=wname)
             items[:] = list(fresh.get("items") or [])
+            _sd = getattr(self, "data", None) or getattr(getattr(self, "_discord_server", None), "data", None)
+            if _sd is not None and cm_mod.refresh_picks_recording_status(wdir, items, _sd) > 0:
+                cm_mod.save_picks(wdir, items)
             rebuild_tree([0] if items else None)
 
         win._reload_from_disk = reload_from_disk  # type: ignore[attr-defined]

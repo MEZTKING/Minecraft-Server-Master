@@ -263,6 +263,36 @@ def song_chain_timeline(settings: dict[str, Any]) -> tuple[list[dict[str, Any]],
     return spans, round(cursor, 2)
 
 
+def refresh_picks_recording_status(world_dir: str, items: list[dict[str, Any]], data) -> int:
+    """Sync each picked image's ``has_rec`` flag against real loaded server recordings.
+    Returns the number of items whose ``has_rec`` status changed."""
+    if data is None or not items:
+        return 0
+    ctx = dt_mod._server_timeline_context(data)
+    day_cov = ctx["day_coverage"]
+    day_recs = ctx["day_recordings"]
+    all_recs = ctx["all_recordings"]
+    changed = 0
+    for it in items:
+        if str(it.get("kind") or "image") != "image":
+            continue
+        ts = int(it.get("ts_ms") or 0)
+        day = str(it.get("day") or "").strip()
+        if not day and ts:
+            day = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        if not day:
+            continue
+        cov = day_cov.get(day) or {"flashback": 0, "replaymod": 0, "gap": True}
+        has_rec = not bool(cov.get("gap"))
+        if not has_rec and ts:
+            if dt_mod._find_best_recording_for_ts(ts, day, all_recs, day_recs):
+                has_rec = True
+        if bool(it.get("has_rec")) != has_rec:
+            it["has_rec"] = has_rec
+            changed += 1
+    return changed
+
+
 def resolve_item_image_path(world_dir: str, item: dict[str, Any]) -> str:
     """Resolve an item's ``abs_path`` or ``file`` (relative to ``<world>/discord/``) to an existing file."""
     for key in ("abs_path", "path"):
