@@ -7446,7 +7446,21 @@ class App(ttk.Frame):
         v_az_txt = tk.StringVar(value="45° (SE)")
         v_dh_txt = tk.StringVar(value="Dist 58b · Height +36b")
 
-        state = {"idx": 0, "loading": False, "groups": {}, "ver_keys": [], "cur_recs": [], "checked": set()}
+        state = {
+            "idx": 0,
+            "loading": False,
+            "groups": {},
+            "by_year": {},
+            "sel_year": "All",
+            "ver_keys": [],
+            "cur_mv": "",
+            "cur_recs": [],
+            "checked": set(),
+            "tl_hits": [],
+            "tl_lanes": [],
+            "drag_start": None,
+            "drag_cur": None,
+        }
 
         ttk.Label(ctrl, text="Build Name:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
         ttk.Entry(ctrl, textvariable=v_name).grid(row=0, column=1, columnspan=4, sticky="ew", padx=(0, 8), pady=2)
@@ -7516,59 +7530,78 @@ class App(ttk.Frame):
         cact = ttk.Frame(ctrl)
         cact.grid(row=6, column=0, columnspan=8, sticky="ew", pady=(6, 0))
 
-        # ── RIGHT BOTTOM: Guided "Where to Start" Recording Picker ───────
+        # ── RIGHT BOTTOM: Year-Separated Visual Timeline & Recording Picker ─
         rec_lf = ttk.LabelFrame(
             right,
-            text="Guided 'Where to Start' Recordings (Grouped by MC Version so Merging Always Works)",
+            text="Year-Separated Build Timeline & Guided 'Where to Start' Recordings",
             padding=8,
         )
         rec_lf.grid(row=1, column=0, sticky="nsew")
         rec_lf.columnconfigure(0, weight=1)
-        rec_lf.rowconfigure(1, weight=1)
+        rec_lf.rowconfigure(3, weight=1)
 
         rbar = ttk.Frame(rec_lf)
-        rbar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        rbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
 
+        v_year_flt = tk.StringVar(value="All Years")
         v_mc_era = tk.StringVar(value="")
         v_builder_only = tk.BooleanVar(value=True)
-        ttk.Label(rbar, text="MC Version:").pack(side="left", padx=(0, 4))
-        mc_cb = ttk.Combobox(rbar, textvariable=v_mc_era, state="readonly", width=28)
+
+        ttk.Label(rbar, text="Year:").pack(side="left", padx=(0, 3))
+        year_cb = ttk.Combobox(rbar, textvariable=v_year_flt, state="readonly", width=18)
+        year_cb.pack(side="left", padx=(0, 6))
+
+        ttk.Label(rbar, text="MC Ver:").pack(side="left", padx=(0, 3))
+        mc_cb = ttk.Combobox(rbar, textvariable=v_mc_era, state="readonly", width=26)
         mc_cb.pack(side="left", padx=(0, 6))
         ttk.Checkbutton(rbar, text="Builder only", variable=v_builder_only,
-                        command=lambda: _refresh_recordings()).pack(side="left", padx=(0, 8))
+                        command=lambda: _refresh_recordings()).pack(side="left", padx=(0, 6))
 
         def _pick_k(k: int) -> None:
             recs = state["cur_recs"]
             state["checked"] = set(bc.pick_milestone_recordings(recs, k))
             _render_rec_tree()
 
-        ttk.Button(rbar, text="⚡ Pick 5 Key Milestones", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 4))
+        ttk.Button(rbar, text="⚡ Pick 5 Key Milestones", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 3))
         ttk.Button(rbar, text="Pick 3", width=6, command=lambda: _pick_k(3)).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="Pick 8", width=6, command=lambda: _pick_k(8)).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="All", width=4, command=lambda: (state.__setitem__("checked", set(range(len(state["cur_recs"])))), _render_rec_tree())).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="None", width=5, command=lambda: (state.__setitem__("checked", set()), _render_rec_tree())).pack(side="left")
 
+        # Interactive Year-Separated Timeline Canvas (shows 2025 & 2026 lanes side-by-side vertically)
+        tl_cv = tk.Canvas(
+            rec_lf, height=136, bg="#0b1220",
+            highlightthickness=1, highlightbackground="#334155", cursor="hand2",
+        )
+        tl_cv.grid(row=1, column=0, sticky="ew", pady=(0, 2))
+        tl_hover_var = tk.StringVar(
+            value="Timeline: Click a bar to toggle ☑ · Drag across a range to multi-select · Click a Year badge (2025 / 2026) to filter"
+        )
+        ttk.Label(rec_lf, textvariable=tl_hover_var, font=("Consolas", 8), foreground="#334155").grid(
+            row=2, column=0, sticky="w", pady=(0, 4))
+
         rt_wrap = ttk.Frame(rec_lf)
-        rt_wrap.grid(row=1, column=0, sticky="nsew")
+        rt_wrap.grid(row=3, column=0, sticky="nsew")
         rt_wrap.columnconfigure(0, weight=1)
         rt_wrap.rowconfigure(0, weight=1)
 
         rtree = ttk.Treeview(
             rt_wrap,
-            columns=("use", "date", "dur", "player", "fmt", "file"),
+            columns=("use", "year", "date", "dur", "mc", "player", "file"),
             show="headings",
-            height=9,
+            height=7,
         )
         for cid, hdr, w, st in (
-            ("use", "Use", 42, False),
-            ("date", "Recorded", 125, False),
-            ("dur", "Length", 68, False),
-            ("player", "Player", 105, False),
-            ("fmt", "Format", 78, False),
-            ("file", "Recording File", 320, True),
+            ("use", "Use", 40, False),
+            ("year", "Year", 48, False),
+            ("date", "Recorded", 122, False),
+            ("dur", "Length", 62, False),
+            ("mc", "MC", 60, False),
+            ("player", "Player", 98, False),
+            ("file", "Recording File", 280, True),
         ):
             rtree.heading(cid, text=hdr)
-            rtree.column(cid, width=w, stretch=st, anchor="center" if cid in ("use", "dur", "fmt") else "w")
+            rtree.column(cid, width=w, stretch=st, anchor="center" if cid in ("use", "year", "dur", "mc") else "w")
         rtree.grid(row=0, column=0, sticky="nsew")
         rsb = ttk.Scrollbar(rt_wrap, orient="vertical", command=rtree.yview)
         rsb.grid(row=0, column=1, sticky="ns")
@@ -7592,11 +7625,11 @@ class App(ttk.Frame):
 
         rec_summary_var = tk.StringVar(value="Select a build on the left to see its recordings.")
         ttk.Label(rec_lf, textvariable=rec_summary_var, foreground="#475569", font=("Segoe UI", 8)).grid(
-            row=2, column=0, sticky="w", pady=(4, 4))
+            row=4, column=0, sticky="w", pady=(4, 4))
 
         # Bottom Build Controls
         bbar = ttk.Frame(rec_lf)
-        bbar.grid(row=3, column=0, sticky="ew")
+        bbar.grid(row=5, column=0, sticky="ew")
         v_out_sec = tk.StringVar(value="45")
         v_gap_sec = tk.StringVar(value="12")
         v_soft = tk.BooleanVar(value=True)
@@ -7756,6 +7789,227 @@ class App(ttk.Frame):
             v_exact.set(False)
             _sync_from_controls()
 
+        _VER_COLORS = {
+            "1.21.5": ("#f59e0b", "#784c0a"),
+            "1.21.10": ("#14b8a6", "#134e4a"),
+            "1.21.11": ("#3b82f6", "#1e3a8a"),
+            "26.1.2": ("#a855f7", "#4c1d95"),
+            "26.2": ("#10b981", "#064e3b"),
+            "26.3": ("#ec4899", "#831843"),
+        }
+        _MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        _MONTH_DOY = (1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)
+
+        def _ver_color(mv: str, active: bool) -> str:
+            hi, lo = _VER_COLORS.get(str(mv), ("#60a5fa", "#1e3a5f"))
+            return hi if active else lo
+
+        def _draw_timeline() -> None:
+            tl_cv.delete("all")
+            state["tl_hits"] = []
+            state["tl_lanes"] = []
+            W = max(520, tl_cv.winfo_width() or 760)
+            H = max(120, tl_cv.winfo_height() or 136)
+            by_year: dict = state.get("by_year") or {}
+            years = [yr for yr in sorted(by_year.keys()) if yr > 0]
+            if not years:
+                tl_cv.create_text(
+                    W / 2, H / 2,
+                    text="Load Main_world at the top of MCSM to see every build's 2025 & 2026 timeline here.",
+                    fill="#64748b", font=("Segoe UI", 9),
+                )
+                return
+
+            sel_year = state["sel_year"]
+            shown_years = [sel_year] if (isinstance(sel_year, int) and sel_year in by_year) else years
+
+            left_pad = 104
+            right_pad = 14
+            top_pad = 18
+            bot_pad = 8
+            usable_w = max(120.0, W - left_pad - right_pad)
+            n_lanes = len(shown_years)
+            lane_h = max(36.0, (H - top_pad - bot_pad) / max(1, n_lanes))
+
+            # Month header ticks across top
+            for m_idx, doy in enumerate(_MONTH_DOY):
+                x = left_pad + ((doy - 1) / 365.0) * usable_w
+                tl_cv.create_line(x, top_pad - 2, x, H - bot_pad, fill="#1e293b", dash=(2, 3))
+                tl_cv.create_text(x + usable_w / 24.0, 9, text=_MONTH_NAMES[m_idx],
+                                  fill="#94a3b8", font=("Consolas", 7, "bold"))
+
+            # Map current-version paths -> index + milestone number (#1..#N)
+            cur_path_idx = {r["path"]: i for i, r in enumerate(state["cur_recs"])}
+            ordered_chk = sorted(state["checked"])
+            chk_num = {idx: k + 1 for k, idx in enumerate(ordered_chk)}
+            active_mv = state.get("cur_mv") or ""
+
+            for li, yr in enumerate(shown_years):
+                y0 = top_pad + li * lane_h
+                y1 = y0 + lane_h - 4
+                lane_bg = "#0f1a2e" if (sel_year == yr or sel_year == "All") else "#0b1220"
+                tl_cv.create_rectangle(left_pad, y0, W - right_pad, y1, fill=lane_bg, outline="#1e293b")
+
+                # Left Year badge (clickable to filter!)
+                yr_recs = by_year.get(yr) or []
+                yr_hrs = sum(float(r.get("duration_sec") or 0) for r in yr_recs) / 3600.0
+                badge_col = "#f59e0b" if yr == 2025 else ("#38bdf8" if yr == 2026 else "#a78bfa")
+                is_yr_sel = (sel_year == yr)
+                tl_cv.create_rectangle(
+                    4, y0 + 2, left_pad - 6, y1 - 2,
+                    fill="#1e293b" if is_yr_sel else "#0f172a",
+                    outline=badge_col, width=2 if is_yr_sel else 1,
+                )
+                tl_cv.create_text(
+                    (left_pad - 2) / 2, y0 + (y1 - y0) * 0.36,
+                    text=str(yr), fill=badge_col, font=("Segoe UI", 10, "bold"),
+                )
+                tl_cv.create_text(
+                    (left_pad - 2) / 2, y0 + (y1 - y0) * 0.72,
+                    text=f"{len(yr_recs)} · {yr_hrs:.0f}h", fill="#94a3b8", font=("Consolas", 7),
+                )
+                state["tl_lanes"].append((y0, y1, yr, left_pad, W - right_pad))
+
+                # Plot every recording in this year
+                max_bar_h = max(10.0, (y1 - y0) - 14.0)
+                for r in yr_recs:
+                    doy = max(1, min(366, int(r.get("day_of_year") or 1)))
+                    # Include hour-of-day fraction so multiple same-day sessions spread visibly!
+                    frac_day = (float(r.get("start_ts") or 0) % 86400.0) / 86400.0
+                    x = left_pad + ((doy - 1 + frac_day) / 366.0) * usable_w
+                    dur = float(r.get("duration_sec") or 0)
+                    bh = max(5.0, min(max_bar_h, (dur / 7200.0) * max_bar_h + 4.0))
+                    mv = str(r.get("mc_version") or "")
+                    cidx = cur_path_idx.get(r["path"])
+                    is_active = (cidx is not None and mv == active_mv)
+                    is_chk = (cidx is not None and cidx in state["checked"])
+
+                    col = "#fde047" if is_chk else _ver_color(mv, is_active)
+                    bw = 3.5 if is_chk else (2.4 if is_active else 1.5)
+                    tl_cv.create_rectangle(x - bw / 2, y1 - 2 - bh, x + bw / 2, y1 - 2,
+                                           fill=col, outline="#ffffff" if is_chk else "")
+                    if is_chk:
+                        pin = chk_num.get(cidx, "")
+                        tl_cv.create_oval(x - 4, y0 + 2, x + 4, y0 + 10, fill="#fde047", outline="#0f172a")
+                        if len(ordered_chk) <= 12:
+                            tl_cv.create_text(x, y0 + 6, text=str(pin), fill="#0f172a", font=("Consolas", 6, "bold"))
+                    state["tl_hits"].append((x, y0, y1, r, cidx, yr, mv))
+
+            # Optional drag-selection rectangle
+            if state["drag_start"] and state["drag_cur"]:
+                x0, y0d = state["drag_start"]
+                x1, y1d = state["drag_cur"]
+                tl_cv.create_rectangle(
+                    min(x0, x1), min(y0d, y1d), max(x0, x1), max(y0d, y1d),
+                    outline="#38bdf8", width=1.5, fill="#0284c7", stipple="gray25",
+                )
+
+            # Compact version legend along bottom-right corner
+            seen_vers = sorted({str(r.get("mc_version") or "") for yr in shown_years for r in (by_year.get(yr) or [])})
+            lx = W - right_pad - 4
+            for mv in reversed(seen_vers):
+                col = _ver_color(mv, True)
+                txt = f"■ {mv}"
+                tl_cv.create_text(lx, 9, text=txt, anchor="e", fill=col, font=("Consolas", 7, "bold"))
+                lx -= len(txt) * 5.6 + 8
+
+        def _tl_nearest(ex: float, ey: float):
+            best = None
+            best_d = 12.0
+            for item in state["tl_hits"]:
+                x, y0, y1, r, cidx, yr, mv = item
+                if y0 - 2 <= ey <= y1 + 2:
+                    d = abs(ex - x)
+                    # Prefer active/checked bars slightly when overlapping
+                    score = d - (1.2 if cidx is not None else 0.0)
+                    if d <= 10.0 and score < best_d:
+                        best_d = score
+                        best = item
+            return best
+
+        def _tl_motion(event) -> None:
+            # Check year badge hover
+            for y0, y1, yr, lp, _rp in state["tl_lanes"]:
+                if event.x < lp and y0 <= event.y <= y1:
+                    tl_hover_var.set(f"Click to filter to Year {yr} (click again for All Years)")
+                    return
+            hit = _tl_nearest(event.x, event.y)
+            if not hit:
+                tl_hover_var.set(
+                    "Timeline: Click a bar to toggle ☑ · Drag across dates to select range · Click Year badge (2025 / 2026) to filter"
+                )
+                return
+            _x, _y0, _y1, r, cidx, yr, mv = hit
+            d = int(round(float(r.get("duration_sec") or 0)))
+            if cidx is not None:
+                tag = "☑ SELECTED (click to uncheck)" if cidx in state["checked"] else "☐ Click to select"
+            else:
+                tag = f"Click to switch to {yr} · MC {mv}"
+            tl_hover_var.set(
+                f"{r.get('date')} · MC {mv} · {d // 60}:{d % 60:02d} · {r.get('player')} · {r.get('filename')}  [{tag}]"
+            )
+
+        def _tl_press(event) -> None:
+            # Year badge click?
+            for y0, y1, yr, lp, _rp in state["tl_lanes"]:
+                if event.x < lp and y0 <= event.y <= y1:
+                    target = "All" if state["sel_year"] == yr else yr
+                    _select_year_filter(target)
+                    return
+            state["drag_start"] = (event.x, event.y)
+            state["drag_cur"] = None
+
+        def _tl_drag(event) -> None:
+            if state["drag_start"] and abs(event.x - state["drag_start"][0]) >= 6:
+                state["drag_cur"] = (event.x, event.y)
+                _draw_timeline()
+
+        def _tl_release(event) -> None:
+            ds = state["drag_start"]
+            dc = state["drag_cur"]
+            state["drag_start"] = None
+            state["drag_cur"] = None
+            if not ds:
+                return
+            if dc and abs(event.x - ds[0]) >= 8:
+                # Drag-selected a date window on the timeline!
+                xa, xb = min(ds[0], event.x), max(ds[0], event.x)
+                ya, yb = min(ds[1], event.y), max(ds[1], event.y)
+                picked_any = False
+                for x, y0, y1, _r, cidx, _yr, _mv in state["tl_hits"]:
+                    if cidx is not None and xa <= x <= xb and not (yb < y0 or ya > y1):
+                        state["checked"].add(cidx)
+                        picked_any = True
+                if picked_any:
+                    _render_rec_tree()
+                else:
+                    _draw_timeline()
+                return
+            # Single click on a bar
+            hit = _tl_nearest(event.x, event.y)
+            if not hit:
+                _draw_timeline()
+                return
+            _x, _y0, _y1, _r, cidx, yr, mv = hit
+            if cidx is not None:
+                if cidx in state["checked"]:
+                    state["checked"].remove(cidx)
+                else:
+                    state["checked"].add(cidx)
+                _render_rec_tree()
+                if rtree.exists(str(cidx)):
+                    rtree.selection_set(str(cidx))
+                    rtree.see(str(cidx))
+            else:
+                # Switch straight to that clicked Year + MC Version!
+                _select_year_filter(yr, prefer_mv=mv)
+
+        tl_cv.bind("<Motion>", _tl_motion)
+        tl_cv.bind("<ButtonPress-1>", _tl_press)
+        tl_cv.bind("<B1-Motion>", _tl_drag)
+        tl_cv.bind("<ButtonRelease-1>", _tl_release)
+        tl_cv.bind("<Configure>", lambda _e: _draw_timeline())
+
         def _render_rec_tree() -> None:
             rtree.delete(*rtree.get_children())
             recs = state["cur_recs"]
@@ -7767,39 +8021,102 @@ class App(ttk.Frame):
                     tot_checked_sec += d
                 rtree.insert("", "end", iid=str(i), values=(
                     "☑" if chk else "☐",
+                    str(r.get("year") or ""),
                     r.get("date") or "",
                     f"{d // 60}:{d % 60:02d}",
+                    r.get("mc_version") or "",
                     r.get("player") or "",
-                    r.get("format") or "",
                     r.get("filename") or "",
                 ))
             n_chk = len(state["checked"])
+            yr_lbl = "All Years" if state["sel_year"] == "All" else str(state["sel_year"])
             if not recs:
                 if not self.data:
                     rec_summary_var.set("Library world isn't loaded yet — load Main_world at the top of MCSM to list recordings here!")
                 else:
-                    rec_summary_var.set("No recordings found for this filter. Try unchecking 'Builder only'.")
+                    rec_summary_var.set("No recordings found for this filter. Try 'All Years' or unchecking 'Builder only'.")
             else:
                 rec_summary_var.set(
-                    f"Selected {n_chk} of {len(recs)} recording(s) ({tot_checked_sec / 3600.0:.1f}h raw footage) — "
-                    f"click any row to toggle ☑, or click '⚡ Pick 5 Key Milestones' to start fast!"
+                    f"{yr_lbl} · MC {state['cur_mv']}: {n_chk} of {len(recs)} selected ({tot_checked_sec / 3600.0:.1f}h raw) — "
+                    f"click/drag bars on the timeline above or rows below, or hit '⚡ Pick 5 Key Milestones'!"
                 )
+            _draw_timeline()
 
         def _on_era_change(_e=None) -> None:
             sel = mc_cb.current()
             if sel < 0 or sel >= len(state["ver_keys"]):
+                state["cur_mv"] = ""
                 state["cur_recs"] = []
                 state["checked"] = set()
                 _render_rec_tree()
                 return
             mv = state["ver_keys"][sel]
-            recs = state["groups"].get(mv, [])
+            state["cur_mv"] = mv
+            all_mv_recs = state["groups"].get(mv, [])
+            sy = state["sel_year"]
+            recs = [r for r in all_mv_recs if int(r.get("year") or 0) == sy] if isinstance(sy, int) else list(all_mv_recs)
             state["cur_recs"] = recs
             # Auto-pick 5 key milestones right away so user knows exactly where to start!
             state["checked"] = set(bc.pick_milestone_recordings(recs, 5))
             _render_rec_tree()
 
         mc_cb.bind("<<ComboboxSelected>>", _on_era_change)
+
+        def _populate_mc_versions(prefer_mv: str | None = None) -> None:
+            groups = state["groups"]
+            sy = state["sel_year"]
+            filtered: dict[str, list[dict]] = {}
+            for mv, rs in groups.items():
+                sub = [r for r in rs if int(r.get("year") or 0) == sy] if isinstance(sy, int) else list(rs)
+                if sub:
+                    filtered[mv] = sub
+
+            def _v_sort_key(mv: str):
+                recs = filtered[mv]
+                is_fb = any(r.get("format") == "Flashback" for r in recs)
+                return (0 if is_fb else 1, -len(recs), mv)
+
+            vkeys = sorted(filtered.keys(), key=_v_sort_key)
+            state["ver_keys"] = vkeys
+            labels = []
+            for mv in vkeys:
+                rs = filtered[mv]
+                hrs = sum(float(r.get("duration_sec") or 0) for r in rs) / 3600.0
+                fmt_tag = "RM" if all(r.get("format") == "RM .mcpr" for r in rs) else "FB"
+                labels.append(f"MC {mv} ({len(rs)} · {hrs:.1f}h · {fmt_tag})")
+            mc_cb.configure(values=labels)
+            if labels:
+                idx = vkeys.index(prefer_mv) if (prefer_mv and prefer_mv in vkeys) else 0
+                mc_cb.current(idx)
+                _on_era_change()
+            else:
+                v_mc_era.set("(None in this year)")
+                state["cur_mv"] = ""
+                state["cur_recs"] = []
+                state["checked"] = set()
+                _render_rec_tree()
+
+        def _select_year_filter(yr_val, prefer_mv: str | None = None) -> None:
+            state["sel_year"] = yr_val
+            by_year = state["by_year"]
+            years = [y for y in sorted(by_year.keys()) if y > 0]
+            # Sync combobox display
+            if yr_val == "All":
+                year_cb.current(0)
+            elif yr_val in years:
+                year_cb.current(years.index(yr_val) + 1)
+            _populate_mc_versions(prefer_mv=prefer_mv)
+
+        def _on_year_combo(_e=None) -> None:
+            idx = year_cb.current()
+            years = [y for y in sorted((state["by_year"] or {}).keys()) if y > 0]
+            if idx <= 0 or idx - 1 >= len(years):
+                state["sel_year"] = "All"
+            else:
+                state["sel_year"] = years[idx - 1]
+            _populate_mc_versions()
+
+        year_cb.bind("<<ComboboxSelected>>", _on_year_combo)
 
         def _refresh_recordings() -> None:
             if not builds:
@@ -7808,30 +8125,25 @@ class App(ttk.Frame):
             groups = bc.find_recordings_for_build(
                 self.data, b, include_other_players=not bool(v_builder_only.get()),
             )
+            by_year = bc.group_recordings_by_year(groups)
             state["groups"] = groups
-            # Sort versions: Flashback versions with most recordings first, then 1.21.5 .mcpr
-            def _v_sort_key(mv: str):
-                recs = groups[mv]
-                is_fb = any(r.get("format") == "Flashback" for r in recs)
-                return (0 if is_fb else 1, -len(recs), mv)
-
-            vkeys = sorted(groups.keys(), key=_v_sort_key)
-            state["ver_keys"] = vkeys
-            labels = []
-            for mv in vkeys:
-                rs = groups[mv]
+            state["by_year"] = by_year
+            years = [y for y in sorted(by_year.keys()) if y > 0]
+            total_recs = sum(len(by_year[y]) for y in years)
+            total_hrs = sum(float(r.get("duration_sec") or 0) for y in years for r in by_year[y]) / 3600.0
+            y_labels = [f"All Years ({total_recs} · {total_hrs:.0f}h)"]
+            for y in years:
+                rs = by_year[y]
                 hrs = sum(float(r.get("duration_sec") or 0) for r in rs) / 3600.0
-                fmt_tag = "RM .mcpr" if all(r.get("format") == "RM .mcpr" for r in rs) else "Flashback"
-                labels.append(f"MC {mv} ({len(rs)} recs · {hrs:.1f}h · {fmt_tag})")
-            mc_cb.configure(values=labels)
-            if labels:
-                mc_cb.current(0)
-                _on_era_change()
+                y_labels.append(f"{y} ({len(rs)} · {hrs:.0f}h)")
+            year_cb.configure(values=y_labels)
+            # Keep previous year selection if still valid, else default to All Years so both 2025 & 2026 lanes show!
+            if isinstance(state["sel_year"], int) and state["sel_year"] in years:
+                year_cb.current(years.index(state["sel_year"]) + 1)
             else:
-                v_mc_era.set("(No recordings loaded)")
-                state["cur_recs"] = []
-                state["checked"] = set()
-                _render_rec_tree()
+                state["sel_year"] = "All"
+                year_cb.current(0)
+            _populate_mc_versions()
 
         def _load_selected_build(idx: int) -> None:
             if not builds:

@@ -499,6 +499,20 @@ def find_recordings_for_build(
                     dur_sec = 0.0
         ts = start_dt.timestamp() if start_dt else 0.0
         date_str = start_dt.strftime("%Y-%m-%d %H:%M") if start_dt else os.path.basename(fpath)[:16]
+        if start_dt:
+            yr = int(start_dt.year)
+            mo = int(start_dt.month)
+            doy = int(start_dt.timetuple().tm_yday)
+        else:
+            ym = re.search(r"(20\d{2})[-_](\d{2})[-_](\d{2})", os.path.basename(fpath))
+            if ym:
+                yr, mo, dy = int(ym.group(1)), int(ym.group(2)), int(ym.group(3))
+                try:
+                    doy = _dt.date(yr, mo, dy).timetuple().tm_yday
+                except ValueError:
+                    doy = max(1, min(365, (mo - 1) * 30 + dy))
+            else:
+                yr, mo, doy = 0, 1, 1
         fmt = "RM .mcpr" if low.endswith(".mcpr") else "Flashback"
         entry = {
             "path": fpath,
@@ -508,6 +522,9 @@ def find_recordings_for_build(
             "format": fmt,
             "start_ts": ts,
             "date": date_str,
+            "year": yr,
+            "month": mo,
+            "day_of_year": doy,
             "duration_sec": round(dur_sec, 1),
         }
         groups.setdefault(mc_ver, []).append(entry)
@@ -516,6 +533,18 @@ def find_recordings_for_build(
     for mv in list(groups.keys()):
         groups[mv].sort(key=lambda x: (x["start_ts"], x["filename"]))
     return groups
+
+
+def group_recordings_by_year(groups_by_ver: dict[str, list[dict[str, Any]]]) -> dict[int, list[dict[str, Any]]]:
+    """Flatten ``{mc_ver: [recs]}`` into ``{year: [recs sorted chronologically]}`` for year-separated timelines."""
+    by_year: dict[int, list[dict[str, Any]]] = {}
+    for recs in (groups_by_ver or {}).values():
+        for r in recs:
+            yr = int(r.get("year") or 0)
+            by_year.setdefault(yr, []).append(r)
+    for yr in list(by_year.keys()):
+        by_year[yr].sort(key=lambda x: (x["start_ts"], x["filename"]))
+    return dict(sorted(by_year.items()))
 
 
 def pick_milestone_recordings(recs: list[dict[str, Any]], count: int = 5) -> list[int]:
