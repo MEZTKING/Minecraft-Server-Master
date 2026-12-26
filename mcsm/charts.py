@@ -125,12 +125,13 @@ def render_camera_radar(
     cam_pose: tuple[float, float, float, float, float],
     *,
     dark: bool = True,
+    terrain_bg: Image.Image | None = None,
+    terrain_half_span: float | None = None,
 ) -> Image.Image:
-    """Render a crisp 2x-supersampled top-down camera radar for Fixed-Camera Base Studio."""
+    """Render a crisp 2x-supersampled top-down camera radar (with real Minecraft aerial map background!)."""
     S = 2
     W, H = max(200, int(width)) * S, max(180, int(height)) * S
     img = Image.new("RGBA", (W, H), _hex_rgba("#0c1322" if dark else "#111827"))
-    draw = ImageDraw.Draw(img, "RGBA")
 
     mx, my = W / 2.0, H / 2.0
     rad = max(15.0, float(build.get("radius", 65.0)))
@@ -141,10 +142,27 @@ def render_camera_radar(
     max_world = max(rad * 1.38, dist * 1.28, 88.0)
     scale = (min(W, H) * 0.42) / max_world
 
-    # Subtle radial background glow
-    for step in range(5, 0, -1):
-        rr = (min(W, H) * 0.46) * (step / 5.0)
-        draw.ellipse((mx - rr, my - rr, mx + rr, my + rr), fill=_hex_rgba("#16233b", 22))
+    # Composite real Minecraft world aerial terrain map aligned 1-to-1 to world coordinates!
+    if terrain_bg is not None and terrain_half_span and terrain_half_span > 0:
+        try:
+            map_px = max(32, int(round(terrain_half_span * 2.0 * scale)))
+            scaled_map = terrain_bg.convert("RGBA").resize((map_px, map_px), Image.Resampling.LANCZOS)
+            ox = int(round(mx - map_px / 2.0))
+            oy = int(round(my - map_px / 2.0))
+            img.paste(scaled_map, (ox, oy), scaled_map)
+            # Soft dark scrim so bright camera FOV & footprint ring remain crystal clear
+            scrim = Image.new("RGBA", (W, H), (8, 13, 24, 92))
+            img = Image.alpha_composite(img, scrim)
+        except Exception:
+            pass
+
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # Subtle radial background glow when no map is loaded yet
+    if terrain_bg is None:
+        for step in range(5, 0, -1):
+            rr = (min(W, H) * 0.46) * (step / 5.0)
+            draw.ellipse((mx - rr, my - rr, mx + rr, my + rr), fill=_hex_rgba("#16233b", 22))
 
     # Concentric distance grid rings (25%, 50%, 75%, 100%)
     for frac in (0.33, 0.66, 1.0):

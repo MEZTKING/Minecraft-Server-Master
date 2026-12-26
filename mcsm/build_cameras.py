@@ -14,15 +14,21 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import gzip
+import io
 import json
 import math
 import os
 import re
 import shutil
+import struct
 import uuid as uuid_mod
+import zlib
 from typing import Any
 
-from . import areatimelapse, cli, fbpanel, flashback as fbm, flashlink, mcpr_to_flashback as m2f
+from PIL import Image
+
+from . import areatimelapse, cli, fbpanel, flashback as fbm, flashlink, mcpr_to_flashback as m2f, terrain as terr_mod
 
 BUILD_CAMERAS_FILE = "build_cameras.json"
 
@@ -769,3 +775,391 @@ def build_fixed_camera_timelapse(
     if open_after:
         res["open"] = fbpanel.open_in_flashback(fb_dir, res["file"], instance_name=inst_name)
     return res
+
+
+# ── Rich Build Metadata, World-Map Aerial Thumbnails & 3D Snapshots ────────
+
+_DIM_ALIASES = {
+    "overworld": ("overworld", "🌍 Overworld", "🌍 OW"),
+    "minecraft:overworld": ("overworld", "🌍 Overworld", "🌍 OW"),
+    "nether": ("nether", "🔥 The Nether", "🔥 Nth"),
+    "the_nether": ("nether", "🔥 The Nether", "🔥 Nth"),
+    "minecraft:the_nether": ("nether", "🔥 The Nether", "🔥 Nth"),
+    "end": ("end", "🌌 The End", "🌌 End"),
+    "the_end": ("end", "🌌 The End", "🌌 End"),
+    "minecraft:the_end": ("end", "🌌 The End", "🌌 End"),
+}
+
+
+def normalize_dimension(dim: str | None) -> tuple[str, str, str]:
+    """Return ``(key, full_label, short_badge)`` for a dimension string."""
+    k = str(dim or "overworld").strip().lower()
+    return _DIM_ALIASES.get(k, ("overworld", "🌍 Overworld", "🌍 OW"))
+
+
+def build_details(
+    build: dict[str, Any],
+    by_year: dict[int, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Compute rich coordinates, chunk/region, dimension, spawn distance, /tp commands & timeline stats."""
+    b = normalize_build(build)
+    cx, cy, cz = b["center_x"], b["center_y"], b["center_z"]
+    rad = b["radius"]
+    dim_key, dim_label, dim_short = normalize_dimension(b.get("dimension"))
+    chunk_x = math.floor(cx / 16.0)
+    chunk_z = math.floor(cz / 16.0)
+    reg_x = chunk_x >> 5
+    reg_z = chunk_z >> 5
+    spawn_dist = math.hypot(cx, cz)
+    spawn_az = math.degrees(math.atan2(cx, cz)) % 360.0
+    spawn_dir = azimuth_to_compass(spawn_az)
+
+    if dim_key == "overworld":
+        portal_str = f"Nether Portal: ({int(round(cx / 8.0))}, {int(round(cz / 8.0))})"
+    elif dim_key == "nether":
+        portal_str = f"Overworld Portal: ({int(round(cx * 8.0))}, {int(round(cz * 8.0))})"
+    else:
+        portal_str = "End Dimension (no Nether link)"
+
+    cam_x, cam_y, cam_z, cam_yaw, cam_pitch = compute_camera_pose(b)
+    tp_base = f"/tp @s {cx:.0f} {cy + 4:.0f} {cz:.0f}"
+    tp_cam = f"/tp @s {cam_x:.1f} {cam_y:.1f} {cam_z:.1f} {cam_yaw:.1f} {cam_pitch:.1f}"
+
+    # Recording statistics across years
+    total_recs = 0
+    total_sec = 0.0
+    yr_parts: list[str] = []
+    mc_vers: set[str] = set()
+    first_date = ""
+    last_date = ""
+    if by_year:
+        all_recs: list[dict] = []
+        for yr in sorted(by_year.keys()):
+            if yr <= 0:
+                continue
+            rs = by_year[yr]
+            hrs = sum(float(r.get("duration_sec") or 0) for r in rs) / 3600.0
+            yr_parts.append(f"{yr}: {len(rs)} ({hrs:.0f}h)")
+            all_recs.extend(rs)
+        all_recs.sort(key=lambda r: float(r.get("start_ts") or 0))
+        total_recs = len(all_recs)
+        total_sec = sum(float(r.get("duration_sec") or 0) for r in all_recs)
+        mc_vers = {str(r.get("mc_version") or "") for r in all_recs if r.get("mc_version")}
+        if all_recs:
+            first_date = str(all_recs[0].get("date") or "")[:10]
+            last_date = str(all_recs[-1].get("date") or "")[:10]
+
+    span_diam = int(round(rad * 2.0))
+    return {
+        "dimension_key": dim_key,
+        "dimension_label": dim_label,
+        "dimension_short": dim_short,
+        "center": (cx, cy, cz),
+        "camera": (cam_x, cam_y, cam_z, cam_yaw, cam_pitch),
+        "chunk": (chunk_x, chunk_z),
+        "region_file": f"r.{reg_x}.{reg_z}.mca",
+        "spawn_dist": int(round(spawn_dist)),
+        "spawn_dir": spawn_dir,
+        "portal_str": portal_str,
+        "footprint_str": f"r={rad:.0f}b ({span_diam}×{span_diam} blocks)",
+        "tp_base": tp_base,
+        "tp_cam": tp_cam,
+        "total_recs": total_recs,
+        "total_hours": round(total_sec / 3600.0, 1),
+        "year_summary": "  |  ".join(yr_parts) if yr_parts else (b.get("hours_label") or "—"),
+        "date_span": f"{first_date} → {last_date}" if (first_date and last_date) else (b.get("era_label") or "—"),
+        "mc_versions": sorted(mc_vers),
+    }
+
+
+def _thumbs_dir(world_dir: str) -> str:
+    d = os.path.join(world_dir, "build_thumbs")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _safe_build_id(build: dict[str, Any]) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(build.get("id") or "build"))[:48] or "build"
+
+
+def _find_region_dirs_for_dimension(world_dir: str, dim_key: str) -> list[tuple[str, str]]:
+    """Return ``[(backup_name, region_dir), ...]`` ordered newest backup first for *dim_key*."""
+    broot = os.path.join(world_dir, "backups")
+    if not os.path.isdir(broot):
+        return []
+    mc_dim = {"overworld": "overworld", "nether": "the_nether", "end": "the_end"}.get(dim_key, "overworld")
+    legacy_sub = {"overworld": "region", "nether": os.path.join("DIM-1", "region"), "end": os.path.join("DIM1", "region")}.get(dim_key, "region")
+
+    backups = sorted(
+        [d for d in os.listdir(broot) if os.path.isdir(os.path.join(broot, d))],
+        reverse=True,
+    )
+    out: list[tuple[str, str]] = []
+    for bname in backups:
+        bdir = os.path.join(broot, bname)
+        try:
+            subdirs = [os.path.join(bdir, x) for x in os.listdir(bdir) if os.path.isdir(os.path.join(bdir, x))]
+        except OSError:
+            continue
+        # Prefer modern 26.x layout `dimensions/minecraft/<mc_dim>/region`, then legacy `<world>/region`
+        for sd in subdirs:
+            modern = os.path.join(sd, "dimensions", "minecraft", mc_dim, "region")
+            if os.path.isdir(modern):
+                out.append((bname, modern))
+        for sd in subdirs:
+            leg = os.path.join(sd, legacy_sub)
+            if os.path.isdir(leg):
+                out.append((bname, leg))
+    return out
+
+
+def _read_single_chunk_raw(mca_path: str, local_cx: int, local_cz: int) -> bytes | None:
+    """Fast direct-seek reader for ONE single chunk inside an ``.mca`` region file."""
+    idx = (local_cz & 31) * 32 + (local_cx & 31)
+    try:
+        with open(mca_path, "rb") as fh:
+            fh.seek(idx * 4)
+            loc = fh.read(4)
+            if len(loc) < 4:
+                return None
+            off = int.from_bytes(loc[:3], "big")
+            if off == 0:
+                return None
+            fh.seek(off * 4096)
+            hdr = fh.read(5)
+            if len(hdr) < 5:
+                return None
+            length = struct.unpack(">i", hdr[:4])[0]
+            comp = hdr[4]
+            if length <= 1 or length > 16 * 1024 * 1024:
+                return None
+            raw = fh.read(length - 1)
+        if comp == 2:
+            return zlib.decompress(raw)
+        if comp == 1:
+            return gzip.decompress(raw)
+        if comp == 3:
+            return raw
+    except (OSError, zlib.error, EOFError, struct.error):
+        return None
+    return None
+
+
+def render_build_map_thumbnail(
+    world_dir: str | None,
+    build: dict[str, Any],
+    *,
+    half_span: int | None = None,
+    out_size: int = 256,
+    force: bool = False,
+) -> tuple[Image.Image | None, dict[str, Any]]:
+    """Render (and cache) a real 1-block-per-pixel Minecraft aerial map thumbnail from the latest world backup."""
+    b = normalize_build(build)
+    cx_w = int(round(b["center_x"]))
+    cz_w = int(round(b["center_z"]))
+    dim_key, _dim_lbl, _dim_sh = normalize_dimension(b.get("dimension"))
+    span = int(half_span if half_span is not None else max(96, min(160, round(max(b["radius"] * 1.4, b["cam_dist"] * 1.3)))))
+
+    if not world_dir or not os.path.isdir(world_dir):
+        return None, {"source": "none", "error": "World folder not loaded"}
+
+    tdir = _thumbs_dir(world_dir)
+    sid = _safe_build_id(b)
+    png_path = os.path.join(tdir, f"{sid}_map.png")
+    meta_path = os.path.join(tdir, f"{sid}_map.json")
+
+    if not force and os.path.isfile(png_path) and os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            if (meta.get("cx") == cx_w and meta.get("cz") == cz_w
+                    and meta.get("dim") == dim_key and abs(int(meta.get("half_span", 0)) - span) <= 8):
+                img = Image.open(png_path).convert("RGBA")
+                if img.size != (out_size, out_size):
+                    img = img.resize((out_size, out_size), Image.Resampling.LANCZOS)
+                return img, meta
+        except Exception:
+            pass
+
+    # Find newest backup region dir that actually contains the build's center region file
+    center_rx = (cx_w >> 4) >> 5
+    center_rz = (cz_w >> 4) >> 5
+    target_mca = f"r.{center_rx}.{center_rz}.mca"
+    chosen_backup = ""
+    chosen_rdir = ""
+    for bname, rdir in _find_region_dirs_for_dimension(world_dir, dim_key):
+        if os.path.isfile(os.path.join(rdir, target_mca)):
+            chosen_backup = bname
+            chosen_rdir = rdir
+            break
+
+    if not chosen_rdir:
+        return None, {"source": "none", "error": f"Region {target_mca} not found in backups"}
+
+    size = span * 2
+    min_bx = cx_w - span
+    min_bz = cz_w - span
+    max_bx = min_bx + size - 1
+    max_bz = min_bz + size - 1
+
+    heights = [-32768] * (size * size)
+    rgb_buf = bytearray(size * size * 3)
+    # Fill missing pixels with deep slate
+    for i in range(0, len(rgb_buf), 3):
+        rgb_buf[i] = 15
+        rgb_buf[i + 1] = 23
+        rgb_buf[i + 2] = 42
+
+    c_min_x = min_bx >> 4
+    c_max_x = max_bx >> 4
+    c_min_z = min_bz >> 4
+    c_max_z = max_bz >> 4
+    colour_cache: dict[str, tuple[int, int, int]] = {}
+    y_min_seen = 9999
+    y_max_seen = -9999
+    chunks_loaded = 0
+
+    for chx in range(c_min_x, c_max_x + 1):
+        for chz in range(c_min_z, c_max_z + 1):
+            rx, rz = chx >> 5, chz >> 5
+            mca = os.path.join(chosen_rdir, f"r.{rx}.{rz}.mca")
+            if not os.path.isfile(mca):
+                continue
+            raw = _read_single_chunk_raw(mca, chx & 31, chz & 31)
+            if not raw:
+                continue
+            try:
+                sections, min_y, hm = terr_mod._fast_sections(raw)
+            except Exception:
+                continue
+            if not sections:
+                continue
+            chunks_loaded += 1
+            motion = hm.get("MOTION_BLOCKING") or hm.get("WORLD_SURFACE")
+            bits = 9
+            if motion:
+                bits = next((bt for bt in range(1, 17) if math.ceil(256 / (64 // bt)) == len(motion)), 9)
+
+            bx0 = chx * 16
+            bz0 = chz * 16
+            lz_start = max(0, min_bz - bz0)
+            lz_end = min(16, max_bz - bz0 + 1)
+            lx_start = max(0, min_bx - bx0)
+            lx_end = min(16, max_bx - bx0 + 1)
+
+            for lz in range(lz_start, lz_end):
+                pz = (bz0 + lz) - min_bz
+                row_off = pz * size
+                for lx in range(lx_start, lx_end):
+                    px = (bx0 + lx) - min_bx
+                    if dim_key == "nether":
+                        # Scan downward below Nether bedrock ceiling (Y=118..30) to reveal Nether bridges/builds!
+                        top = -32768
+                        bname_top = None
+                        for yy in range(118, 28, -2):
+                            bn = terr_mod._block_at(sections, lx, yy, lz)
+                            if bn and not bn.endswith("air"):
+                                top = yy
+                                bname_top = bn
+                                break
+                        if bname_top is None:
+                            continue
+                    else:
+                        if not motion:
+                            continue
+                        top = terr_mod._unpack(motion, bits, lz * 16 + lx) + min_y - 1
+                        if top < min_y:
+                            continue
+                        bname_top = terr_mod._block_at(sections, lx, top, lz)
+                        if not bname_top:
+                            continue
+
+                    if top < y_min_seen:
+                        y_min_seen = top
+                    if top > y_max_seen:
+                        y_max_seen = top
+                    heights[row_off + px] = top
+                    col = colour_cache.get(bname_top)
+                    if col is None:
+                        col = terr_mod.block_colour(bname_top)
+                        colour_cache[bname_top] = col
+                    o3 = (row_off + px) * 3
+                    rgb_buf[o3] = col[0]
+                    rgb_buf[o3 + 1] = col[1]
+                    rgb_buf[o3 + 2] = col[2]
+
+    if chunks_loaded == 0:
+        return None, {"source": "none", "error": f"No chunks decoded around ({cx_w}, {cz_w})"}
+
+    # Apply crisp northwest hill-shading so roofs, walls, cliffs & trees stand out in 3D relief!
+    for pz in range(size):
+        row = pz * size
+        prev_row = max(0, pz - 1) * size
+        for px in range(size):
+            h = heights[row + px]
+            if h == -32768:
+                continue
+            hn = heights[prev_row + px]
+            hw = heights[row + max(0, px - 1)]
+            dh = 0.0
+            if hn != -32768:
+                dh += (h - hn) * 0.65
+            if hw != -32768:
+                dh += (h - hw) * 0.35
+            shade = max(0.62, min(1.28, 1.0 + dh * 0.055))
+            o3 = (row + px) * 3
+            rgb_buf[o3] = min(255, int(rgb_buf[o3] * shade))
+            rgb_buf[o3 + 1] = min(255, int(rgb_buf[o3 + 1] * shade))
+            rgb_buf[o3 + 2] = min(255, int(rgb_buf[o3 + 2] * shade))
+
+    raw_img = Image.frombytes("RGB", (size, size), bytes(rgb_buf)).convert("RGBA")
+    out_img = raw_img.resize((out_size, out_size), Image.Resampling.LANCZOS)
+    meta = {
+        "source": "backup_map",
+        "cx": cx_w,
+        "cz": cz_w,
+        "dim": dim_key,
+        "half_span": span,
+        "backup": chosen_backup,
+        "chunks": chunks_loaded,
+        "min_y": y_min_seen if y_min_seen < 9999 else int(round(b["center_y"])),
+        "max_y": y_max_seen if y_max_seen > -9999 else int(round(b["center_y"])),
+        "png_path": png_path,
+    }
+    try:
+        raw_img.save(png_path, "PNG")
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, indent=2)
+    except OSError:
+        pass
+    return out_img, meta
+
+
+def capture_3d_thumbnail(world_dir: str | None, build: dict[str, Any]) -> dict[str, Any]:
+    """Capture a live 3D screenshot from running Minecraft (``GET /frame``) and cache as build's 3D thumbnail."""
+    if not world_dir or not os.path.isdir(world_dir):
+        return {"ok": False, "error": "Load a library world first."}
+    link, why = flashlink.find_link(timeout=1.0)
+    if link is None:
+        return {"ok": False, "error": why}
+    try:
+        png_bytes = link.frame(width=640)
+        img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+    except Exception as exc:
+        return {"ok": False, "error": f"Could not capture 3D frame: {exc}"}
+    tdir = _thumbs_dir(world_dir)
+    dst = os.path.join(tdir, f"{_safe_build_id(build)}_3d.png")
+    img.save(dst, "PNG")
+    return {"ok": True, "path": dst, "image": img}
+
+
+def load_cached_3d_thumbnail(world_dir: str | None, build: dict[str, Any]) -> Image.Image | None:
+    if not world_dir or not os.path.isdir(world_dir):
+        return None
+    dst = os.path.join(world_dir, "build_thumbs", f"{_safe_build_id(build)}_3d.png")
+    if not os.path.isfile(dst):
+        return None
+    try:
+        return Image.open(dst).convert("RGBA")
+    except Exception:
+        return None

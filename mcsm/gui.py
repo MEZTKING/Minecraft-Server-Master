@@ -7685,18 +7685,19 @@ class App(ttk.Frame):
 
         btree = ttk.Treeview(
             bt_wrap,
-            columns=("name", "player", "coords", "hours"),
+            columns=("name", "player", "dim", "coords", "hours"),
             show="headings",
             selectmode="browse",
         )
         for cid, hdr, w, st in (
-            ("name", "Build / Home", 210, True),
-            ("player", "Builder", 95, False),
-            ("coords", "X, Y, Z", 108, False),
-            ("hours", "Time", 88, False),
+            ("name", "Build / Home", 185, True),
+            ("player", "Builder", 86, False),
+            ("dim", "Dim", 56, False),
+            ("coords", "X, Y, Z", 104, False),
+            ("hours", "Time", 76, False),
         ):
             btree.heading(cid, text=hdr)
-            btree.column(cid, width=w, stretch=st)
+            btree.column(cid, width=w, stretch=st, anchor="center" if cid == "dim" else "w")
         btree.grid(row=0, column=0, sticky="nsew")
         bsb = ttk.Scrollbar(bt_wrap, orient="vertical", command=btree.yview)
         bsb.grid(row=0, column=1, sticky="ns")
@@ -7705,14 +7706,45 @@ class App(ttk.Frame):
         lbtns = ttk.Frame(left)
         lbtns.grid(row=2, column=0, sticky="ew", pady=(6, 6))
 
+        # Rich Build Details & Real World-Map / 3D Thumbnail Card
+        det_f = ttk.LabelFrame(left, text="Build Details & World Thumbnail", padding=6)
+        det_f.grid(row=3, column=0, sticky="ew")
+        det_f.columnconfigure(1, weight=1)
+
+        thumb_col = ttk.Frame(det_f)
+        thumb_col.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 8))
+        thumb_cv = tk.Canvas(thumb_col, width=156, height=156, bg="#0c1322",
+                             highlightthickness=1, highlightbackground="#334155")
+        thumb_cv.pack()
+        thumb_mode_var = tk.StringVar(value="map")
+        tbtn_row = ttk.Frame(thumb_col)
+        tbtn_row.pack(fill="x", pady=(3, 0))
+
+        info_col = ttk.Frame(det_f)
+        info_col.grid(row=0, column=1, sticky="nsew")
+        info_col.columnconfigure(0, weight=1)
+
+        det_dim_var = tk.StringVar(value="🌍 Overworld")
+        det_coords_var = tk.StringVar(value="Coords: —")
+        det_world_var = tk.StringVar(value="Chunk / Region: —")
+        det_spawn_var = tk.StringVar(value="Spawn / Portal: —")
+        det_elev_var = tk.StringVar(value="Map: Loading latest backup…")
+        det_recs_var = tk.StringVar(value="Timeline: —")
         era_var = tk.StringVar(value="")
         notes_var = tk.StringVar(value="")
-        note_f = ttk.LabelFrame(left, text="Selected Build Era & Notes", padding=6)
-        note_f.grid(row=3, column=0, sticky="ew")
-        note_f.columnconfigure(0, weight=1)
-        ttk.Label(note_f, textvariable=era_var, foreground="#2c5282", font=("Segoe UI", 9, "bold")).grid(
-            row=0, column=0, sticky="w", pady=(0, 3))
-        ttk.Entry(note_f, textvariable=notes_var).grid(row=1, column=0, sticky="ew")
+
+        ttk.Label(info_col, textvariable=det_dim_var, font=("Segoe UI", 9, "bold"),
+                  foreground="#38bdf8" if getattr(self, "dark_mode", False) else "#1d4ed8").grid(row=0, column=0, sticky="w")
+        ttk.Label(info_col, textvariable=det_coords_var, font=("Segoe UI", 8), wraplength=270, justify="left").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(info_col, textvariable=det_world_var, font=("Segoe UI", 8), wraplength=270, justify="left").grid(row=2, column=0, sticky="w", pady=(1, 0))
+        ttk.Label(info_col, textvariable=det_spawn_var, font=("Segoe UI", 8), wraplength=270, justify="left").grid(row=3, column=0, sticky="w", pady=(1, 0))
+        ttk.Label(info_col, textvariable=det_elev_var, font=("Segoe UI", 8), foreground="gray", wraplength=270, justify="left").grid(row=4, column=0, sticky="w", pady=(1, 0))
+        ttk.Label(info_col, textvariable=det_recs_var, font=("Segoe UI", 8), wraplength=270, justify="left").grid(row=5, column=0, sticky="w", pady=(2, 0))
+        tp_row = ttk.Frame(info_col)
+        tp_row.grid(row=6, column=0, sticky="ew", pady=(4, 2))
+        ttk.Label(det_f, text="Notes:", font=("Segoe UI", 8)).grid(row=1, column=1, sticky="w", pady=(2, 0))
+        notes_ent = ttk.Entry(det_f, textvariable=notes_var)
+        notes_ent.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
         # ── RIGHT PANE: Top = Fixed Camera Designer, Bottom = Guided Recordings ──
         right = ttk.Frame(paned, padding=(6, 0, 0, 0))
@@ -7742,6 +7774,7 @@ class App(ttk.Frame):
 
         v_name = tk.StringVar()
         v_player = tk.StringVar()
+        v_dim = tk.StringVar(value="Overworld")
         v_cx = tk.StringVar(value="0")
         v_cy = tk.StringVar(value="70")
         v_cz = tk.StringVar(value="0")
@@ -7774,12 +7807,19 @@ class App(ttk.Frame):
             "tl_lanes": [],
             "drag_start": None,
             "drag_cur": None,
+            "map_cache": {},   # build_id -> (PIL.Image, meta_dict)
+            "snap_cache": {},  # build_id -> PIL.Image
+            "render_seq": 0,
         }
 
         ttk.Label(ctrl, text="Build Name:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
-        ttk.Entry(ctrl, textvariable=v_name).grid(row=0, column=1, columnspan=4, sticky="ew", padx=(0, 8), pady=2)
-        ttk.Label(ctrl, text="Builder:").grid(row=0, column=5, sticky="w", padx=(0, 4), pady=2)
-        ttk.Entry(ctrl, textvariable=v_player, width=14).grid(row=0, column=6, columnspan=2, sticky="ew", pady=2)
+        ttk.Entry(ctrl, textvariable=v_name).grid(row=0, column=1, columnspan=2, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(ctrl, text="Builder:").grid(row=0, column=3, sticky="w", padx=(0, 3), pady=2)
+        ttk.Entry(ctrl, textvariable=v_player, width=12).grid(row=0, column=4, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(ctrl, text="Dim:").grid(row=0, column=5, sticky="w", padx=(0, 3), pady=2)
+        dim_cb = ttk.Combobox(ctrl, textvariable=v_dim, values=["Overworld", "Nether", "End"], state="readonly", width=11)
+        dim_cb.grid(row=0, column=6, columnspan=2, sticky="ew", pady=2)
+        dim_cb.bind("<<ComboboxSelected>>", lambda _e: (_sync_from_controls(), _request_map_thumb(_cur_build(), force=False)))
 
         ttk.Label(ctrl, text="Center X:").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
         ttk.Entry(ctrl, textvariable=v_cx, width=9).grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=2)
@@ -7992,6 +8032,105 @@ class App(ttk.Frame):
             i = max(0, min(len(builds) - 1, state["idx"]))
             return builds[i]
 
+        def _refresh_details_panel(b: dict) -> None:
+            d = bc.build_details(b, state.get("by_year"))
+            det_dim_var.set(f"{d['dimension_label']}  ·  {d['date_span']}")
+            cx, cy, cz = d["center"]
+            det_coords_var.set(f"Base: ({cx:.0f}, {cy:.0f}, {cz:.0f})  ·  {d['footprint_str']}")
+            det_world_var.set(f"Chunk ({d['chunk'][0]}, {d['chunk'][1]})  ·  Region {d['region_file']}")
+            det_spawn_var.set(f"Spawn: {d['spawn_dist']:,}b {d['spawn_dir']}  ·  {d['portal_str']}")
+            mc_str = f"  ·  MC {', '.join(d['mc_versions'])}" if d["mc_versions"] else ""
+            det_recs_var.set(f"Activity: {d['year_summary']}{mc_str}")
+            cached = state["map_cache"].get(b["id"])
+            if cached and cached[1].get("source") == "backup_map":
+                m = cached[1]
+                det_elev_var.set(f"Surface Y={m.get('min_y')}..{m.get('max_y')}  ·  Backup {m.get('backup', '')[:10]}")
+            elif cached and cached[1].get("error"):
+                det_elev_var.set(f"Map: {cached[1]['error']}")
+            else:
+                det_elev_var.set("Map: Rendering aerial view from latest backup…")
+            _draw_thumb_preview(b)
+
+        def _draw_thumb_preview(b: dict) -> None:
+            from PIL import ImageTk
+            thumb_cv.delete("all")
+            bid = b["id"]
+            mode = thumb_mode_var.get()
+            img = None
+            if mode == "3d":
+                img = state["snap_cache"].get(bid)
+                if img is None:
+                    img = bc.load_cached_3d_thumbnail(world_dir, b)
+                    if img is not None:
+                        state["snap_cache"][bid] = img
+            if img is None:
+                cached = state["map_cache"].get(bid)
+                if cached and cached[0] is not None:
+                    img = cached[0]
+            if img is not None:
+                im_fit = img.copy()
+                im_fit.thumbnail((156, 156))
+                tk_im = ImageTk.PhotoImage(im_fit)
+                thumb_cv.create_image(78, 78, anchor="center", image=tk_im)
+                thumb_cv._img = tk_im
+                # Tiny crosshair on aerial map center
+                if mode != "3d" or bid not in state["snap_cache"]:
+                    thumb_cv.create_oval(74, 74, 82, 82, outline="#fbbf24", width=2)
+            else:
+                lbl = "No 3D snap yet.\nClick '📷 Snap 3D'\nwhile in Flashback!" if mode == "3d" else "Rendering\nMinecraft map…"
+                thumb_cv.create_text(78, 78, text=lbl, fill="#94a3b8", font=("Segoe UI", 8), justify="center")
+
+        def _request_map_thumb(b: dict, *, force: bool = False) -> None:
+            bid = b["id"]
+            if not force and bid in state["map_cache"]:
+                _draw_thumb_preview(b)
+                _draw_blueprint(b)
+                _refresh_details_panel(b)
+                return
+            b_copy = _copy.deepcopy(b)
+            state["render_seq"] += 1
+            seq = state["render_seq"]
+
+            def _worker():
+                im, meta = bc.render_build_map_thumbnail(world_dir, b_copy, out_size=256, force=force)
+
+                def _apply():
+                    if not win.winfo_exists():
+                        return
+                    state["map_cache"][bid] = (im, meta)
+                    if _cur_build()["id"] == bid:
+                        _refresh_details_panel(_cur_build())
+                        _draw_blueprint(_cur_build())
+
+                win.after(0, _apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _snap_3d_thumb() -> None:
+            b = _cur_build()
+            res = bc.capture_3d_thumbnail(world_dir, b)
+            if not res.get("ok"):
+                messagebox.showwarning(APP_NAME, f"Could not snap 3D thumbnail:\n\n{res.get('error')}", parent=win)
+                return
+            state["snap_cache"][b["id"]] = res["image"]
+            thumb_mode_var.set("3d")
+            _draw_thumb_preview(b)
+
+        def _copy_tp(kind: str) -> None:
+            d = bc.build_details(_cur_build(), state.get("by_year"))
+            cmd = d["tp_cam"] if kind == "cam" else d["tp_base"]
+            win.clipboard_clear()
+            win.clipboard_append(cmd)
+            det_elev_var.set(f"Copied: {cmd}")
+
+        ttk.Button(tbtn_row, text="🗺 Map", width=6, command=lambda: (thumb_mode_var.set("map"), _draw_thumb_preview(_cur_build()))).pack(side="left", padx=(0, 2))
+        ttk.Button(tbtn_row, text="📷 3D", width=5, command=lambda: (thumb_mode_var.set("3d"), _draw_thumb_preview(_cur_build()))).pack(side="left", padx=(0, 2))
+        ttk.Button(tbtn_row, text="Snap", width=5, command=_snap_3d_thumb).pack(side="left", padx=(0, 2))
+        ttk.Button(tbtn_row, text="↻", width=2, command=lambda: _request_map_thumb(_cur_build(), force=True)).pack(side="left")
+
+        ttk.Button(tp_row, text="📋 Copy /tp Cam", command=lambda: _copy_tp("cam")).pack(side="left", padx=(0, 4))
+        ttk.Button(tp_row, text="📋 Copy /tp Base", command=lambda: _copy_tp("base")).pack(side="left")
+
         def _draw_blueprint(b: dict) -> None:
             from PIL import ImageTk
             from . import charts
@@ -8001,7 +8140,15 @@ class App(ttk.Frame):
             dx = cam_x - float(b.get("center_x", 0.0))
             dz = cam_z - float(b.get("center_z", 0.0))
             dist = _math.hypot(dx, dz)
-            img = charts.render_camera_radar(W, H, b, cam_pose, dark=getattr(self, "dark_mode", False))
+            cached = state["map_cache"].get(b["id"])
+            t_img = cached[0] if (cached and cached[0] is not None) else None
+            t_span = float(cached[1].get("half_span") or 0) if (cached and cached[1]) else None
+            img = charts.render_camera_radar(
+                W, H, b, cam_pose,
+                dark=getattr(self, "dark_mode", False),
+                terrain_bg=t_img,
+                terrain_half_span=t_span,
+            )
             tk_img = ImageTk.PhotoImage(img)
             cam_cv.delete("all")
             cam_cv.create_image(0, 0, anchor="nw", image=tk_img)
@@ -8047,6 +8194,7 @@ class App(ttk.Frame):
             b = _cur_build()
             b["name"] = v_name.get().strip() or b["name"]
             b["player"] = v_player.get().strip()
+            b["dimension"] = bc.normalize_dimension(v_dim.get())[0]
             b["notes"] = notes_var.get().strip()
             for k, var in (("center_x", v_cx), ("center_y", v_cy), ("center_z", v_cz),
                            ("radius", v_rad), ("pan_arc_deg", v_pan)):
@@ -8080,11 +8228,13 @@ class App(ttk.Frame):
             v_az_txt.set(f"{b['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b['cam_azimuth_deg'])})")
             v_dh_txt.set(f"Dist {b['cam_dist']:.0f}b · Height +{b['cam_height']:.0f}b")
             _draw_blueprint(b)
+            _refresh_details_panel(b)
             # Update left tree row text
             iid = str(state["idx"])
             if btree.exists(iid):
                 btree.item(iid, values=(
                     b["name"], b["player"],
+                    bc.normalize_dimension(b.get("dimension"))[2],
                     f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
                     b.get("hours_label") or "",
                 ))
@@ -8362,6 +8512,8 @@ class App(ttk.Frame):
             state["loading"] = True
             v_name.set(b["name"])
             v_player.set(b["player"])
+            dk = bc.normalize_dimension(b.get("dimension"))[0]
+            v_dim.set({"overworld": "Overworld", "nether": "Nether", "end": "End"}.get(dk, "Overworld"))
             v_cx.set(f"{b['center_x']:.0f}")
             v_cy.set(f"{b['center_y']:.0f}")
             v_cz.set(f"{b['center_z']:.0f}")
@@ -8383,14 +8535,17 @@ class App(ttk.Frame):
             v_az_txt.set(f"{b['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b['cam_azimuth_deg'])})")
             v_dh_txt.set(f"Dist {b['cam_dist']:.0f}b · Height +{b['cam_height']:.0f}b")
             state["loading"] = False
-            _draw_blueprint(b)
             _refresh_recordings()
+            _refresh_details_panel(b)
+            _draw_blueprint(b)
+            _request_map_thumb(b, force=False)
 
         def _refresh_build_tree(select_idx: int = 0) -> None:
             btree.delete(*btree.get_children())
             for i, b in enumerate(builds):
                 btree.insert("", "end", iid=str(i), values=(
                     b["name"], b["player"],
+                    bc.normalize_dimension(b.get("dimension"))[2],
                     f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
                     b.get("hours_label") or "",
                 ))
