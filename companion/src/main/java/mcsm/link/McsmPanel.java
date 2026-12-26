@@ -1562,9 +1562,15 @@ public final class McsmPanel {
         boolean pushedUndo = false;
         String nowStr = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
 
+        // Clean out any legacy bogus 0:00 imported stat milestones (e.g. "first villager trade" clamped to tick 0)
+        doc.markers.removeIf(ex -> ex.tick <= 0 && ex.note != null
+                && ex.note.equalsIgnoreCase("Imported moment (celebration)"));
+
         // 1. Import detected Moments as Highlight markers
         for (SidecarData.MomentItem mo : doc.moments) {
             int t = Math.max(0, mo.tick);
+            // Skip imprecise backup-diff stat milestones that span the whole replay from 0:00
+            if (t == 0 && (mo.end_tick - t) > 12000) continue;
             boolean dup = false;
             for (SidecarData.MarkerItem ex : doc.markers) {
                 if (Math.abs(ex.tick - t) <= 20 && ex.title.equalsIgnoreCase(mo.title)) {
@@ -1914,6 +1920,7 @@ public final class McsmPanel {
             } else {
                 for (int i = 0; i < doc.moments.size(); i++) {
                     SidecarData.MomentItem m = doc.moments.get(i);
+                    if (m.tick <= 0 && (m.end_tick - m.tick) > 12000) continue;
                     if (!q.isEmpty() && !m.title.toLowerCase(Locale.ROOT).contains(q)) continue;
                     ImGuiBridge.pushID(10000 + i);
                     String line = String.format(Locale.ROOT, "[%s] %.1f  %s", fmtTick(m.tick), m.score, m.title);

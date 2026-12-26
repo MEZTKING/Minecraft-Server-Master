@@ -2237,9 +2237,18 @@ def panel_data(data: m.ServerData, r: m.Replay, moments: list[dict] | None = Non
     ms0, ms1 = int(t0.timestamp() * 1000), int(t1.timestamp() * 1000)
     out_m = []
     for mo in moments or []:
-        if mo["end"] < ms0 or mo["start"] > ms1:
+        m_start = int(mo.get("start") or 0)
+        m_end = int(mo.get("end") or m_start)
+        if m_end < ms0 or m_start > ms1:
             continue
-        out_m.append({"tick": max(0, int((mo["start"] - ms0) / 50)), "end_tick": int((min(mo["end"], ms1) - ms0) / 50),
+        # Skip imprecise multi-day backup-diff stat milestones (e.g. "first villager trade"
+        # spanning weeks between backups) — they have no exact timestamp and would clamp to 0:00!
+        span_ms = m_end - m_start
+        if span_ms > 6 * 3600 * 1000:
+            continue
+        if m_start < ms0 - 300_000 and m_end > ms1 + 300_000:
+            continue
+        out_m.append({"tick": max(0, int((m_start - ms0) / 50)), "end_tick": int((min(m_end, ms1) - ms0) / 50),
                       "title": mo.get("title", "")[:160], "score": mo.get("score", 0),
                       "mood": mo.get("mood") or "", "tags": list(mo.get("tags") or [])})
     out_m.sort(key=lambda x: x["tick"])
@@ -2937,6 +2946,10 @@ def import_server_events_as_markers(
             if not isinstance(mo, dict):
                 continue
             t = max(0, int(mo.get("tick") or 0))
+            et = int(mo.get("end_tick") or t)
+            # Skip legacy imprecise full-replay-spanning stat milestones clamped to tick 0
+            if t == 0 and (et - t) > 12000:
+                continue
             title = str(mo.get("title") or "").strip() or f"Moment @ {fmt_marker_tick(t)}"
             candidates.append((t, "Highlight", title, "Imported from MCSM moments"))
         for ev in doc.get("events") or []:
