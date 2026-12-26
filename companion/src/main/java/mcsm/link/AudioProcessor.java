@@ -237,6 +237,7 @@ public final class AudioProcessor {
                 || !"off".equals(m.muffle)
                 || m.reverb > 0.005
                 || m.normalize
+                || m.smooth_dynamics
                 || !m.ducks.isEmpty();
     }
 
@@ -390,6 +391,11 @@ public final class AudioProcessor {
         // Stereo Schroeder reverb
         if (m.reverb > 0.005) {
             applyStereoReverb(ch, sampleRate, (float) Math.min(1.0, m.reverb));
+        }
+
+        // Optional Smooth Dynamics (gentle 2.5:1 stereo-linked broadcast leveller: lifts quiet intros & tames huge drops)
+        if (m.smooth_dynamics) {
+            applySmoothDynamics(ch, sampleRate);
         }
 
         // Measure pre-volume source RMS & Peak dBFS so MCSM Desktop & In-Game Equaliser know true loudness
@@ -836,6 +842,59 @@ public final class AudioProcessor {
             }
         }
         return new double[]{liveDb, avgDb, peakDb};
+    }
+
+    /**
+     * Gentle stereo-linked broadcast dynamics leveller (2.5:1 ratio, 45ms attack / 320ms release,
+     * silence gate at -48 dBFS). Smoothly lifts whisper-quiet intros (up to +7.5 dB) and tames sudden
+     * loud spikes while preserving musical punch and zero background noise on silent passages.
+     */
+    private static void applySmoothDynamics(float[][] ch, float sampleRate) {
+        int n = ch[0].length;
+        if (n < 64) return;
+        float sr = Math.max(8000f, sampleRate);
+        double atkCoef = Math.exp(-1.0 / (0.045 * sr));
+        double relCoef = Math.exp(-1.0 / (0.320 * sr));
+        double gainSmoothCoef = Math.exp(-1.0 / (0.025 * sr));
+        double envSq = 1e-6;
+        double curGain = 1.0;
+
+        float[] L = ch[0];
+        float[] R = ch[1];
+        for (int i = 0; i < n; i++) {
+            double l = L[i];
+            double r = R[i];
+            double power = 0.5 * (l * l + r * r);
+            double coef = power > envSq ? atkCoef : relCoef;
+            envSq = coef * envSq + (1.0 - coef) * power;
+            double rms = Math.sqrt(envSq);
+            double db = 20.0 * Math.log10(Math.max(rms, 1e-5));
+
+            double targetGainDb;
+            if (db < -48.0) {
+                // Below silence gate: fade gain smoothly back toward 0 dB so quiet tails stay clean
+                targetGainDb = 0.0;
+            } else {
+                // Gentle 2.5:1 pull toward -18 dBFS (slope = 0.6) clamped to [-7.5 dB .. +7.5 dB]
+                double diff = -18.0 - db;
+                targetGainDb = Math.max(-7.5, Math.min(7.5, diff * 0.60));
+            }
+            double targetGain = Math.pow(10.0, targetGainDb / 20.0);
+            curGain = gainSmoothCoef * curGain + (1.0 - gainSmoothCoef) * targetGain;
+            L[i] = softLimit((float) (l * curGain));
+            R[i] = softLimit((float) (r * curGain));
+        }
+    }
+
+    /**
+     * Automatically turns on {@code m.normalize} when a song is naturally so quiet that matching
+     * {@code targetRmsDb} would otherwise exceed 100% volume (unlocking up to +12 dB of clean boost).
+     */
+    public static void enableAutoNormalizeIfNeeded(LoudnessProfile p, SidecarData.MusicConfig m, double targetRmsDb) {
+        if (p == null || m == null) return;
+        if (!m.normalize && (targetRmsDb - p.srcRmsDb) > 0.2 && p.srcPeakDb < -1.2) {
+            m.normalize = true;
+        }
     }
 
     /** Computes exact linear volume gain so output RMS hits {@code targetRmsDb} without clipping above -1 dBFS. */

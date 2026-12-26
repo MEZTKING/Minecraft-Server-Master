@@ -362,6 +362,7 @@ public final class SidecarData {
         public String muffle = "off";     // off, light, heavy
         public double reverb = 0.0;       // 0.0 .. 1.0
         public boolean normalize = false;
+        public boolean smooth_dynamics = false; // gentle 2.5:1 soft leveller (lifts quiet intros & tames huge loud spikes)
         public Double measured_rms_db = null;
         public Double measured_peak_db = null;
         public String added_at = "";

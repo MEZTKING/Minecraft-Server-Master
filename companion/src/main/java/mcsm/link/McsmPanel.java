@@ -2291,7 +2291,10 @@ public final class McsmPanel {
         ImGuiBridge.sameLine();
         if (modeBtn("Exp", "exp".equals(m.fade_curve))) { WorldCaptionManager.pushUndo("Fade curve Exp"); m.fade_curve = "exp"; WorldCaptionManager.markDirty(); }
         ImGuiBridge.sameLine();
-        if (ImGuiBridge.checkbox("Normalize", m.normalize)) { WorldCaptionManager.pushUndo("Toggle Normalize"); m.normalize = !m.normalize; WorldCaptionManager.markDirty(); }
+        if (ImGuiBridge.checkbox("Normalize", m.normalize)) { WorldCaptionManager.pushUndo("Toggle Normalize"); m.normalize = !m.normalize; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.checkbox("Smooth Dynamics", m.smooth_dynamics)) { WorldCaptionManager.pushUndo("Toggle Smooth Dynamics"); m.smooth_dynamics = !m.smooth_dynamics; WorldCaptionManager.markDirty(); scheduleAutoApply(m.id); }
+        ImGuiBridge.tooltip("Gentle 2.5:1 leveller: lifts whisper-quiet intros & tames huge loud spikes. Use ON for orchestral/cinematic tracks with big volume swings; leave OFF for rock/pop/already-even songs.");
 
         // Volume Ducking (dip music during talking / dramatic moments)
         ImGuiBridge.separator();
@@ -3431,6 +3434,7 @@ public final class McsmPanel {
                     if (lp != null) {
                         cfg.measured_rms_db = lp.srcRmsDb;
                         cfg.measured_peak_db = lp.srcPeakDb;
+                        AudioProcessor.enableAutoNormalizeIfNeeded(lp, cfg, ecfg.auto_level_target_db);
                         cfg.volume = AudioProcessor.recommendedGainForTarget(lp, cfg, ecfg.auto_level_target_db);
                     }
                 }
@@ -3520,6 +3524,7 @@ public final class McsmPanel {
         WorldCaptionManager.pushUndo(String.format(Locale.ROOT, "Equalise to %.0f dB", targetDb));
         m.measured_rms_db = lp.srcRmsDb;
         m.measured_peak_db = lp.srcPeakDb;
+        AudioProcessor.enableAutoNormalizeIfNeeded(lp, m, targetDb);
         m.volume = AudioProcessor.recommendedGainForTarget(lp, m, targetDb);
         WorldCaptionManager.markDirty();
         pendingAutoApplyAtMs = 0L;
@@ -3554,6 +3559,7 @@ public final class McsmPanel {
                     if (lp != null) {
                         s.measured_rms_db = lp.srcRmsDb;
                         s.measured_peak_db = lp.srcPeakDb;
+                        AudioProcessor.enableAutoNormalizeIfNeeded(lp, s, targetDb);
                         s.volume = AudioProcessor.recommendedGainForTarget(lp, s, targetDb);
                     }
                     java.nio.file.Path outWav = AudioProcessor.renderProcessedWav(s, audioDir, doc.replay + "-" + s.id);
@@ -4295,7 +4301,9 @@ public final class McsmPanel {
         ImGuiBridge.textWrapped("• Pick your OWN Drop: scrub to the exact beat drop on any song and click 'Set Drop = Here' (in Music & Beats here, or in Desktop Suggest Music / Copyright Test). Then click 'Start @ Drop (-5s)' or '+Drop' in Music Library to build straight into your drop!");
         ImGuiBridge.textWrapped("• Cut on Bar lines (never mid-lyric): tick 'Beats' + 'Bars only', click 'Snap to beat', then click 'Cut AFTER playhead' right on a Bar line.");
         ImGuiBridge.textWrapped("• Match exits to energy: Action -> Action = cut on a beat or SFX with 0.5-1.0s Smooth Fade Out; Climax -> Peaceful Outro = 2.5-3.5s Fade Out + 0.5-1s quiet ambience before fading in the peaceful track; Mid-song echo = 1.5-2.5s Fade Out + Reverb ~0.30.");
-        ImGuiBridge.textWrapped("• Equalise loudness: click 'Balanced -18dB' (or 'Loud -14dB' / 'BG -24dB') on every clip so song cuts never jump in volume.");
+        ImGuiBridge.textWrapped("• Equalise loudness: click 'Match ALL -18dB' (or leave 'Auto-level new songs' ON) so quiet & loud songs play at the exact same level. Ultra-quiet tracks auto-enable Normalize for extra clean boost.");
+        ImGuiBridge.textWrapped("• When to tick 'Smooth Dynamics' (per song): turn ON for cinematic/orchestral tracks (Skyrim, Baldur's Gate, Attack on Titan) whose quiet intros are hard to hear or whose sudden drops blast too loud. Leave OFF for rock, pop, electronic, or hype songs that are already loud & even (use 0.5-1.5s Fade In instead if a song slams in at 0:00).");
+        ImGuiBridge.textWrapped("• YouTube Master Lock (-14 LUFS): keep ON in the Export tab alongside 'Normalize Minecraft SFX' (65%) so every exported clip hits YouTube's exact -14 LUFS / -1.5 dBTP standard with zero pumping.");
 
         // 3) UNCOMMON / ADVANCED CONTROLS (collapsible so the everyday guide stays clean!)
         ImGuiBridge.separator();
