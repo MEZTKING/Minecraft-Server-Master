@@ -14,6 +14,7 @@ Supported import sources:
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import html
 import json
@@ -342,8 +343,10 @@ def summary(world_dir: str) -> dict:
     media_n = sum(len(m.get("attachments") or []) for m in msgs)
     img_n = sum(1 for m in msgs for a in (m.get("attachments") or []) if a.get("kind") == "image")
     vid_n = sum(1 for m in msgs for a in (m.get("attachments") or []) if a.get("kind") == "video")
+    txt_n = sum(1 for m in msgs if not (m.get("attachments") or []))
     return {
         "messages": len(msgs),
+        "text_only": txt_n,
         "attachments": media_n,
         "images": img_n,
         "videos": vid_n,
@@ -408,6 +411,19 @@ def _copy_or_download_media(world_dir: str, src_ref: str, *, base_dir: str = "",
     return None, name
 
 
+_AUTHOR_TS_RE = re.compile(r"\s*\d{1,2}/\d{1,2}/20\d{2},\s*\d{1,2}:\d{2}\s*(?:am|pm)\s*$", re.IGNORECASE)
+
+
+def _clean_author(name: str) -> str:
+    s = str(name or "").strip()
+    if s.startswith("@") and len(s) > 1:
+        s = s[1:].strip()
+    s = re.sub(r"Click to see attachment.*$", "", s, flags=re.IGNORECASE).strip()
+    s = _AUTHOR_TS_RE.sub("", s).strip()
+    s = re.sub(r"(\([^)]+\))\s*MHH$", r"\1", s).strip()
+    return s or "Unknown"
+
+
 def _normalize_message(raw: dict, default_channel: str, world_dir: str, *,
                        base_dir: str = "", download_remote: bool = True) -> dict | None:
     ts_ms = (parse_timestamp_ms(raw.get("ts_ms"))
@@ -422,7 +438,7 @@ def _normalize_message(raw: dict, default_channel: str, world_dir: str, *,
         author = str(author_raw.get("nickname") or author_raw.get("name") or author_raw.get("username") or "Unknown")
     else:
         author = str(author_raw or "Unknown")
-    author = author.strip() or "Unknown"
+    author = _clean_author(author)
 
     channel = str(raw.get("channel") or default_channel or "discord").strip().lstrip("#") or "discord"
     content = str(raw.get("content") or raw.get("text") or "").strip()
@@ -469,7 +485,7 @@ def _normalize_message(raw: dict, default_channel: str, world_dir: str, *,
     if not content and not attachments:
         return None
 
-    return {
+    out_msg: dict[str, Any] = {
         "id": msg_id,
         "timestamp": iso,
         "ts_ms": ts_ms,
@@ -478,13 +494,63 @@ def _normalize_message(raw: dict, default_channel: str, world_dir: str, *,
         "content": content,
         "attachments": attachments,
     }
+    ch_id = str(raw.get("channel_id") or "").strip()
+    if ch_id and _SNOWFLAKE_RE.match(ch_id):
+        out_msg["channel_id"] = ch_id
+
+    reply_raw = raw.get("reply_to")
+    if not reply_raw and isinstance(raw.get("referencedMessage"), dict):
+        rm = raw["referencedMessage"]
+        ra = rm.get("author")
+        ra_name = (ra.get("nickname") or ra.get("name") or "") if isinstance(ra, dict) else str(ra or "")
+        rc = str(rm.get("content") or "").strip()
+        if ra_name or rc:
+            reply_raw = f"{ra_name}: {rc}" if (ra_name and rc) else (ra_name or rc)
+    if isinstance(reply_raw, dict):
+        ra = str(reply_raw.get("author") or "").strip()
+        rt = str(reply_raw.get("text") or reply_raw.get("content") or "").strip()
+        reply_str = f"{ra}: {rt}" if (ra and rt) else (ra or rt)
+    else:
+        reply_str = str(reply_raw or "").strip()
+    if reply_str:
+        out_msg["reply_to"] = reply_str[:160]
+
+    raw_rx = raw.get("reactions") or []
+    reactions = []
+    if isinstance(raw_rx, list):
+        for rx in raw_rx:
+            if not isinstance(rx, dict):
+                continue
+            em = rx.get("emoji")
+            if isinstance(em, dict):
+                em_str = str(em.get("name") or em.get("code") or "").strip()
+            else:
+                em_str = str(em or "").strip()
+            try:
+                cnt = int(rx.get("count") or 1)
+            except (TypeError, ValueError):
+                cnt = 1
+            if em_str and cnt > 0:
+                reactions.append({"emoji": em_str[:24], "count": cnt})
+    if reactions:
+        out_msg["reactions"] = reactions[:12]
+
+    return out_msg
 
 
 def merge_messages(world_dir: str, raw_messages: list[dict], *, channel: str = "discord",
                    base_dir: str = "", download_remote: bool = True,
-                   vault_backup_dir: str | None = None) -> dict:
+                   vault_backup_dir: str | None = None,
+                   guild_id: str = "", channel_id: str = "") -> dict:
     """Normalize, download/copy attachments locally, deduplicate, and save into ``<world>/discord/``."""
     doc = load_store(world_dir)
+    if guild_id and _SNOWFLAKE_RE.match(str(guild_id).strip()):
+        doc["guild_id"] = str(guild_id).strip()
+    if channel_id and _SNOWFLAKE_RE.match(str(channel_id).strip()):
+        cids = dict(doc.get("channel_ids") or {})
+        cids[str(channel or "discord").strip().lstrip("#").lower()] = str(channel_id).strip()
+        doc["channel_ids"] = cids
+
     by_id: dict[str, dict] = {str(m["id"]): m for m in (doc.get("messages") or []) if m.get("id")}
     added = 0
     updated = 0
@@ -498,10 +564,37 @@ def merge_messages(world_dir: str, raw_messages: list[dict], *, channel: str = "
             continue
         mid = norm["id"]
         if mid in by_id:
-            # Keep any already-downloaded local files if the new record lacks them
-            old_atts = by_id[mid].get("attachments") or []
-            if len(norm["attachments"]) >= len(old_atts):
-                by_id[mid] = norm
+            old = by_id[mid]
+            changed = False
+            old_atts = list(old.get("attachments") or [])
+            new_atts = list(norm.get("attachments") or [])
+            old_local = sum(1 for a in old_atts if a.get("file"))
+            new_local = sum(1 for a in new_atts if a.get("file"))
+            merged = dict(old)
+            # Never lose already-downloaded local media when merging text-only or URL-only records
+            if new_atts and (new_local > old_local or (new_local == old_local and len(new_atts) > len(old_atts))):
+                merged["attachments"] = new_atts
+                changed = True
+            # Upgrade text content when the new record carries fuller/non-empty text
+            new_c = str(norm.get("content") or "").strip()
+            old_c = str(old.get("content") or "").strip()
+            if new_c and (not old_c or len(new_c) > len(old_c)):
+                merged["content"] = new_c
+                changed = True
+            if (not old.get("author") or old.get("author") == "Unknown") and norm.get("author") and norm.get("author") != "Unknown":
+                merged["author"] = norm["author"]
+                changed = True
+            if norm.get("reply_to") and not old.get("reply_to"):
+                merged["reply_to"] = norm["reply_to"]
+                changed = True
+            if norm.get("reactions") and norm.get("reactions") != old.get("reactions"):
+                merged["reactions"] = norm["reactions"]
+                changed = True
+            if norm.get("channel_id") and not old.get("channel_id"):
+                merged["channel_id"] = norm["channel_id"]
+                changed = True
+            if changed:
+                by_id[mid] = merged
                 updated += 1
         else:
             by_id[mid] = norm
@@ -544,21 +637,32 @@ def import_discord_json(world_dir: str, json_path: str, *, download_remote: bool
         payload = json.load(fh)
     base_dir = os.path.dirname(os.path.abspath(json_path))
     channel = "discord"
+    guild_id = ""
+    channel_id = ""
     raw_msgs: list[dict] = []
     if isinstance(payload, list):
         raw_msgs = payload
     elif isinstance(payload, dict):
+        g = payload.get("guild")
+        if isinstance(g, dict):
+            guild_id = str(g.get("id") or "").strip()
+        elif payload.get("guild_id"):
+            guild_id = str(payload.get("guild_id") or "").strip()
         ch = payload.get("channel")
         if isinstance(ch, dict):
             channel = str(ch.get("name") or "discord")
+            channel_id = str(ch.get("id") or "").strip()
         elif isinstance(ch, str) and ch.strip():
             channel = ch.strip()
+        if not channel_id and payload.get("channel_id"):
+            channel_id = str(payload.get("channel_id") or "").strip()
         raw_msgs = list(payload.get("messages") or [])
     else:
         raise ValueError("Unsupported Discord JSON structure")
     return merge_messages(
         world_dir, raw_msgs, channel=channel, base_dir=base_dir,
         download_remote=download_remote, vault_backup_dir=vault_backup_dir,
+        guild_id=guild_id, channel_id=channel_id,
     )
 
 
@@ -733,8 +837,14 @@ def _find_best_recording_for_ts(ts_ms: int, day: str, all_recs: list[dict], day_
     """Find the best playable recording covering *ts_ms* (exact overlap first, else closest within ±3h on same day)."""
     if not ts_ms:
         return None
+    # Check recordings on the same day + previous day (for sessions crossing midnight) in O(k)
+    cand_pool = list(day_recs.get(day) or [])
+    if ts_ms >= 86_400_000:
+        prev_day = datetime.fromtimestamp((ts_ms - 86_400_000) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        if prev_day != day and prev_day in day_recs:
+            cand_pool.extend(day_recs[prev_day])
     # 1. Exact overlap (recording was active when Discord screenshot/message was posted!)
-    hits = [r for r in all_recs if r["start_ms"] - 60_000 <= ts_ms <= r["end_ms"] + 60_000]
+    hits = [r for r in cand_pool if r["start_ms"] - 60_000 <= ts_ms <= r["end_ms"] + 60_000]
     if hits:
         # Prefer Flashback if both exist, else longest/closest
         hits.sort(key=lambda r: (0 if r["format"] == "flashback" else 1, -r["dur_s"]))
@@ -799,6 +909,7 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
     channel_ids = {str(k).lower(): str(v) for k, v in (doc.get("channel_ids") or {}).items()}
 
     sv_events = ctx["events"]
+    sv_ts = [e["ts_ms"] for e in sv_events]
     day_cov = ctx["day_coverage"]
     day_recs = ctx["day_recordings"]
     all_recs = ctx["all_recordings"]
@@ -808,15 +919,16 @@ def build_timeline_html(world_dir: str, data=None, *, out_path: str | None = Non
         ts = int(msg.get("ts_ms") or 0)
         day = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d") if ts else "unknown"
         cov = day_cov.get(day) or {"flashback": 0, "replaymod": 0, "broken": 0, "mc": [], "gap": True}
+        lo = bisect.bisect_left(sv_ts, ts - 2 * 3600 * 1000)
+        hi = bisect.bisect_right(sv_ts, ts + 2 * 3600 * 1000)
         nearby = [
             {
                 "title": e["title"], "ts_ms": e["ts_ms"], "end_ms": e["end_ms"],
                 "rec_count": e["rec_count"], "score": e["score"],
                 "rec_path": e["rec_path"], "rec_player": e["rec_player"], "rec_format": e["rec_format"],
             }
-            for e in sv_events
-            if abs(e["ts_ms"] - ts) <= 2 * 3600 * 1000
-        ][:6]
+            for e in sv_events[lo:hi][:6]
+        ]
         cat, tags = classify_message(msg, nearby)
         gap_lbl = gap_folder_for_day(day)
         is_gap = bool(gap_lbl) or bool(cov.get("gap"))
@@ -1201,15 +1313,36 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   .day-body { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(260px, 1fr); gap: 14px; padding: 14px 16px; }
   .day-body.single { grid-template-columns: 1fr; }
   @media (max-width: 860px) { .day-body { grid-template-columns: 1fr; } }
-  .msg-list { display: flex; flex-direction: column; gap: 12px; }
+  .msg-list { display: flex; flex-direction: column; gap: 10px; }
   .msg {
     background: var(--card2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
   }
+  .msg.text-msg {
+    padding: 7px 11px; border-left: 3px solid rgba(88,101,242,.5); border-radius: 8px;
+  }
+  .msg.text-msg.has-live-rec {
+    border-left-color: rgba(63,185,80,.75);
+  }
   .msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
+  .msg.text-msg .msg-meta { margin-bottom: 3px; }
+  .msg-meta-right { margin-left: auto; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
   .author { font-weight: 700; color: var(--text); }
   .chan { color: var(--accent); font-weight: 600; }
   .time { color: var(--muted); }
+  .reply-bar {
+    font-size: 11.5px; color: var(--muted); border-left: 2px solid var(--accent);
+    padding: 2px 8px; margin-bottom: 4px; background: rgba(88,101,242,.07); border-radius: 4px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .msg-text { font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; }
+  .msg.text-msg .msg-text { margin-bottom: 2px; font-size: 13.5px; }
+  .rx-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .rx-pill {
+    font-size: 11px; padding: 1px 6px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--border); color: var(--muted);
+  }
+  .day-expand-wrap { text-align: center; padding: 6px 0 2px; }
+  .day-expand-btn { font-size: 12px; padding: 5px 14px; background: var(--card); border-color: var(--accent); color: var(--text); }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
   .thumb {
     position: relative; border-radius: 8px; overflow: hidden; border: 1px solid var(--border);
@@ -1296,12 +1429,14 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   </div>
   <div class="controls">
     <select id="f-cat">
-      <option value="CURATED">Curated (No Memes/GIFs)</option>
+      <option value="CURATED">Curated (Screenshots + Texts, No Memes)</option>
+      <option value="MEDIA_CURATED">📸 Screenshots &amp; Clips only (No Memes)</option>
       <option value="highlight">🏆 Minecraft &amp; Highlights only</option>
+      <option value="text_only">💬 Text Messages only</option>
       <option value="video_clip">🎬 Clips &amp; Videos only</option>
       <option value="general_image">🖼️ General Images only</option>
       <option value="meme_gif">😂 Memes &amp; GIFs only</option>
-      <option value="ALL">All categories</option>
+      <option value="ALL">All (Everything incl. Memes)</option>
     </select>
     <select id="f-rec" title="Filter by whether playable Minecraft recordings exist">
       <option value="ALL">All recordings</option>
@@ -1320,9 +1455,10 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
       <option value="no_rec">No recording first</option>
     </select>
     <button id="b-img" title="Show only Discord messages that contain screenshots or clips">Screenshots only</button>
+    <button id="b-txt" title="Show only text-only Discord chat messages">Text only</button>
     <button id="b-near" title="Show only posts made within ±2 hours of a live Minecraft server event">Near server event</button>
     <button id="b-sv" class="active" title="Show matching Minecraft server deaths, advancements &amp; recordings beside Discord posts">Show server &amp; recs</button>
-    <input type="search" id="f-q" placeholder="Search Discord captions, authors, filenames, or server events…" />
+    <input type="search" id="f-q" placeholder="Search Discord texts, captions, authors, filenames, or server events…" />
     <button id="b-theme" title="Toggle Dark / Light mode">☀ Light</button>
   </div>
   <div class="minimap" id="minimap"></div>
@@ -1342,7 +1478,8 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
 
 <script>
 const DATA = __MCSM_DATA_JSON__;
-const state = { cat: "CURATED", rec: "ALL", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
+const state = { cat: "CURATED", rec: "ALL", year: "ALL", chan: "ALL", author: "ALL", sort: "asc", imgOnly: false, txtOnly: false, nearOnly: false, showServer: true, q: "", limit: 25 };
+const expandedDays = new Set();
 let galleryItems = [];
 let actionRegistry = [];
 let currentDays = [];
@@ -1495,7 +1632,16 @@ function initFilters() {
   fa.onchange = e => { state.author = e.target.value; state.limit = 25; render(); };
   document.getElementById("f-sort").onchange = e => { state.sort = e.target.value; state.limit = 25; render(); };
   document.getElementById("f-q").oninput = e => { state.q = e.target.value.trim().toLowerCase(); state.limit = 25; render(); };
-  document.getElementById("b-img").onclick = e => { state.imgOnly = !state.imgOnly; state.limit = 25; e.target.classList.toggle("active", state.imgOnly); render(); };
+  document.getElementById("b-img").onclick = e => {
+    state.imgOnly = !state.imgOnly;
+    if (state.imgOnly) { state.txtOnly = false; document.getElementById("b-txt").classList.remove("active"); }
+    state.limit = 25; e.target.classList.toggle("active", state.imgOnly); render();
+  };
+  document.getElementById("b-txt").onclick = e => {
+    state.txtOnly = !state.txtOnly;
+    if (state.txtOnly) { state.imgOnly = false; document.getElementById("b-img").classList.remove("active"); }
+    state.limit = 25; e.target.classList.toggle("active", state.txtOnly); render();
+  };
   document.getElementById("b-near").onclick = e => { state.nearOnly = !state.nearOnly; state.limit = 25; e.target.classList.toggle("active", state.nearOnly); render(); };
   document.getElementById("b-sv").onclick = e => { state.showServer = !state.showServer; e.target.classList.toggle("active", state.showServer); render(); };
   document.getElementById("b-theme").onclick = e => {
@@ -1513,8 +1659,10 @@ function dayHasRec(day) {
 function render() {
   const q = state.q;
   const msgs = DATA.messages.filter(m => {
+    const hasAtts = Boolean(m.attachments && m.attachments.length);
     if (state.cat === "CURATED" && m.category === "meme_gif") return false;
-    if (state.cat !== "ALL" && state.cat !== "CURATED" && m.category !== state.cat) return false;
+    if (state.cat === "MEDIA_CURATED" && (!hasAtts || m.category === "meme_gif")) return false;
+    if (state.cat !== "ALL" && state.cat !== "CURATED" && state.cat !== "MEDIA_CURATED" && m.category !== state.cat) return false;
     const cov = m.day_cov || DATA.day_coverage[m.day] || { flashback: 0, replaymod: 0, gap: true };
     const hasRec = (cov.flashback > 0 || cov.replaymod > 0);
     if (state.rec === "HAS" && !hasRec) return false;
@@ -1524,10 +1672,11 @@ function render() {
     if (state.year !== "ALL" && !m.day.startsWith(state.year)) return false;
     if (state.chan !== "ALL" && m.channel !== state.chan) return false;
     if (state.author !== "ALL" && m.author !== state.author) return false;
-    if (state.imgOnly && !(m.attachments && m.attachments.length)) return false;
+    if (state.imgOnly && !hasAtts) return false;
+    if (state.txtOnly && hasAtts) return false;
     if (state.nearOnly && !(m.nearby && m.nearby.length)) return false;
     if (q) {
-      const hay = [m.content, m.author, m.channel, m.day, m.category_label, ...(m.attachments||[]).map(a=>a.name), ...(m.nearby||[]).map(n=>n.title)].join(" ").toLowerCase();
+      const hay = [m.content, m.reply_to || "", m.author, m.channel, m.day, m.category_label, ...(m.attachments||[]).map(a=>a.name), ...(m.nearby||[]).map(n=>n.title)].join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1558,10 +1707,12 @@ function render() {
   });
 
   const totalShots = msgs.reduce((s, m) => s + (m.attachments || []).length, 0);
+  const totalTexts = msgs.reduce((s, m) => s + ((m.attachments && m.attachments.length) ? 0 : 1), 0);
   const recDays = days.filter(d => dayHasRec(d)).length;
   const gapDays = days.length - recDays;
   document.getElementById("stats").innerHTML = `
     <span class="stat">Messages: <b>${msgs.length}</b></span>
+    <span class="stat">Text chat: <b>${totalTexts}</b></span>
     <span class="stat">Screenshots / Clips: <b>${totalShots}</b></span>
     <span class="stat">Days w/ Recording: <b>${recDays}</b></span>
     <span class="stat gap">No-recording days: <b>${gapDays}</b></span>
@@ -1611,6 +1762,9 @@ function renderDays() {
   const visibleDays = currentDays.slice(0, state.limit);
   const cardsHtml = visibleDays.map(day => {
     const list = currentByDay.get(day).sort((a, b) => state.sort === "desc" ? b.ts_ms - a.ts_ms : a.ts_ms - b.ts_ms);
+    const maxPerDay = (state.q || expandedDays.has(day)) ? list.length : 45;
+    const shownList = list.slice(0, maxPerDay);
+    const hiddenCount = list.length - shownList.length;
     const cov = DATA.day_coverage[day] || { flashback: 0, replaymod: 0, broken: 0, mc: [], gap: true };
     const sv = currentSvByDay.get(day) || [];
     const drecs = (DATA.day_recordings && DATA.day_recordings[day]) || [];
@@ -1620,7 +1774,8 @@ function renderDays() {
     if (cov.replaymod > 0) badges.push(`<span class="badge rm">ReplayMod (${cov.replaymod})</span>`);
     if (cov.gap) badges.push(`<span class="badge gap">No Recording${cov.broken ? ` (${cov.broken} broken 1-tick)` : ""} — Bridged by Discord!</span>`);
 
-    const msgHtml = list.map(m => {
+    const msgHtml = shownList.map(m => {
+      const isTextOnly = !(m.attachments && m.attachments.length);
       const bestRec = m.best_rec || null;
       const msgRecAct = bestRec ? regAct({
         ts_ms: bestRec.ts_ms, end_ms: bestRec.ts_ms + 30000, player: bestRec.player,
@@ -1658,28 +1813,50 @@ function renderDays() {
 
       const actions = [];
       if (m.discord_web) {
-        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_web)}" target="_blank" rel="noopener" title="Jump directly to this exact message in Discord Web">💬 Discord</a>`);
+        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_web)}" target="_blank" rel="noopener" title="Jump directly to this exact message in Discord Web">💬${isTextOnly ? "" : " Discord"}</a>`);
       }
       if (m.discord_app) {
-        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_app)}" title="Open directly in the Discord desktop app at this exact message">⚡ App</a>`);
+        actions.push(`<a class="mini-btn discord" href="${esc(m.discord_app)}" title="Open directly in the Discord desktop app at this exact message">⚡${isTextOnly ? "" : " App"}</a>`);
       }
       if (bestRec) {
         const cls = bestRec.format === "replaymod" ? "rec-rm" : "rec-fb";
         const tool = bestRec.format === "replaymod" ? "ReplayMod" : "Flashback";
+        const shortTool = bestRec.format === "replaymod" ? "RM" : "FB";
         const approx = bestRec.exact ? "" : "~";
-        actions.push(`<button class="mini-btn ${cls}" onclick="openRecording(${msgRecAct})" title="Open matching ${tool} recording around this moment">▶ ${tool}: ${esc(bestRec.player || "POV")} (${esc(bestRec.mc)} ${approx}@ ${esc(bestRec.offset_hms)})</button>`);
-        actions.push(`<button class="mini-btn" onclick="revealRecording(${msgRecAct})" title="Show recording file in Windows Explorer">📂</button>`);
+        const lbl = isTextOnly
+          ? `▶ ${shortTool} ${esc(bestRec.player || "POV")} ${approx}@ ${esc(bestRec.offset_hms)}`
+          : `▶ ${tool}: ${esc(bestRec.player || "POV")} (${esc(bestRec.mc)} ${approx}@ ${esc(bestRec.offset_hms)})`;
+        actions.push(`<button class="mini-btn ${cls}" onclick="openRecording(${msgRecAct})" title="Open matching ${tool} recording around this moment">${lbl}</button>`);
+        if (!isTextOnly) {
+          actions.push(`<button class="mini-btn" onclick="revealRecording(${msgRecAct})" title="Show recording file in Windows Explorer">📂</button>`);
+        }
+      }
+
+      const replyHtml = m.reply_to ? `<div class="reply-bar">↩ ${esc(m.reply_to)}</div>` : "";
+      const rxHtml = (m.reactions && m.reactions.length)
+        ? `<div class="rx-row">${m.reactions.map(r => `<span class="rx-pill">${esc(r.emoji)} ${r.count}</span>`).join("")}</div>` : "";
+
+      if (isTextOnly) {
+        return `<div class="msg text-msg${bestRec && bestRec.exact ? " has-live-rec" : ""}">
+          <div class="msg-meta"><span class="author">${esc(m.author)}</span><span class="chan">#${esc(m.channel)}</span><span class="time">${fmtTime(m.ts_ms)}</span>${actions.length ? `<span class="msg-meta-right">${actions.join("")}</span>` : ""}</div>
+          ${replyHtml}
+          ${m.content ? `<div class="msg-text">${esc(m.content)}</div>` : ""}
+          ${rxHtml}
+          ${nearHtml}
+        </div>`;
       }
 
       const catPill = m.category_label ? `<span class="badge mc">${esc(m.category_label)}</span>` : "";
       return `<div class="msg">
         <div class="msg-meta"><span class="author">${esc(m.author)}</span><span class="chan">#${esc(m.channel)}</span>${catPill}<span class="time">${fmtTime(m.ts_ms)}</span></div>
+        ${replyHtml}
         ${m.content ? `<div class="msg-text">${esc(m.content)}</div>` : ""}
         ${atts ? `<div class="gallery">${atts}</div>` : ""}
+        ${rxHtml}
         ${actions.length ? `<div class="msg-actions">${actions.join("")}</div>` : ""}
         ${nearHtml}
       </div>`;
-    }).join("");
+    }).join("") + (hiddenCount > 0 ? `<div class="day-expand-wrap"><button class="day-expand-btn" onclick="expandDay('${day}')">💬 Show all ${list.length} messages on ${day} (+${hiddenCount} more)</button></div>` : "");
 
     const showSide = state.showServer && (sv.length > 0 || drecs.length > 0);
     let sideHtml = "";
@@ -1735,6 +1912,11 @@ function renderDays() {
 
 function loadMoreDays() {
   state.limit += 25;
+  renderDays();
+}
+
+function expandDay(day) {
+  expandedDays.add(day);
   renderDays();
 }
 

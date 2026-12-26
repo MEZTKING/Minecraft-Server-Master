@@ -2831,10 +2831,13 @@ class App(ttk.Frame):
             self.discord_summary_var.set("No Discord messages imported yet for this world.")
         else:
             ch = f" across {len(s['channels'])} channel(s)" if s["channels"] else ""
-            self.discord_summary_var.set(
-                f"{s['messages']} message(s) · {s['images']} screenshot(s)"
-                + (f" · {s['videos']} clip(s)" if s["videos"] else "") + ch
-            )
+            parts = [f"{s['messages']} message(s)"]
+            if s.get("text_only"):
+                parts.append(f"{s['text_only']} text chat")
+            parts.append(f"{s['images']} screenshot(s)")
+            if s["videos"]:
+                parts.append(f"{s['videos']} clip(s)")
+            self.discord_summary_var.set(" · ".join(parts) + ch)
 
     def _discord_import_json(self) -> None:
         wdir = self._discord_world_dir()
