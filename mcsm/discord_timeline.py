@@ -394,9 +394,12 @@ def _copy_or_download_media(world_dir: str, src_ref: str, *, base_dir: str = "",
     # 2. Remote URL download (saves offline copy before Discord CDN link expires!)
     if download_remote and src_ref and re.match(r"^https?://", src_ref, re.IGNORECASE):
         try:
-            req = urllib.request.Request(src_ref, headers={"User-Agent": "Mozilla/5.0 Minecraft-Server-Master/1.0"})
+            req = urllib.request.Request(
+                src_ref,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"},
+            )
             part = dst_abs + ".part"
-            with urllib.request.urlopen(req, timeout=20) as resp, open(part, "wb") as fh:
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as fh:
                 shutil.copyfileobj(resp, fh)
             if os.path.getsize(part) > 0:
                 os.replace(part, dst_abs)
@@ -1089,8 +1092,14 @@ class DiscordTimelineServer:
                         self.send_error(404)
                         return
                     size = os.path.getsize(full)
-                    ctype, _ = mimetypes.guess_type(full)
-                    ctype = ctype or "application/octet-stream"
+                    ext_low = os.path.splitext(full)[1].lower()
+                    if ext_low in (".mp4", ".mov", ".m4v"):
+                        ctype = "video/mp4"
+                    elif ext_low == ".webm":
+                        ctype = "video/webm"
+                    else:
+                        ctype, _ = mimetypes.guess_type(full)
+                        ctype = ctype or "application/octet-stream"
                     rng = self.headers.get("Range")
                     if rng and rng.startswith("bytes="):
                         try:
@@ -2223,7 +2232,7 @@ function openLb(idx) {
   if (!it.hasLocal) {
     stage.innerHTML = `<div class="empty" style="max-width:520px"><h3>⚠ Expired Discord Link</h3><p><code>${esc(it.name)}</code> was posted as an older Discord link that had already expired on Discord's servers before archiving.</p><p>Click <b>💬 Discord</b> below to view the original chat context.</p></div>`;
   } else if (it.kind === "video") {
-    stage.innerHTML = `<video id="lb-media" src="${esc(it.src)}" controls autoplay></video>`;
+    stage.innerHTML = `<video id="lb-media" src="${esc(it.src)}" controls autoplay playsinline onerror="onLbVideoErr('${esc(it.file)}','${esc(it.name)}')"></video>`;
   } else {
     stage.innerHTML = `<img id="lb-media" src="${esc(it.src)}" alt="${esc(it.name)}" />`;
   }
@@ -2256,6 +2265,11 @@ function openLb(idx) {
   }
   document.getElementById("lb-actions").innerHTML = acts.join("");
   document.getElementById("lightbox").classList.add("open");
+}
+function onLbVideoErr(relFile, name) {
+  const stage = document.getElementById("lb-stage");
+  if (!stage) return;
+  stage.innerHTML = `<div class="empty" style="max-width:520px"><h3>⚠ Browser couldn't decode this video codec</h3><p><code>${esc(name)}</code> is saved locally, but this browser cannot play its video codec inline.</p><p><button class="mini-btn rec-fb" style="font-size:13px;padding:7px 14px" onclick="openMediaExternal('${esc(relFile)}')">↗ Open in Windows Media Player</button></p></div>`;
 }
 function closeLb() { document.getElementById("lightbox").classList.remove("open"); document.getElementById("lb-stage").innerHTML = ""; }
 document.getElementById("lb-close").onclick = closeLb;
