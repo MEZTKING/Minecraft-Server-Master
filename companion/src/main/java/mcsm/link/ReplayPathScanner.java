@@ -169,6 +169,161 @@ public final class ReplayPathScanner {
         });
     }
 
+    /** A contiguous time window where 2+ players are physically spawned within a given block radius. */
+    public static final class ProximityWindow {
+        public final int startTick;
+        public final int endTick;
+        public final List<String> players;
+        public final double minDist;
+        public final double cx, cy, cz;
+
+        ProximityWindow(int startTick, int endTick, List<String> players, double minDist,
+                        double cx, double cy, double cz) {
+            this.startTick = startTick;
+            this.endTick = endTick;
+            this.players = players;
+            this.minDist = minDist;
+            this.cx = cx;
+            this.cy = cy;
+            this.cz = cz;
+        }
+    }
+
+    /** Samples {@code tr} at {@code tick}, returning {@code [x, y, z]} if present within +/-2s, else {@code null}. */
+    public static float[] sampleAt(PlayerTrack tr, int tick) {
+        if (tr == null || tr.ticks.length == 0) return null;
+        int idx = tr.lowerBound(tick);
+        if (idx < tr.ticks.length && tr.ticks[idx] == tick) {
+            return new float[]{tr.xs[idx], tr.ys[idx], tr.zs[idx]};
+        }
+        int prev = idx - 1;
+        boolean hasPrev = prev >= 0 && (tick - tr.ticks[prev]) <= 40;
+        boolean hasNext = idx < tr.ticks.length && (tr.ticks[idx] - tick) <= 40;
+        if (hasPrev && hasNext) {
+            int span = Math.max(1, tr.ticks[idx] - tr.ticks[prev]);
+            float a = (tick - tr.ticks[prev]) / (float) span;
+            return new float[]{
+                    tr.xs[prev] + (tr.xs[idx] - tr.xs[prev]) * a,
+                    tr.ys[prev] + (tr.ys[idx] - tr.ys[prev]) * a,
+                    tr.zs[prev] + (tr.zs[idx] - tr.zs[prev]) * a
+            };
+        }
+        if (hasPrev) return new float[]{tr.xs[prev], tr.ys[prev], tr.zs[prev]};
+        if (hasNext) return new float[]{tr.xs[idx], tr.ys[idx], tr.zs[idx]};
+        return null;
+    }
+
+    /**
+     * Scans all decoded tracks across the open replay and returns every time span where at least
+     * {@code minPlayers} players are physically spawned and within {@code radiusBlocks} of each other.
+     */
+    public static List<ProximityWindow> computeProximityWindows(double radiusBlocks, int minPlayers, double minDurSec) {
+        List<PlayerTrack> list = tracks;
+        if (list.size() < Math.max(2, minPlayers)) return Collections.emptyList();
+        int minT = Integer.MAX_VALUE, maxT = Integer.MIN_VALUE;
+        for (PlayerTrack tr : list) {
+            if (tr.ticks.length == 0) continue;
+            if (tr.ticks[0] < minT) minT = tr.ticks[0];
+            if (tr.ticks[tr.ticks.length - 1] > maxT) maxT = tr.ticks[tr.ticks.length - 1];
+        }
+        if (minT >= maxT) return Collections.emptyList();
+
+        double r2 = radiusBlocks * radiusBlocks;
+        int step = 10; // 0.5s resolution
+        int mergeGapTicks = 100; // merge brief <5s separations
+        int minDurTicks = Math.max(10, (int) Math.round(minDurSec * 20.0));
+
+        List<ProximityWindow> out = new ArrayList<>();
+        int curStart = -1, curEnd = -1;
+        java.util.LinkedHashSet<String> curNames = new java.util.LinkedHashSet<>();
+        double curMinDist = Double.MAX_VALUE;
+        double sumX = 0, sumY = 0, sumZ = 0;
+        int sumN = 0;
+
+        float[][] pos = new float[list.size()][];
+        for (int t = minT; t <= maxT; t += step) {
+            int presentCount = 0;
+            for (int i = 0; i < list.size(); i++) {
+                pos[i] = sampleAt(list.get(i), t);
+                if (pos[i] != null) presentCount++;
+            }
+            if (presentCount < minPlayers) continue;
+
+            // Find largest connected proximity cluster at tick t
+            boolean[] vis = new boolean[list.size()];
+            List<Integer> bestComp = null;
+            double bestPairDist2 = Double.MAX_VALUE;
+            for (int i = 0; i < list.size(); i++) {
+                if (pos[i] == null || vis[i]) continue;
+                List<Integer> comp = new ArrayList<>();
+                java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+                vis[i] = true;
+                q.add(i);
+                double compMinD2 = Double.MAX_VALUE;
+                while (!q.isEmpty()) {
+                    int u = q.poll();
+                    comp.add(u);
+                    for (int v = 0; v < list.size(); v++) {
+                        if (pos[v] == null || u == v) continue;
+                        double dx = pos[u][0] - pos[v][0];
+                        double dy = pos[u][1] - pos[v][1];
+                        double dz = pos[u][2] - pos[v][2];
+                        double d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 <= r2) {
+                            if (d2 < compMinD2) compMinD2 = d2;
+                            if (!vis[v]) {
+                                vis[v] = true;
+                                q.add(v);
+                            }
+                        }
+                    }
+                }
+                if (comp.size() >= minPlayers && (bestComp == null || comp.size() > bestComp.size())) {
+                    bestComp = comp;
+                    bestPairDist2 = compMinD2;
+                }
+            }
+            if (bestComp == null) continue;
+
+            double cx = 0, cy = 0, cz = 0;
+            for (int idx : bestComp) {
+                cx += pos[idx][0]; cy += pos[idx][1]; cz += pos[idx][2];
+            }
+            cx /= bestComp.size(); cy /= bestComp.size(); cz /= bestComp.size();
+            double pairDist = bestPairDist2 < Double.MAX_VALUE ? Math.sqrt(bestPairDist2) : 0.0;
+
+            if (curStart < 0) {
+                curStart = t;
+                curEnd = t;
+                curNames.clear();
+                for (int idx : bestComp) curNames.add(list.get(idx).name);
+                curMinDist = pairDist;
+                sumX = cx; sumY = cy; sumZ = cz; sumN = 1;
+            } else if (t <= curEnd + mergeGapTicks) {
+                curEnd = t;
+                for (int idx : bestComp) curNames.add(list.get(idx).name);
+                if (pairDist < curMinDist) curMinDist = pairDist;
+                sumX += cx; sumY += cy; sumZ += cz; sumN++;
+            } else {
+                if (curEnd - curStart >= minDurTicks) {
+                    out.add(new ProximityWindow(curStart, curEnd, new ArrayList<>(curNames),
+                            curMinDist, sumX / sumN, sumY / sumN, sumZ / sumN));
+                }
+                curStart = t;
+                curEnd = t;
+                curNames.clear();
+                for (int idx : bestComp) curNames.add(list.get(idx).name);
+                curMinDist = pairDist;
+                sumX = cx; sumY = cy; sumZ = cz; sumN = 1;
+            }
+        }
+        if (curStart >= 0 && curEnd - curStart >= minDurTicks) {
+            out.add(new ProximityWindow(curStart, curEnd, new ArrayList<>(curNames),
+                    curMinDist, sumX / sumN, sumY / sumN, sumZ / sumN));
+        }
+        return out;
+    }
+
     /** Computes active {@code [startTick, endTick]} building windows inside {@code (cx, cz, radius)}. */
     public static List<int[]> computeAreaWindows(double cx, double cz, double radius,
                                                  String playerFilter, double minGapSec) {

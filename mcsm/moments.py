@@ -202,8 +202,177 @@ def find_moments(data: m.ServerData, weights: dict | None = None, tracks: dict |
     if incidents:
         out += _damage_moments(incidents, w, sessions, replays, canon)
     out += moods.stat_moments(data, canon)              # records, firsts, binges between backups
+    if tracks:
+        _annotate_proximity(out, tracks, canon, radius=48.0)
     out.sort(key=lambda x: -x["score"])
     return out
+
+
+def _annotate_proximity(out: list[dict], tracks: dict, canon, *, radius: float = 48.0) -> None:
+    """Annotate every moment with ``nearby_players`` (physically within *radius* blocks in same dim)
+    and ``closest_dist`` (meters), distinguishing real proximity from merely being online."""
+    import math
+    norm_tracks = {canon(n): p for n, p in (tracks or {}).items() if p}
+    if len(norm_tracks) < 2:
+        return
+    # Pre-sort timestamps per player for O(log N) slicing
+    t_index = {pl: [int(pt[0]) for pt in pts] for pl, pts in norm_tracks.items()}
+    r2 = radius * radius
+
+    for m0 in out:
+        if m0.get("kinds", {}).get("gathering") and m0.get("players"):
+            m0.setdefault("nearby_players", list(m0["players"]))
+            m0.setdefault("closest_dist", 16.0)
+            continue
+        st, en = int(m0.get("start") or 0), int(m0.get("end") or 0)
+        if en <= st:
+            continue
+        # Bucket samples by 10s + dimension inside [st, en]
+        buckets: dict[tuple[int, str], dict[str, tuple[float, float, float]]] = {}
+        for pl, pts in norm_tracks.items():
+            ts = t_index[pl]
+            lo = bisect.bisect_left(ts, st)
+            hi = bisect.bisect_right(ts, en)
+            for pt in pts[lo:hi]:
+                if len(pt) < 5:
+                    continue
+                b = (int(pt[0]) // 10_000, str(pt[4]))
+                buckets.setdefault(b, {})[pl] = (float(pt[1]), float(pt[2]), float(pt[3]))
+        near_set: set[str] = set()
+        best_d2 = float("inf")
+        for _bk, people in buckets.items():
+            if len(people) < 2:
+                continue
+            pnames = list(people.keys())
+            for i in range(len(pnames)):
+                ax, ay, az = people[pnames[i]]
+                for j in range(i + 1, len(pnames)):
+                    bx, by, bz = people[pnames[j]]
+                    d2 = (ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2
+                    if d2 < best_d2:
+                        best_d2 = d2
+                    if d2 <= r2:
+                        near_set.add(pnames[i])
+                        near_set.add(pnames[j])
+        if near_set:
+            m0["nearby_players"] = sorted(near_set)
+            m0["closest_dist"] = round(math.sqrt(best_d2), 1)
+        elif best_d2 < float("inf"):
+            m0["nearby_players"] = []
+            m0["closest_dist"] = round(math.sqrt(best_d2), 1)
+
+
+def scan_moment_proximity(data: m.ServerData, moment: dict, *, radius: float = 48.0) -> dict:
+    """Fast on-demand 3D proximity check directly from *moment*'s Flashback ``.zip`` / ReplayMod ``.mcpr`` files.
+
+    Combines all POV recordings covering *moment* by wall-clock timestamp so even separate single-POV
+    ``.mcpr`` files can be compared in real 3D block coordinates!
+    """
+    import math
+    import os
+    from . import areatimelapse as atl
+
+    st_ms = int(moment.get("start") or 0)
+    en_ms = int(moment.get("end") or st_ms + 30_000)
+    recs_meta = list(moment.get("recordings") or [])
+    if not recs_meta:
+        return {"nearby_players": [], "closest_dist": None, "pairs": [], "players_found": [], "elsewhere": list(moment.get("online") or []), "recs_scanned": 0}
+
+    # Resolve ReplayInfo objects from data.replays
+    by_path = {os.path.normcase(r.path.replace("\\", "/")): r for r in (data.replays or [])}
+    timeline_pos: dict[int, dict[str, tuple[float, float, float]]] = {}  # epoch_sec -> {player: (x,y,z)}
+    players_found: set[str] = set()
+    scanned = 0
+
+    def _resolve_disk_path(r_obj) -> str | None:
+        from . import cli
+        try:
+            p = cli._replay_file(data, r_obj)
+            if p and os.path.isfile(p):
+                return p
+        except Exception:
+            pass
+        raw = getattr(r_obj, "path", "") or ""
+        if os.path.isfile(raw):
+            return raw
+        return None
+
+    win_lo_s = (st_ms // 1000) - 15
+    win_hi_s = (en_ms // 1000) + 15
+
+    for rm in recs_meta[:6]:
+        rp = str(rm.get("path") or "")
+        r_obj = by_path.get(os.path.normcase(rp.replace("\\", "/")))
+        if r_obj is None or r_obj.start is None:
+            continue
+        disk_p = _resolve_disk_path(r_obj)
+        if not disk_p:
+            continue
+        r_start_s = int(_ms(r_obj.start) // 1000)
+        try:
+            if r_obj.format == "flashback" and disk_p.lower().endswith(".zip"):
+                res = atl._sample_flashback_positions(disk_p, sample_every_ticks=20)
+            elif r_obj.format == "replaymod" and disk_p.lower().endswith(".mcpr"):
+                res = atl._sample_mcpr_positions(disk_p, sample_every_ticks=20)
+            else:
+                continue
+        except Exception:
+            continue
+        scanned += 1
+        pov_name = str(r_obj.recorded_player or rm.get("player") or "").strip()
+        for rel_s, pts in (res.get("samples") or {}).items():
+            abs_s = r_start_s + int(rel_s)
+            if abs_s < win_lo_s or abs_s > win_hi_s:
+                continue
+            bucket = timeline_pos.setdefault(abs_s, {})
+            for nm, x, y, z in pts:
+                clean_nm = pov_name if (nm == "LocalPlayer" and pov_name) else str(nm)
+                if not clean_nm or clean_nm.startswith("Player_"):
+                    continue
+                players_found.add(clean_nm)
+                bucket[clean_nm] = (float(x), float(y), float(z))
+
+    r2 = radius * radius
+    pair_best: dict[tuple[str, str], tuple[float, int]] = {}  # (a, b) -> (min_dist, abs_sec)
+    near_set: set[str] = set()
+    overall_best = float("inf")
+
+    for abs_s, people in sorted(timeline_pos.items()):
+        pnames = sorted(people.keys())
+        for i in range(len(pnames)):
+            ax, ay, az = people[pnames[i]]
+            for j in range(i + 1, len(pnames)):
+                bx, by, bz = people[pnames[j]]
+                d = math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2)
+                if d < overall_best:
+                    overall_best = d
+                key = (pnames[i], pnames[j])
+                if key not in pair_best or d < pair_best[key][0]:
+                    pair_best[key] = (d, abs_s)
+                if d * d <= r2:
+                    near_set.add(pnames[i])
+                    near_set.add(pnames[j])
+
+    pairs_out = [
+        (a, b, round(d, 1), max(0, s - (st_ms // 1000)))
+        for (a, b), (d, s) in sorted(pair_best.items(), key=lambda kv: kv[1][0])
+    ]
+    online_all = list(moment.get("online") or [])
+    elsewhere = [p for p in online_all if p not in near_set]
+    closest_val = round(overall_best, 1) if overall_best < float("inf") else None
+
+    moment["nearby_players"] = sorted(near_set)
+    moment["closest_dist"] = closest_val
+    moment["proximity_pairs"] = pairs_out[:6]
+    moment["proximity_checked"] = True
+    return {
+        "nearby_players": sorted(near_set),
+        "closest_dist": closest_val,
+        "pairs": pairs_out[:6],
+        "players_found": sorted(players_found),
+        "elsewhere": elsewhere,
+        "recs_scanned": scanned,
+    }
 
 
 def _gathering_moments(tracks: dict, w: dict, sessions: "_Spans", replays: "_Spans", canon,

@@ -261,6 +261,8 @@ public final class McsmPanel {
                 areaAutoAppliedUuid = "";
                 ReplayPathScanner.clear();
                 PlayerPathOverlay.setAreaRing(false, 0, 70, 0, 55);
+                autoFollowGroup = false;
+                proxCachedUuid = "";
                 ExportCutWarmup.tickLiveChunkPrewarm(false);
                 ReplaySoundSync.tick(false);
                 return;
@@ -280,6 +282,9 @@ public final class McsmPanel {
             // Smart Multi-Segment Export state machine + Live Auto-Skip over enabled Cuts (works in F1 mode!)
             CutManager.pollSmartExport();
             CutManager.tickLiveAutoSkip(doc);
+            if (autoFollowGroup && !FlashbackBridge.isExporting() && !CutManager.isSmartExportActive()) {
+                tickAutoFollowGroupCamera();
+            }
 
             // Live editor Chunk Pre-Warm + Minecraft Jukebox Play/Pause/Scrub Sync
             ExportHelper.Config liveCfg = ExportHelper.loadConfig();
@@ -644,7 +649,24 @@ public final class McsmPanel {
             }
         }
 
+        // Live Nearby Players, Proximity Windows & Multi-Player Group Framing Camera
+        int liveNearbyCnt = countLoadedOtherPlayers();
+        ImGuiBridge.sameLine();
+        String proxLbl = (showProximityPanel
+                ? "[Nearby: " + liveNearbyCnt + " | Group Cam]"
+                : "Nearby: " + liveNearbyCnt + " | Group Cam") + "##hdr_prox";
+        if (ImGuiBridge.smallButton(proxLbl)) {
+            showProximityPanel = !showProximityPanel;
+            if (showProximityPanel) {
+                ReplayPathScanner.ensureScannedAsync(FlashbackBridge.currentReplayUuid(), doc != null ? doc.file : "");
+            }
+        }
+        ImGuiBridge.tooltip("See who is ACTUALLY spawned nearby (not just Tab List), jump to when players meet, and frame multiple players at once!");
+
         drawReplaySwitcherRow();
+        if (showProximityPanel) {
+            drawProximityAndGroupPanel(doc);
+        }
         if (showPathTraceOpts) {
             drawPathTraceOptions(doc);
         }
@@ -5646,6 +5668,413 @@ public final class McsmPanel {
 
     public static int getPendingCutInTick() {
         return cutInTick;
+    }
+
+    private static boolean showProximityPanel = false;
+    private static double proxRadius = 32.0;
+    private static final java.util.Set<String> groupCamExcluded = new java.util.HashSet<>();
+    private static boolean autoFollowGroup = false;
+    private static float groupCamPitchDeg = 32f;
+    private static float groupCamYawDeg = 45f;
+    private static float groupCamMargin = 1.25f;
+    private static String proxCachedUuid = "";
+    private static double proxCachedRad = -1.0;
+    private static int proxCachedTrackHash = -1;
+    private static java.util.List<ReplayPathScanner.ProximityWindow> proxCachedWindows = java.util.Collections.emptyList();
+
+    private static java.util.List<net.minecraft.world.entity.player.Player> getLoadedOtherPlayers() {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        java.util.List<net.minecraft.world.entity.player.Player> out = new java.util.ArrayList<>();
+        if (mc == null || mc.level == null) return out;
+        try {
+            for (net.minecraft.world.entity.player.Player p : mc.level.players()) {
+                if (p == null || p == mc.player) continue;
+                out.add(p);
+            }
+            out.sort(java.util.Comparator.comparing(p -> p.getName() != null ? p.getName().getString().toLowerCase(Locale.ROOT) : ""));
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static int countLoadedOtherPlayers() {
+        return getLoadedOtherPlayers().size();
+    }
+
+    private static java.util.List<String> getTabOnlyOnlineNames(java.util.Set<String> loadedLower) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.getConnection() == null) return out;
+        try {
+            for (Object info : mc.getConnection().getOnlinePlayers()) {
+                if (info == null) continue;
+                String nm = null;
+                try {
+                    Object prof = info.getClass().getMethod("getProfile").invoke(info);
+                    if (prof != null) {
+                        try { nm = (String) prof.getClass().getMethod("name").invoke(prof); }
+                        catch (NoSuchMethodException e) { nm = (String) prof.getClass().getMethod("getName").invoke(prof); }
+                    }
+                } catch (Throwable ignored) {}
+                if (nm == null || nm.isBlank()) continue;
+                if (!loadedLower.contains(nm.toLowerCase(Locale.ROOT))) {
+                    out.add(nm);
+                }
+            }
+            out.sort(String.CASE_INSENSITIVE_ORDER);
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static void moveFreeCamera(double x, double y, double z, float yaw, float pitch) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.player == null) return;
+        try {
+            if (mc.getCameraEntity() != mc.player) {
+                mc.setCameraEntity(mc.player);
+            }
+            mc.player.setPos(x, y, z);
+            mc.player.xo = x; mc.player.yo = y; mc.player.zo = z;
+            mc.player.setYRot(yaw);
+            mc.player.setXRot(pitch);
+            mc.player.setYHeadRot(yaw);
+            mc.player.yRotO = yaw;
+            mc.player.xRotO = pitch;
+        } catch (Throwable ignored) {}
+    }
+
+    /** Computes [camX, camY, camZ, yawDeg, pitchDeg] that comfortably frames ALL points at once. */
+    private static double[] computeGroupFramingCamera(java.util.List<double[]> pts) {
+        if (pts == null || pts.isEmpty()) return null;
+        double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE;
+        double minY = Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+        for (double[] p : pts) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+            if (p[2] < minZ) minZ = p[2];
+            if (p[2] > maxZ) maxZ = p[2];
+        }
+        double midX = (minX + maxX) * 0.5;
+        double midY = (minY + maxY) * 0.5 + 1.1;
+        double midZ = (minZ + maxZ) * 0.5;
+        double span = Math.sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY) + (maxZ - minZ) * (maxZ - minZ));
+        double halfR = Math.max(3.5, span * 0.5 + 2.2);
+
+        double fovDeg = 70.0;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc != null && mc.options != null) {
+                Integer fv = mc.options.fov().get();
+                if (fv != null && fv >= 30 && fv <= 120) fovDeg = fv;
+            }
+        } catch (Throwable ignored) {}
+        double dist = Math.max(8.5, (halfR / Math.tan(Math.toRadians(fovDeg * 0.48))) * groupCamMargin);
+        dist = Math.min(115.0, dist);
+
+        double azRad = Math.toRadians(groupCamYawDeg);
+        double elRad = Math.toRadians(groupCamPitchDeg);
+        double horiz = dist * Math.cos(elRad);
+        double camX = midX + Math.sin(azRad) * horiz;
+        double camY = midY + Math.sin(elRad) * dist;
+        double camZ = midZ + Math.cos(azRad) * horiz;
+
+        double dx = midX - camX;
+        double dy = midY - camY;
+        double dz = midZ - camZ;
+        double hDist = Math.max(1e-4, Math.hypot(dx, dz));
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, hDist));
+        return new double[]{camX, camY, camZ, yaw, pitch};
+    }
+
+    private static java.util.List<double[]> getSelectedGroupPositions() {
+        java.util.List<net.minecraft.world.entity.player.Player> loaded = getLoadedOtherPlayers();
+        java.util.List<double[]> pts = new java.util.ArrayList<>();
+        for (net.minecraft.world.entity.player.Player p : loaded) {
+            String nm = p.getName() != null ? p.getName().getString() : "";
+            if (!groupCamExcluded.contains(nm)) {
+                pts.add(new double[]{p.getX(), p.getY(), p.getZ()});
+            }
+        }
+        return pts;
+    }
+
+    private static void frameSelectedGroupNow(boolean dropKeyframe) {
+        java.util.List<double[]> pts = getSelectedGroupPositions();
+        if (pts.isEmpty()) {
+            camKeyToast = "No loaded players selected right now (jump to a Proximity Meetup below!).";
+            camKeyToastUntilMs = System.currentTimeMillis() + 3000L;
+            return;
+        }
+        double[] cam = computeGroupFramingCamera(pts);
+        if (cam == null) return;
+        moveFreeCamera(cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4]);
+        if (dropKeyframe) {
+            int tick = FlashbackBridge.currentTick();
+            String err = FlashbackBridge.insertCameraKeyframeAt(tick, cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4]);
+            camKeyToast = err.isEmpty()
+                    ? String.format(Locale.ROOT, "Added Group Camera Keyframe framing %d player(s) @ %s!", pts.size(), fmtTick(tick))
+                    : err;
+        } else {
+            camKeyToast = String.format(Locale.ROOT, "Framed %d player(s) in one shot! (Drag or use Orbit/Angle, then press K to keyframe)", pts.size());
+        }
+        camKeyToastUntilMs = System.currentTimeMillis() + 3200L;
+    }
+
+    private static void tickAutoFollowGroupCamera() {
+        if (FlashbackBridge.isMovingCamera()) return;
+        java.util.List<double[]> pts = getSelectedGroupPositions();
+        if (pts.isEmpty()) return;
+        double[] target = computeGroupFramingCamera(pts);
+        if (target == null) return;
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.player == null) return;
+        // Smooth damping so camera glides nicely as players walk around together
+        double alpha = 0.14;
+        double nx = mc.player.getX() + (target[0] - mc.player.getX()) * alpha;
+        double ny = mc.player.getY() + (target[1] - mc.player.getY()) * alpha;
+        double nz = mc.player.getZ() + (target[2] - mc.player.getZ()) * alpha;
+        float dyaw = wrapDeg((float) target[3] - mc.player.getYRot());
+        float dpitch = (float) target[4] - mc.player.getXRot();
+        moveFreeCamera(nx, ny, nz, mc.player.getYRot() + dyaw * (float) alpha, mc.player.getXRot() + dpitch * (float) alpha);
+    }
+
+    private static float wrapDeg(float deg) {
+        while (deg > 180f) deg -= 360f;
+        while (deg < -180f) deg += 360f;
+        return deg;
+    }
+
+    private static void autoKeyframeProximityMeetup(ReplayPathScanner.ProximityWindow w) {
+        if (w == null) return;
+        java.util.List<ReplayPathScanner.PlayerTrack> trs = ReplayPathScanner.getTracks();
+        java.util.Set<String> want = new java.util.HashSet<>(w.players);
+        int step = 60; // every 3.0s drop a smooth group-framing Camera keyframe
+        int added = 0;
+        for (int t = w.startTick; t <= w.endTick; t += step) {
+            java.util.List<double[]> pts = new java.util.ArrayList<>();
+            for (ReplayPathScanner.PlayerTrack tr : trs) {
+                if (!want.contains(tr.name)) continue;
+                float[] p = ReplayPathScanner.sampleAt(tr, t);
+                if (p != null) pts.add(new double[]{p[0], p[1], p[2]});
+            }
+            if (pts.size() >= 2) {
+                double[] cam = computeGroupFramingCamera(pts);
+                if (cam != null) {
+                    String err = FlashbackBridge.insertCameraKeyframeAt(t, cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4]);
+                    if (err.isEmpty()) added++;
+                }
+            }
+        }
+        FlashbackBridge.goToTick(w.startTick);
+        camKeyToast = added > 0
+                ? String.format(Locale.ROOT, "Placed %d Group Camera keyframes covering %s (%s - %s)!",
+                added, String.join(" + ", w.players), fmtTick(w.startTick), fmtTick(w.endTick))
+                : "Could not place group keyframes for this window.";
+        camKeyToastUntilMs = System.currentTimeMillis() + 4500L;
+    }
+
+    private static void drawProximityAndGroupPanel(SidecarData.PanelDoc doc) {
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.45f, 0.96f, 0.65f, 1.0f,
+                "NEARBY PLAYERS, PROXIMITY & SEE MULTIPLE PEOPLE AT ONCE");
+
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        double[] camPose = PlayerPathOverlay.readCameraPose(mc);
+        java.util.List<net.minecraft.world.entity.player.Player> loaded = getLoadedOtherPlayers();
+        java.util.Set<String> loadedLower = new java.util.HashSet<>();
+        for (net.minecraft.world.entity.player.Player p : loaded) {
+            if (p.getName() != null) loadedLower.add(p.getName().getString().toLowerCase(Locale.ROOT));
+        }
+
+        // 1) LIVE LOADED RIGHT NOW (actual world entities, NOT Tab List!)
+        if (loaded.isEmpty()) {
+            ImGuiBridge.textColored(0.95f, 0.72f, 0.35f, 1.0f, "  Loaded in world right now: 0 other players (scrub or pick a Meetup below)");
+        } else {
+            // Compute closest pairwise distance among currently loaded players
+            double closestPair = Double.MAX_VALUE;
+            for (int i = 0; i < loaded.size(); i++) {
+                for (int j = i + 1; j < loaded.size(); j++) {
+                    double d = loaded.get(i).position().distanceTo(loaded.get(j).position());
+                    if (d < closestPair) closestPair = d;
+                }
+            }
+            String pairInfo = (loaded.size() >= 2 && closestPair < Double.MAX_VALUE)
+                    ? String.format(Locale.ROOT, "  |  Closest pair: %.0fm apart", closestPair)
+                    : "  |  Solo in render distance";
+            ImGuiBridge.textColored(0.60f, 0.95f, 0.72f, 1.0f,
+                    "Loaded in world right now (" + loaded.size() + ")" + pairInfo);
+
+            boolean isSpec = mc != null && mc.player != null && mc.getCameraEntity() != null && mc.getCameraEntity() != mc.player;
+            if (isSpec) {
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Exit Spectate##prx_exit_spec")) {
+                    mc.setCameraEntity(mc.player);
+                }
+            }
+
+            for (int i = 0; i < loaded.size(); i++) {
+                net.minecraft.world.entity.player.Player p = loaded.get(i);
+                String nm = p.getName() != null ? p.getName().getString() : ("Player" + i);
+                boolean inc = !groupCamExcluded.contains(nm);
+                if (ImGuiBridge.smallButton((inc ? "[x] " : "[ ] ") + nm + "##prx_inc_" + i)) {
+                    if (inc) groupCamExcluded.add(nm); else groupCamExcluded.remove(nm);
+                }
+                ImGuiBridge.sameLine();
+                double dCam = camPose != null
+                        ? Math.sqrt(Math.pow(p.getX() - camPose[0], 2) + Math.pow(p.getY() - camPose[1], 2) + Math.pow(p.getZ() - camPose[2], 2))
+                        : 0.0;
+                ImGuiBridge.textColored(0.80f, 0.85f, 0.92f, 1.0f, String.format(Locale.ROOT, "%.0fm", dCam));
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("TP##prx_tp_" + i)) {
+                    autoFollowGroup = false;
+                    java.util.List<double[]> one = java.util.Collections.singletonList(new double[]{p.getX(), p.getY(), p.getZ()});
+                    double[] c = computeGroupFramingCamera(one);
+                    if (c != null) moveFreeCamera(c[0], c[1], c[2], (float) c[3], (float) c[4]);
+                }
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton("Spectate##prx_sp_" + i)) {
+                    autoFollowGroup = false;
+                    if (mc != null) mc.setCameraEntity(p);
+                }
+            }
+        }
+
+        // Clearly separate Tab-List-only players (online elsewhere on server, NOT in this replay's render range right now)
+        java.util.List<String> tabOnly = getTabOnlyOnlineNames(loadedLower);
+        if (!tabOnly.isEmpty()) {
+            ImGuiBridge.textColored(0.62f, 0.66f, 0.74f, 1.0f,
+                    "Online elsewhere / NOT in range now (" + tabOnly.size() + "): " + String.join(", ", tabOnly));
+        }
+
+        // 2) SEE MULTIPLE PEOPLE AT ONCE — Group Framing Camera & Preview-Only Radar
+        if (ImGuiBridge.smallButton("Frame All Selected Now##grp_frame_now")) {
+            frameSelectedGroupNow(false);
+        }
+        ImGuiBridge.tooltip("Positions your camera so ALL checked loaded players fit comfortably inside one frame at once.");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((autoFollowGroup ? "[Auto-Follow Group: ON]" : "Auto-Follow Group: OFF") + "##grp_auto")) {
+            autoFollowGroup = !autoFollowGroup;
+            camKeyToast = autoFollowGroup
+                    ? "Auto-Follow Group ON — camera automatically keeps all selected players in frame!"
+                    : "Auto-Follow Group OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("+ Keyframe Group View##grp_kf")) {
+            frameSelectedGroupNow(true);
+        }
+        ImGuiBridge.sameLine();
+        boolean radOn = PlayerPathOverlay.isRadarEnabled();
+        if (ImGuiBridge.smallButton((radOn ? "[Radar & Pointers: ON]" : "Radar & Pointers: OFF") + "##grp_rad")) {
+            PlayerPathOverlay.setRadarEnabled(!radOn);
+            camKeyToast = PlayerPathOverlay.isRadarEnabled()
+                    ? "Live Multi-Player Radar & Edge Pointers ON (preview-only — NEVER exported!)"
+                    : "Live Multi-Player Radar & Edge Pointers OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2600L;
+        }
+
+        // Quick camera angle / orbit / zoom presets for Group Framing
+        ImGuiBridge.text("Angle:");
+        float[] pitches = {18f, 32f, 48f, 65f};
+        String[] pLabels = {"Low", "Mid", "High", "Top"};
+        for (int i = 0; i < pitches.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = Math.abs(groupCamPitchDeg - pitches[i]) < 2f;
+            if (ImGuiBridge.smallButton((sel ? "[" + pLabels[i] + "]" : pLabels[i]) + "##grp_p_" + i)) {
+                groupCamPitchDeg = pitches[i];
+                frameSelectedGroupNow(false);
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Orbit -45##grp_ol")) {
+            groupCamYawDeg = wrapDeg(groupCamYawDeg - 45f);
+            frameSelectedGroupNow(false);
+        }
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton("Orbit +45##grp_or")) {
+            groupCamYawDeg = wrapDeg(groupCamYawDeg + 45f);
+            frameSelectedGroupNow(false);
+        }
+        ImGuiBridge.sameLine();
+        float[] margins = {1.0f, 1.25f, 1.65f};
+        String[] mLabels = {"Tight", "Balanced", "Wide"};
+        for (int i = 0; i < margins.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = Math.abs(groupCamMargin - margins[i]) < 0.05f;
+            if (ImGuiBridge.smallButton((sel ? "[" + mLabels[i] + "]" : mLabels[i]) + "##grp_m_" + i)) {
+                groupCamMargin = margins[i];
+                frameSelectedGroupNow(false);
+            }
+        }
+
+        // 3) WHOLE-REPLAY PROXIMITY WINDOWS (when 2+ players actually enter proximity in this file)
+        String curUid = FlashbackBridge.currentReplayUuid();
+        ReplayPathScanner.ensureScannedAsync(curUid, doc != null ? doc.file : "");
+        java.util.List<ReplayPathScanner.PlayerTrack> trs = ReplayPathScanner.getTracks();
+        ImGuiBridge.text("Meetup radius:");
+        double[] rOpts = {16.0, 32.0, 64.0, 160.0};
+        String[] rLbls = {"16m (Close)", "32m (Area)", "64m (Nearby)", "160m (Loaded)"};
+        for (int i = 0; i < rOpts.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = Math.abs(proxRadius - rOpts[i]) < 0.5;
+            if (ImGuiBridge.smallButton((sel ? "[" + rLbls[i] + "]" : rLbls[i]) + "##prx_r_" + i)) {
+                proxRadius = rOpts[i];
+            }
+        }
+        if (ReplayPathScanner.isScanning()) {
+            ImGuiBridge.textColored(0.95f, 0.85f, 0.45f, 1.0f, "  " + ReplayPathScanner.getStatusText());
+        } else if (!trs.isEmpty()) {
+            int th = trs.size() * 31 + (trs.isEmpty() ? 0 : trs.get(0).size());
+            if (!curUid.equals(proxCachedUuid) || Math.abs(proxCachedRad - proxRadius) > 0.5 || proxCachedTrackHash != th) {
+                proxCachedUuid = curUid;
+                proxCachedRad = proxRadius;
+                proxCachedTrackHash = th;
+                proxCachedWindows = ReplayPathScanner.computeProximityWindows(proxRadius, 2, 2.0);
+            }
+            if (proxCachedWindows.isEmpty()) {
+                ImGuiBridge.textColored(0.75f, 0.78f, 0.84f, 1.0f,
+                        "  No 2+ players within " + (int) proxRadius + "m in this recording (" + trs.size() + " player track(s) found).");
+            } else {
+                ImGuiBridge.textColored(0.55f, 0.90f, 1.0f, 1.0f,
+                        "  Together windows (" + proxCachedWindows.size() + ") — click Go or Auto-Cam:");
+                int showMax = Math.min(8, proxCachedWindows.size());
+                for (int i = 0; i < showMax; i++) {
+                    ReplayPathScanner.ProximityWindow w = proxCachedWindows.get(i);
+                    String whoStr = String.join(" + ", w.players);
+                    if (ImGuiBridge.smallButton("Go##prx_go_" + i)) {
+                        FlashbackBridge.goToTick(w.startTick);
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("Go + Frame##prx_gf_" + i)) {
+                        FlashbackBridge.goToTick(w.startTick);
+                        groupCamExcluded.clear();
+                        autoFollowGroup = true;
+                        camKeyToast = "Jumped to " + fmtTick(w.startTick) + " & enabled Auto-Follow Group for " + whoStr + "!";
+                        camKeyToastUntilMs = System.currentTimeMillis() + 3200L;
+                    }
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton("+ Auto-Cam##prx_ac_" + i)) {
+                        autoKeyframeProximityMeetup(w);
+                    }
+                    ImGuiBridge.sameLine();
+                    ImGuiBridge.text(String.format(Locale.ROOT, "[%s-%s] %s (min %.0fm)",
+                            fmtTick(w.startTick), fmtTick(w.endTick), whoStr, w.minDist));
+                }
+            }
+            // Show exact time span each player actually exists in this replay file
+            StringBuilder spans = new StringBuilder("Present in this file: ");
+            for (int i = 0; i < trs.size(); i++) {
+                ReplayPathScanner.PlayerTrack tr = trs.get(i);
+                if (i > 0) spans.append(" | ");
+                spans.append(tr.name).append(" (")
+                        .append(fmtTick(tr.ticks[0])).append("-").append(fmtTick(tr.ticks[tr.ticks.length - 1])).append(")");
+            }
+            ImGuiBridge.textColored(0.65f, 0.74f, 0.86f, 1.0f, spans.toString());
+        }
+        ImGuiBridge.separator();
     }
 
     private static void drawPathTraceOptions(SidecarData.PanelDoc doc) {

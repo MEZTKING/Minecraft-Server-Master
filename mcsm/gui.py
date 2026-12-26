@@ -11528,6 +11528,7 @@ class App(ttk.Frame):
         self.fm_who_var = tk.StringVar(value="Everyone")
         self.fm_ver_var = tk.StringVar(value="Any MC")
         self.fm_fmt_var = tk.StringVar(value="All formats")
+        self.fm_prox_var = tk.StringVar(value="Any group")
         self.fm_ord_var = tk.StringVar(value="Oldest first")
         self.fm_search_var = tk.StringVar()
         self.fm_rec_var = tk.BooleanVar(value=True)
@@ -11548,6 +11549,9 @@ class App(ttk.Frame):
         self.fm_fmt_cb = ttk.Combobox(flt, textvariable=self.fm_fmt_var, state="readonly", width=13,
                                       values=["All formats", "Flashback only", "ReplayMod only"])
         self.fm_fmt_cb.pack(side="left", padx=(0, 3))
+        self.fm_prox_cb = ttk.Combobox(flt, textvariable=self.fm_prox_var, state="readonly", width=18,
+                                       values=["Any group", "Physically close (<48m)", "2+ online at once", "3+ online at once", "Multi-POV (2+ cams)"])
+        self.fm_prox_cb.pack(side="left", padx=(0, 3))
         self.fm_ord_cb = ttk.Combobox(flt, textvariable=self.fm_ord_var, state="readonly", width=19,
                                       values=["Oldest first", "Newest first", "Best score",
                                               "Flashback first (Oldest)", "Flashback first (Newest)",
@@ -11560,7 +11564,7 @@ class App(ttk.Frame):
         ttk.Button(flt, text="Scan", command=self._fm_scan).pack(side="left")
 
         self.fm_year_cb.bind("<<ComboboxSelected>>", lambda _e: self._fm_on_year_changed())
-        for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_fmt_cb, self.fm_ord_cb):
+        for cb in (self.fm_kind_cb, self.fm_tri_cb, self.fm_who_cb, self.fm_ver_cb, self.fm_fmt_cb, self.fm_prox_cb, self.fm_ord_cb):
             cb.bind("<<ComboboxSelected>>", lambda _e: (self._fm_apply_filter(), self._save_workspace_context()))
         self.fm_search_var.trace_add("write", lambda *_: self._fm_apply_filter())
 
@@ -11621,15 +11625,17 @@ class App(ttk.Frame):
         # Row 4: Native Actions Bar
         acts = ttk.Frame(f)
         acts.grid(row=4, column=0, sticky="ew", pady=(0, 4))
-        ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 6))
-        ttk.Button(acts, text="🎬 Re-create…", command=self._fm_recreate_moment).pack(side="left", padx=(0, 6))
-        ttk.Button(acts, text="Suggest Music…", command=self._fm_suggest_music).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="📍 Check Proximity", command=self._fm_check_proximity).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="⊞ Split-Screen (Multi-POV)…", command=self._open_split_screen_studio).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="🎬 Re-create…", command=self._fm_recreate_moment).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="Suggest Music…", command=self._fm_suggest_music).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Maybe", command=lambda: self._fm_set_triage("maybe")).pack(side="left", padx=(0, 3))
         ttk.Button(acts, text="Skip", command=lambda: self._fm_set_triage("skip")).pack(side="left", padx=(0, 3))
-        ttk.Button(acts, text="Clear status", command=lambda: self._fm_set_triage(None)).pack(side="left", padx=(0, 8))
-        ttk.Button(acts, text="+ Send to Montage", command=self._fm_send_to_montage).pack(side="left", padx=(0, 6))
-        ttk.Button(acts, text="Export Kept to Flashback", command=self._fm_export_kept).pack(side="left", padx=(0, 8))
+        ttk.Button(acts, text="Clear status", command=lambda: self._fm_set_triage(None)).pack(side="left", padx=(0, 6))
+        ttk.Button(acts, text="+ Send to Montage", command=self._fm_send_to_montage).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="Export Kept to Flashback", command=self._fm_export_kept).pack(side="left", padx=(0, 6))
         self.fm_count_var = tk.StringVar(value="Load your library world at the top to see moments instantly.")
         ttk.Label(acts, textvariable=self.fm_count_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -11809,6 +11815,7 @@ class App(ttk.Frame):
         who = self.fm_who_var.get()
         ver = self.fm_ver_var.get()
         fmt_f = self.fm_fmt_var.get() if hasattr(self, "fm_fmt_var") else "All formats"
+        prox_f = self.fm_prox_var.get() if hasattr(self, "fm_prox_var") else "Any group"
         ord_v = self.fm_ord_var.get()
         q = self.fm_search_var.get().strip().lower()
         rec_only = self.fm_rec_var.get()
@@ -11839,6 +11846,21 @@ class App(ttk.Frame):
                 continue
             if fmt_f == "ReplayMod only" and rk != "replaymod":
                 continue
+            if prox_f == "Physically close (<48m)":
+                np_l = m.get("nearby_players") or []
+                is_g = bool((m.get("kinds") or {}).get("gathering"))
+                if len(np_l) < 2 and not is_g:
+                    continue
+            elif prox_f == "2+ online at once":
+                if len(set(m.get("online") or []) | set(m.get("players") or [])) < 2:
+                    continue
+            elif prox_f == "3+ online at once":
+                if len(set(m.get("online") or []) | set(m.get("players") or [])) < 3:
+                    continue
+            elif prox_f == "Multi-POV (2+ cams)":
+                povs = {r.get("player") or r.get("path") for r in (m.get("recordings") or [])}
+                if len(povs) < 2:
+                    continue
             if yr != "All years" and str(datetime.fromtimestamp(m["start"] / 1000).year) != yr:
                 continue
             if ver != "Any MC" and (m.get("mc") or "") != ver:
@@ -11955,6 +11977,297 @@ class App(ttk.Frame):
         self.fm_count_var.set(f"{len(out)} moment(s) shown ({kept_n} kept, {edited_n} edited) — {len(moms)} total in server.")
         self._fm_on_select()
 
+    def _fm_check_proximity(self) -> None:
+        """Scan the selected moment's recording(s) to measure exact 3D distances between online players."""
+        m = self._fm_selected()
+        if m is None or self.data is None:
+            messagebox.showinfo(APP_NAME, "Select a moment with recording(s) first.")
+            return
+        if not m.get("recordings"):
+            messagebox.showinfo(APP_NAME, "This moment has no recordings to check player coordinates from.")
+            return
+        from . import moments as mo
+
+        def work(data):
+            return mo.scan_moment_proximity(data, m, radius=48.0)
+
+        def after(res):
+            self._fm_on_select()
+            near = res.get("nearby_players") or []
+            d = res.get("closest_dist")
+            pairs = res.get("pairs") or []
+            found = res.get("players_found") or []
+            elsewhere = res.get("elsewhere") or []
+            if near:
+                p_txt = "\n".join(f"  • {a} ↔ {b}: {dist:.0f} blocks apart" for a, b, dist, _s in pairs[:5])
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Physically Together (< 48 blocks)!\n\n"
+                    f"Players nearby ({len(near)}): {', '.join(near)}\n"
+                    f"Closest distance: ~{d:.0f} blocks\n"
+                    + (f"\nPairs:\n{p_txt}\n" if p_txt else "")
+                    + (f"\nOnline elsewhere / not in range: {', '.join(elsewhere)}" if elsewhere else "")
+                    + f"\n\n(Scanned {res.get('recs_scanned', 0)} recording file(s))",
+                )
+            else:
+                d_s = f"Closest pair found: ~{d:.0f} blocks apart." if d is not None else "Only 1 player was loaded inside render distance during this moment."
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Players were NOT physically close (< 48 blocks).\n\n"
+                    f"{d_s}\n"
+                    f"Players loaded in recording(s): {', '.join(found) or '—'}\n"
+                    f"Online elsewhere on server: {', '.join(elsewhere) or '—'}\n"
+                    f"(Scanned {res.get('recs_scanned', 0)} recording file(s))",
+                )
+
+        self._run("Checking 3D player proximity in recording(s)…", work, after)
+
+    def _open_split_screen_studio(self) -> None:
+        """Open the Multi-POV Split-Screen & Picture-in-Picture Builder to see 2–4 players at once."""
+        from . import flashback as fbm, splitscreen as ss_mod
+
+        win = tk.Toplevel(self.root)
+        win.title("Multi-POV Split-Screen & Picture-in-Picture — See Multiple Players at Once")
+        win.geometry("1040x680")
+        win.minsize(920, 600)
+        try:
+            self._apply_theme_to_toplevel(win)
+        except Exception:
+            pass
+
+        clips: list[dict] = []
+        lay_lbl_to_val = {lbl: val for val, lbl in ss_mod.LAYOUT_OPTIONS}
+        lay_val_to_lbl = {val: lbl for val, lbl in ss_mod.LAYOUT_OPTIONS}
+        aud_lbl_to_val = {lbl: val for val, lbl in ss_mod.AUDIO_MODE_OPTIONS}
+
+        v_layout = tk.StringVar(value=lay_val_to_lbl["side_by_side"])
+        v_fit = tk.StringVar(value="Fill (Crop neatly)")
+        v_labels = tk.BooleanVar(value=True)
+        v_border = tk.StringVar(value="4")
+        v_res = tk.StringVar(value="1920x1080 (1080p)")
+        v_fps = tk.StringVar(value="60")
+        v_dur = tk.StringVar(value="0")
+        v_aud = tk.StringVar(value=ss_mod.AUDIO_MODE_OPTIONS[0][1])
+        v_music = tk.StringVar(value="")
+        v_norm = tk.BooleanVar(value=True)
+        default_out = os.path.join(os.path.expanduser("~"), "Videos", "2025 Montage Clips", "Multi-POV Split-Screen.mp4")
+        v_out = tk.StringVar(value=default_out)
+
+        top = ttk.Frame(win, padding=(12, 8, 12, 4))
+        top.pack(fill="x")
+        ttk.Label(
+            top,
+            text="Combine 2–4 exported player POV clips into ONE synced Side-by-Side, Picture-in-Picture, or 2×2 Split-Screen MP4.",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        paned = ttk.Panedwindow(win, orient="horizontal")
+        paned.pack(fill="both", expand=True, padx=12, pady=(2, 8))
+        left = ttk.Frame(paned)
+        right = ttk.Frame(paned, padding=(8, 0, 0, 0))
+        paned.add(left, weight=3)
+        paned.add(right, weight=2)
+
+        cf = ttk.LabelFrame(left, text="POV Video Clips (Slot #1 = Main / Left / Top-Left)", padding=6)
+        cf.pack(fill="both", expand=True)
+        tree = ttk.Treeview(cf, columns=("slot", "label", "offset", "file"), show="headings", height=6, selectmode="browse")
+        for c0, h0, w0 in (("slot", "Slot", 46), ("label", "Player Badge", 130), ("offset", "Start (s)", 66), ("file", "Video File", 260)):
+            tree.heading(c0, text=h0); tree.column(c0, width=w0, stretch=(c0 == "file"))
+        tree.pack(fill="both", expand=True)
+
+        cb_bar = ttk.Frame(left, padding=(0, 5, 0, 4))
+        cb_bar.pack(fill="x")
+
+        pf = ttk.LabelFrame(left, text="Live Split-Screen Layout Preview", padding=6)
+        pf.pack(fill="x")
+        pv_lbl = ttk.Label(pf, anchor="center")
+        pv_lbl.pack(fill="x", pady=4)
+        pv_ref: list = [None]
+
+        def refresh_ui():
+            sel = tree.selection()
+            sel_i = int(sel[0]) if (sel and str(sel[0]).isdigit()) else -1
+            tree.delete(*tree.get_children())
+            for i, c in enumerate(clips):
+                tree.insert("", "end", iid=str(i), values=(
+                    f"#{i + 1}",
+                    c.get("label") or f"Player {i + 1}",
+                    f"{float(c.get('start_sec') or 0):.1f}s",
+                    os.path.basename(str(c.get("path") or "")),
+                ))
+            if 0 <= sel_i < len(clips):
+                tree.selection_set(str(sel_i))
+            try:
+                from PIL import ImageTk
+                im = ss_mod.compose_layout_preview(
+                    clips,
+                    layout=lay_lbl_to_val.get(v_layout.get(), "side_by_side"),
+                    show_labels=bool(v_labels.get()),
+                    width=520, height=292,
+                )
+                tk_im = ImageTk.PhotoImage(im)
+                pv_ref[0] = tk_im
+                pv_lbl.configure(image=tk_im)
+            except Exception:
+                pass
+
+        def add_clips():
+            outs = fbm.export_folders()
+            init_d = outs[0]["path"] if outs else os.path.join(os.path.expanduser("~"), "Videos")
+            fps = filedialog.askopenfilenames(
+                parent=win, title="Add Player POV Video Clip(s)",
+                initialdir=init_d if os.path.isdir(init_d) else os.path.expanduser("~"),
+                filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
+            )
+            for fp in fps:
+                stem = os.path.splitext(os.path.basename(fp))[0]
+                clips.append({"path": fp, "label": stem[:24], "start_sec": 0.0})
+            if len(clips) == 3 and lay_lbl_to_val.get(v_layout.get()) == "side_by_side":
+                v_layout.set(lay_val_to_lbl["grid_3"])
+            elif len(clips) >= 4 and lay_lbl_to_val.get(v_layout.get()) in ("side_by_side", "grid_3"):
+                v_layout.set(lay_val_to_lbl["grid_2x2"])
+            refresh_ui()
+
+        def edit_clip():
+            sel = tree.selection()
+            if not sel or not str(sel[0]).isdigit():
+                return
+            i = int(sel[0])
+            c = clips[i]
+            dlg = tk.Toplevel(win)
+            dlg.title(f"Edit Slot #{i + 1} — Player Badge & Sync Offset")
+            dlg.transient(win); dlg.grab_set()
+            vl = tk.StringVar(value=str(c.get("label") or ""))
+            vs = tk.StringVar(value=str(c.get("start_sec") or 0.0))
+            f0 = ttk.Frame(dlg, padding=12); f0.pack(fill="both", expand=True)
+            ttk.Label(f0, text="Player Name Badge:").grid(row=0, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vl, width=28).grid(row=0, column=1, padx=(8, 0), pady=3)
+            ttk.Label(f0, text="Start Sync Offset (seconds):").grid(row=1, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vs, width=12).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=3)
+            bf = ttk.Frame(f0); bf.grid(row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
+            def ok():
+                c["label"] = vl.get().strip()
+                try:
+                    c["start_sec"] = max(0.0, float(vs.get().strip() or 0))
+                except ValueError:
+                    return
+                dlg.destroy(); refresh_ui()
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="Save", command=ok).pack(side="right")
+
+        def move_clip(delta: int):
+            sel = tree.selection()
+            if not sel or not str(sel[0]).isdigit():
+                return
+            i = int(sel[0]); j = i + delta
+            if 0 <= j < len(clips):
+                clips[i], clips[j] = clips[j], clips[i]
+                refresh_ui()
+                tree.selection_set(str(j))
+
+        def remove_clip():
+            sel = tree.selection()
+            if not sel or not str(sel[0]).isdigit():
+                return
+            clips.pop(int(sel[0]))
+            refresh_ui()
+
+        ttk.Button(cb_bar, text="+ Add POV Clip(s)…", command=add_clips).pack(side="left", padx=(0, 4))
+        ttk.Button(cb_bar, text="Edit Label / Sync…", command=edit_clip).pack(side="left", padx=(0, 4))
+        ttk.Button(cb_bar, text="▲", width=3, command=lambda: move_clip(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(cb_bar, text="▼", width=3, command=lambda: move_clip(1)).pack(side="left", padx=(0, 4))
+        ttk.Button(cb_bar, text="Remove", command=remove_clip).pack(side="right")
+        tree.bind("<Double-1>", lambda _e: edit_clip())
+
+        sf = ttk.LabelFrame(right, text="Split-Screen Settings", padding=10)
+        sf.pack(fill="x", pady=(0, 8))
+        ttk.Label(sf, text="Layout:").pack(anchor="w")
+        cb_lay = ttk.Combobox(sf, textvariable=v_layout, values=list(lay_lbl_to_val.keys()), state="readonly")
+        cb_lay.pack(fill="x", pady=(2, 6))
+        cb_lay.bind("<<ComboboxSelected>>", lambda _e: refresh_ui())
+
+        ttk.Label(sf, text="Framing:").pack(anchor="w")
+        ttk.Combobox(sf, textvariable=v_fit, values=["Fill (Crop neatly)", "Fit (Whole frame, no crop)"], state="readonly").pack(fill="x", pady=(2, 6))
+
+        r_b = ttk.Frame(sf); r_b.pack(fill="x", pady=2)
+        ttk.Checkbutton(r_b, text="Show player name badges", variable=v_labels, command=refresh_ui).pack(side="left")
+        ttk.Label(r_b, text="Gap px:").pack(side="right", padx=(0, 4))
+        ttk.Entry(r_b, textvariable=v_border, width=4).pack(side="right")
+
+        r_res = ttk.Frame(sf); r_res.pack(fill="x", pady=(6, 2))
+        ttk.Label(r_res, text="Res:").pack(side="left")
+        ttk.Combobox(r_res, textvariable=v_res, values=["1920x1080 (1080p)", "2560x1440 (1440p)"], state="readonly", width=18).pack(side="left", padx=(4, 8))
+        ttk.Label(r_res, text="FPS:").pack(side="left")
+        ttk.Combobox(r_res, textvariable=v_fps, values=["60", "30"], state="readonly", width=5).pack(side="left", padx=(4, 0))
+
+        r_dur = ttk.Frame(sf); r_dur.pack(fill="x", pady=(4, 2))
+        ttk.Label(r_dur, text="Max length (s, 0 = shortest clip):").pack(side="left")
+        ttk.Entry(r_dur, textvariable=v_dur, width=6).pack(side="right")
+
+        af = ttk.LabelFrame(right, text="Audio & Output MP4", padding=10)
+        af.pack(fill="x")
+        ttk.Combobox(af, textvariable=v_aud, values=list(aud_lbl_to_val.keys()), state="readonly").pack(fill="x", pady=(0, 4))
+        rm = ttk.Frame(af); rm.pack(fill="x", pady=2)
+        ttk.Entry(rm, textvariable=v_music).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        def pick_mus():
+            fp = filedialog.askopenfilename(parent=win, title="Pick Music File", filetypes=[("Audio", "*.flac *.wav *.mp3 *.m4a *.ogg"), ("All", "*.*")])
+            if fp:
+                v_music.set(fp); v_aud.set(ss_mod.AUDIO_MODE_OPTIONS[2][1])
+        ttk.Button(rm, text="Music…", command=pick_mus).pack(side="right")
+        ttk.Checkbutton(af, text="Normalize audio to -14 LUFS", variable=v_norm).pack(anchor="w", pady=(4, 6))
+        ro = ttk.Frame(af); ro.pack(fill="x", pady=2)
+        ttk.Entry(ro, textvariable=v_out).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        def pick_out():
+            fp = filedialog.asksaveasfilename(parent=win, title="Save Split-Screen MP4", defaultextension=".mp4", initialfile=os.path.basename(v_out.get()), filetypes=[("MP4", "*.mp4")])
+            if fp:
+                v_out.set(fp)
+        ttk.Button(ro, text="Save As…", command=pick_out).pack(side="right")
+
+        def do_render():
+            if len(clips) < 2:
+                messagebox.showinfo(APP_NAME, "Add at least 2 player POV clips first!", parent=win)
+                return
+            is_1440 = "1440" in v_res.get()
+            try:
+                bpx = max(0, min(20, int(v_border.get().strip() or 4)))
+            except ValueError:
+                bpx = 4
+            try:
+                mdur = max(0.0, float(v_dur.get().strip() or 0))
+            except ValueError:
+                mdur = 0.0
+            snap = [dict(c) for c in clips]
+            out_p = v_out.get().strip() or default_out
+            lay_k = lay_lbl_to_val.get(v_layout.get(), "side_by_side")
+            aud_k = aud_lbl_to_val.get(v_aud.get(), "clip1")
+            fit_k = "fit" if "Fit" in v_fit.get() else "fill"
+
+            def work(_d):
+                return ss_mod.render_split_screen(
+                    snap, out_p, layout=lay_k, fit_mode=fit_k, show_labels=bool(v_labels.get()),
+                    border_px=bpx, width=(2560 if is_1440 else 1920), height=(1440 if is_1440 else 1080),
+                    fps=(60 if v_fps.get() == "60" else 30), max_duration_sec=mdur,
+                    audio_mode=aud_k, music_path=v_music.get().strip(), normalize_audio=bool(v_norm.get()),
+                    say=lambda m: self.root.after(0, lambda msg=m: self.log(msg + "\n")),
+                )
+
+            def after(res):
+                msg = f"Multi-POV Split-Screen rendered!\n\nFile: {res['out_path']}\nPOVs: {res['povs']} · Duration: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
+                self.log(msg.replace("\n\n", " | ") + "\n")
+                if messagebox.askyesno(APP_NAME, msg + "\n\nOpen video now?"):
+                    try:
+                        os.startfile(res["out_path"])
+                    except Exception:
+                        pass
+
+            self._run(f"Rendering {len(snap)}-POV Split-Screen…", work, after)
+
+        bot = ttk.Frame(win, padding=(12, 4, 12, 10))
+        bot.pack(fill="x")
+        ttk.Button(bot, text="🎬 Render Split-Screen MP4", command=do_render).pack(side="right")
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right", padx=(0, 6))
+        refresh_ui()
+
     def _fm_selected(self) -> dict | None:
         sel = self.fm_tree.selection()
         if not sel:
@@ -11982,6 +12295,21 @@ class App(ttk.Frame):
                 f"📌 {m.get('title', '')}  |  {t0_s} → {t1_s} ({dur_s // 60}:{dur_s % 60:02d})  |  Score {m.get('score', 0):.1f}  |  Mood: {mood}  |  Online ({len(online)}): {', '.join(online[:6]) or '—'}",
                 f"   Why scored: {'; '.join((m.get('why') or [])[:6]) or '—'}",
             ]
+            # Show verified physical proximity vs merely online elsewhere!
+            near_pl = m.get("nearby_players") or []
+            closest_d = m.get("closest_dist")
+            pairs_l = m.get("proximity_pairs") or []
+            if near_pl:
+                else_pl = [p for p in online if p not in near_pl]
+                dist_s = f" (closest ~{closest_d:.0f}m)" if closest_d is not None else ""
+                pair_s = (" · " + ", ".join(f"{a}↔{b} {d:.0f}m" for a, b, d, _s in pairs_l[:3])) if pairs_l else ""
+                else_s = f"  |  Online elsewhere: {', '.join(else_pl[:5])}" if else_pl else ""
+                lines.append(f"📍 Proximity: PHYSICALLY TOGETHER (<48m): {', '.join(near_pl)}{dist_s}{pair_s}{else_s}")
+            elif m.get("proximity_checked") or closest_d is not None:
+                d_txt = f" (nearest pair ~{closest_d:.0f}m apart)" if closest_d is not None else " (solo / no other players in render range)"
+                lines.append(f"📍 Proximity: Spread apart{d_txt}  |  Online ({len(online)}): {', '.join(online[:6]) or '—'}")
+            elif len(online) >= 2 and recs:
+                lines.append("📍 Proximity: Click '📍 Check Proximity' below to measure exact block distances between online players from the recording(s).")
             if edits:
                 ed_parts = []
                 for p in edits[:3]:

@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PlayerPathOverlay {
     private static volatile boolean enabled = false;
+    private static volatile boolean radarEnabled = false;
     private static volatile int futureSec = 30;  // 15, 30, 60, 120, 600
     private static volatile int pastSec = 10;    // 0, 10, 30
     private static final Set<String> hiddenPlayers = ConcurrentHashMap.newKeySet();
@@ -62,6 +63,8 @@ public final class PlayerPathOverlay {
 
     public static boolean isEnabled() { return enabled; }
     public static void setEnabled(boolean on) { enabled = on; }
+    public static boolean isRadarEnabled() { return radarEnabled; }
+    public static void setRadarEnabled(boolean on) { radarEnabled = on; }
     public static int getFutureSec() { return futureSec; }
     public static void setFutureSec(int s) { futureSec = Math.max(5, s); }
     public static int getPastSec() { return pastSec; }
@@ -84,7 +87,7 @@ public final class PlayerPathOverlay {
      * background draw list. Safe to call every UI frame; NEVER draws during video export!
      */
     public static void render() {
-        if ((!enabled && !showAreaRing) || FlashbackBridge.isExporting() || !FlashbackBridge.isReplayOpen()) {
+        if ((!enabled && !showAreaRing && !radarEnabled) || FlashbackBridge.isExporting() || !FlashbackBridge.isReplayOpen()) {
             return;
         }
         try {
@@ -146,6 +149,11 @@ public final class PlayerPathOverlay {
                     mAddRectFilled.invoke(dl, cScr[0] - 4f, cScr[1] - 2f, cScr[0] + lbl.length() * 6.4f + 6f, cScr[1] + 15f, 0xCC121620);
                     mAddText.invoke(dl, cScr[0], cScr[1], 0xFFFFFF44, lbl);
                 }
+            }
+
+            // 1b) Preview-only Live Multi-Player Radar + 3D/Off-Screen Player Pointers (NEVER exported!)
+            if (radarEnabled && mc.level != null) {
+                renderMultiPlayerRadarAndPointers(dl, mc, cx, cy, cz, pose[3], rx, ry, rz, ux, uy, uz, fx, fy, fz, W, H, focalY);
             }
 
             if (!enabled) return;
@@ -233,6 +241,121 @@ public final class PlayerPathOverlay {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static void renderMultiPlayerRadarAndPointers(
+            Object dl, Minecraft mc,
+            double cx, double cy, double cz, double camYawDeg,
+            double rx, double ry, double rz,
+            double ux, double uy, double uz,
+            double fx, double fy, double fz,
+            float W, float H, double focalY) throws Exception {
+        java.util.List<? extends net.minecraft.world.entity.player.Player> loaded = mc.level.players();
+        if (loaded == null || loaded.isEmpty()) return;
+
+        // Collect all real spawned players (excluding the local free-cam spectator entity)
+        java.util.List<net.minecraft.world.entity.player.Player> others = new java.util.ArrayList<>();
+        for (net.minecraft.world.entity.player.Player p : loaded) {
+            if (p == null || p == mc.player) continue;
+            others.add(p);
+        }
+
+        // Top-right compact circular radar (rotated with camera yaw so UP = forward!)
+        float rad = 68f;
+        float rCx = W - rad - 22f;
+        float rCy = rad + 42f;
+        double maxRange = 96.0;
+        mAddCircleFilled.invoke(dl, rCx, rCy, rad + 2f, 0xD80A0E16);
+        // Range rings at 32m, 64m, 96m via crisp 32-gon lines
+        drawRing2D(dl, rCx, rCy, rad, 0xCC4B6088, 1.5f);
+        drawRing2D(dl, rCx, rCy, rad * (64f / 96f), 0x554B6088, 1.0f);
+        drawRing2D(dl, rCx, rCy, rad * (32f / 96f), 0x554B6088, 1.0f);
+        // Camera forward FOV cone lines + center dot
+        mAddLine.invoke(dl, rCx, rCy, rCx - rad * 0.45f, rCy - rad * 0.82f, 0x5577CCFF, 1.2f);
+        mAddLine.invoke(dl, rCx, rCy, rCx + rad * 0.45f, rCy - rad * 0.82f, 0x5577CCFF, 1.2f);
+        mAddCircleFilled.invoke(dl, rCx, rCy, 3.5f, 0xFFFFFFFF);
+        String hdr = "NEARBY (" + others.size() + ")";
+        mAddRectFilled.invoke(dl, rCx - 38f, rCy - rad - 18f, rCx + 38f, rCy - rad - 3f, 0xD00B101A);
+        mAddText.invoke(dl, rCx - 32f, rCy - rad - 17f, others.size() >= 2 ? 0xFF66FF88 : 0xFFCCCCCC, hdr);
+
+        double yawRad = Math.toRadians(camYawDeg);
+        double sinY = Math.sin(yawRad), cosY = Math.cos(yawRad);
+
+        for (int i = 0; i < others.size(); i++) {
+            net.minecraft.world.entity.player.Player p = others.get(i);
+            String name = p.getName() != null ? p.getName().getString() : ("Player" + i);
+            int col = PLAYER_COLS[i % PLAYER_COLS.length];
+            double px = p.getX(), py = p.getY(), pz = p.getZ();
+            double dx = px - cx, dy = py - cy, dz = pz - cz;
+            double dist3 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+            // 1) Radar dot (camera-relative forward/right projection)
+            double fwd = dx * (-sinY) + dz * cosY;
+            double right = dx * (-cosY) + dz * (-sinY);
+            double horiz = Math.hypot(fwd, right);
+            double clamped = Math.min(maxRange, horiz);
+            double scale = horiz > 0.001 ? (clamped / maxRange) * (rad - 6f) / horiz : 0.0;
+            float dotX = rCx + (float) (right * scale);
+            float dotY = rCy - (float) (fwd * scale);
+            mAddCircleFilled.invoke(dl, dotX, dotY, 4.5f, 0xDD080B12);
+            mAddCircleFilled.invoke(dl, dotX, dotY, 3.2f, col);
+            String shortNm = name.length() > 10 ? name.substring(0, 10) : name;
+            mAddText.invoke(dl, dotX + 5f, dotY - 6f, col, shortNm);
+
+            // 2) On-screen floating tag OR screen-edge directional pointer pill!
+            double zCam = dx * fx + (py + 2.2 - cy) * fy + dz * fz;
+            double xCam = dx * rx + (py + 2.2 - cy) * ry + dz * rz;
+            double yCam = dx * ux + (py + 2.2 - cy) * uy + dz * uz;
+            String tag = String.format(Locale.ROOT, "%s (%.0fm)", name, dist3);
+            if (zCam >= 0.4) {
+                float sx = (float) (W * 0.5 + (xCam / zCam) * focalY);
+                float sy = (float) (H * 0.5 - (yCam / zCam) * focalY);
+                if (sx >= 24f && sx <= W - 24f && sy >= 24f && sy <= H - 24f) {
+                    float tw = tag.length() * 6.3f + 10f;
+                    mAddRectFilled.invoke(dl, sx - tw * 0.5f, sy - 16f, sx + tw * 0.5f, sy, 0xCC0D121B);
+                    mAddText.invoke(dl, sx - tw * 0.5f + 5f, sy - 15f, col, tag);
+                    continue;
+                }
+            }
+            // Off-screen or behind camera -> clamp clean directional arrow pill to viewport edge!
+            double ex = xCam;
+            double ey = -yCam;
+            if (zCam < 0.4) {
+                ex = -ex;
+                ey = Math.abs(ey) < 0.2 ? 1.0 : ey;
+            }
+            double mag = Math.hypot(ex, ey);
+            if (mag < 1e-4) { ex = 1.0; ey = 0.0; mag = 1.0; }
+            double ux2 = ex / mag, uy2 = ey / mag;
+            float padX = 88f, padY = 42f;
+            float halfW = Math.max(40f, W * 0.5f - padX);
+            float halfH = Math.max(40f, H * 0.5f - padY);
+            float tEdge = Math.min(
+                    Math.abs(ux2) > 1e-4 ? (float) (halfW / Math.abs(ux2)) : Float.MAX_VALUE,
+                    Math.abs(uy2) > 1e-4 ? (float) (halfH / Math.abs(uy2)) : Float.MAX_VALUE);
+            float pxScr = W * 0.5f + (float) (ux2 * tEdge);
+            float pyScr = H * 0.5f + (float) (uy2 * tEdge);
+            String arrow = Math.abs(ux2) > Math.abs(uy2)
+                    ? (ux2 < 0 ? "< " + tag : tag + " >")
+                    : (uy2 < 0 ? "^ " + tag : "v " + tag);
+            float aw = arrow.length() * 6.3f + 12f;
+            float bx0 = Math.max(8f, Math.min(W - aw - 8f, pxScr - aw * 0.5f));
+            float by0 = Math.max(28f, Math.min(H - 26f, pyScr - 9f));
+            mAddRectFilled.invoke(dl, bx0, by0, bx0 + aw, by0 + 18f, 0xD8121824);
+            mAddText.invoke(dl, bx0 + 6f, by0 + 2f, col, arrow);
+        }
+    }
+
+    private static void drawRing2D(Object dl, float cx, float cy, float r, int col, float thick) throws Exception {
+        int segs = 32;
+        float px = cx + r, py = cy;
+        for (int i = 1; i <= segs; i++) {
+            double a = (Math.PI * 2.0 * i) / segs;
+            float nx = cx + (float) (Math.cos(a) * r);
+            float ny = cy + (float) (Math.sin(a) * r);
+            mAddLine.invoke(dl, px, py, nx, ny, col, thick);
+            px = nx; py = ny;
+        }
     }
 
     private static float[] projectPoint(double wx, double wy, double wz,
