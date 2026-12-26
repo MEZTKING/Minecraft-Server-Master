@@ -2970,15 +2970,26 @@ class App(ttk.Frame):
         win = tk.Toplevel(self.root)
         self._credits_studio_win = win
         win.title(f"Discord Timeline Picker & End Credits Studio — {wname}")
-        win.geometry("1220x780")
-        win.minsize(1020, 660)
+        win.geometry("1280x840")
+        win.minsize(1060, 700)
         try:
             self._apply_theme_to_toplevel(win)
         except Exception:
             pass
 
+        # Chained songs list (loaded from cfg["songs"] or legacy cfg["song_path"])
+        songs_chain: list[dict] = list(cfg.get("songs") or [])
+        if not songs_chain and str(cfg.get("song_path") or "").strip():
+            sp0 = str(cfg.get("song_path") or "").strip()
+            songs_chain.append({
+                "path": sp0,
+                "title": os.path.splitext(os.path.basename(sp0))[0],
+                "start_sec": float(cfg.get("song_start_sec") or 0.0),
+                "duration_sec": 0.0,
+            })
+
         # Top action & summary bar
-        top = ttk.Frame(win, padding=(10, 8, 10, 4))
+        top = ttk.Frame(win, padding=(10, 8, 10, 2))
         top.pack(fill="x")
         summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=summary_var, font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
@@ -2990,9 +3001,18 @@ class App(ttk.Frame):
         autofill_btn["menu"] = autofill_menu
         autofill_btn.pack(side="right")
 
+        # Interactive 2-Lane Visual Master Timeline (Slides track + Chained Songs track)
+        tl_frm = ttk.LabelFrame(win, text="Master Timeline — Slides & Chained Songs (click any slide block to select & preview)", padding=(6, 3))
+        tl_frm.pack(fill="x", padx=10, pady=(2, 4))
+        tl_hover_var = tk.StringVar(value="Hover over any slide or song bar for exact timing · Click a slide block to jump straight to it.")
+        ttk.Label(tl_frm, textvariable=tl_hover_var, foreground="gray", font=("Segoe UI", 8)).pack(anchor="w")
+        tl_canvas = tk.Canvas(tl_frm, height=68, bg="#0d1118", highlightthickness=1, highlightbackground="#2a3448", cursor="hand2")
+        tl_canvas.pack(fill="x", pady=(2, 1))
+        tl_hitboxes: list[tuple[float, float, float, float, dict]] = []  # (x0, y0, x1, y1, info)
+
         # Main split: Left = item list + live slide preview, Right = customization controls
         paned = ttk.Panedwindow(win, orient="horizontal")
-        paned.pack(fill="both", expand=True, padx=10, pady=(4, 8))
+        paned.pack(fill="both", expand=True, padx=10, pady=(2, 8))
 
         left = ttk.Frame(paned)
         right_outer = ttk.Frame(paned)
@@ -3021,15 +3041,17 @@ class App(ttk.Frame):
         tree.pack(side="left", fill="both", expand=True)
         ysb.pack(side="right", fill="y")
 
-        # Left list action buttons
+        # Left list action buttons (Solo / Custom Batch Grouping / Reorder / Cards)
         lbtn1 = ttk.Frame(left, padding=(0, 5, 0, 2))
         lbtn1.pack(fill="x")
-        ttk.Button(lbtn1, text="★ Toggle Solo / Grid", command=lambda: toggle_solo()).pack(side="left", padx=(0, 4))
-        ttk.Button(lbtn1, text="▲ Up", width=6, command=lambda: move_selected(-1)).pack(side="left", padx=(0, 3))
-        ttk.Button(lbtn1, text="▼ Down", width=7, command=lambda: move_selected(1)).pack(side="left", padx=(0, 6))
-        ttk.Button(lbtn1, text="+ Section Card…", command=lambda: add_section_card()).pack(side="left", padx=(0, 4))
-        ttk.Button(lbtn1, text="+ Local Image…", command=lambda: add_local_images()).pack(side="left", padx=(0, 4))
-        ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtn1, text="★ Solo (Alone)", command=lambda: set_layout_solo()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="⊞ Group Together", command=lambda: group_selected_batch()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="↺ Auto-Grid", command=lambda: set_layout_auto_grid()).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtn1, text="▲", width=3, command=lambda: move_selected(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(lbtn1, text="▼", width=3, command=lambda: move_selected(1)).pack(side="left", padx=(0, 6))
+        ttk.Button(lbtn1, text="+ Section Card…", command=lambda: add_section_card()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="+ Image…", command=lambda: add_local_images()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="Remove", command=lambda: remove_selected()).pack(side="right", padx=(4, 0))
         ttk.Button(lbtn1, text="Clear All", command=lambda: clear_all()).pack(side="right")
 
@@ -3089,8 +3111,8 @@ class App(ttk.Frame):
         v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "fit"), aspect_val_to_lbl["fit"]))
         v_bg = tk.StringVar(value=bg_val_to_lbl.get(str(cfg.get("bg_style") or "cinema"), bg_val_to_lbl["cinema"]))
 
-        v_norec_mode = tk.StringVar(value=norec_val_to_lbl.get(str(cfg.get("norec_mode") or "badge"), norec_val_to_lbl["badge"]))
-        v_norec_lbl = tk.StringVar(value=str(cfg.get("norec_label", "NO RECORDING")))
+        v_norec_mode = tk.StringVar(value=norec_val_to_lbl.get(str(cfg.get("norec_mode") or "minimal"), norec_val_to_lbl["minimal"]))
+        v_norec_lbl = tk.StringVar(value=str(cfg.get("norec_label", "No recording")))
         v_group_norec = tk.BooleanVar(value=bool(cfg.get("group_norec_section", False)))
 
         v_show_meta = tk.BooleanVar(value=bool(cfg.get("show_date_author", True)))
@@ -3102,8 +3124,7 @@ class App(ttk.Frame):
         v_intro_sub = tk.StringVar(value=str(cfg.get("intro_subtitle", "Memories & Screenshots from Discord")))
         v_outro_t = tk.StringVar(value=str(cfg.get("outro_title", "Thanks for Playing")))
 
-        v_song = tk.StringVar(value=str(cfg.get("song_path", "")))
-        v_song_start = tk.StringVar(value=str(cfg.get("song_start_sec", 0.0)))
+        v_xfade = tk.StringVar(value=str(cfg.get("song_crossfade_sec", 2.5)))
         v_fit_song = tk.BooleanVar(value=bool(cfg.get("fit_to_song", False)))
         v_norm_aud = tk.BooleanVar(value=bool(cfg.get("normalize_audio", True)))
 
@@ -3155,8 +3176,9 @@ class App(ttk.Frame):
         cb_norec.pack(side="right", fill="x", expand=True, padx=(6, 0))
 
         r2b = ttk.Frame(s2); r2b.pack(fill="x", pady=2)
-        ttk.Label(r2b, text="Badge Text:").pack(side="left")
-        ttk.Entry(r2b, textvariable=v_norec_lbl, width=22).pack(side="right", fill="x", expand=True, padx=(6, 0))
+        ttk.Label(r2b, text="Label Text:").pack(side="left")
+        cb_norec_lbl = ttk.Combobox(r2b, textvariable=v_norec_lbl, values=list(cm_mod.NOREC_LABEL_PRESETS), width=22)
+        cb_norec_lbl.pack(side="right", fill="x", expand=True, padx=(6, 0))
 
         ttk.Checkbutton(
             s2, text="Auto-group No-Recording shots into their own opening section",
@@ -3188,19 +3210,27 @@ class App(ttk.Frame):
         if cfg.get("outro_lines"):
             outro_txt.insert("1.0", str(cfg.get("outro_lines")))
 
-        # Section 4: Music & Export
-        s4 = ttk.LabelFrame(rinner, text="4. Music & Output MP4", padding=(8, 6))
+        # Section 4: Chained Music Playlist & Export
+        s4 = ttk.LabelFrame(rinner, text="4. Chained Music Playlist & Output MP4", padding=(8, 6))
         s4.pack(fill="x", pady=(0, 6))
+        song_tree = ttk.Treeview(s4, columns=("num", "title", "span"), show="headings", height=4, selectmode="browse")
+        song_tree.heading("num", text="#"); song_tree.column("num", width=28, stretch=False)
+        song_tree.heading("title", text="Chained Song"); song_tree.column("title", width=200, stretch=True)
+        song_tree.heading("span", text="Plays @"); song_tree.column("span", width=110, stretch=False)
+        song_tree.pack(fill="x", pady=(0, 4))
+
         r4a = ttk.Frame(s4); r4a.pack(fill="x", pady=2)
-        ttk.Entry(r4a, textvariable=v_song).pack(side="left", fill="x", expand=True, padx=(0, 4))
-        ttk.Button(r4a, text="Library…", width=8, command=lambda: pick_library_song()).pack(side="left", padx=(0, 3))
-        ttk.Button(r4a, text="File…", width=6, command=lambda: pick_song_file()).pack(side="left", padx=(0, 3))
-        ttk.Button(r4a, text="✕", width=3, command=lambda: (v_song.set(""), refresh_summary_and_preview())).pack(side="left")
+        ttk.Button(r4a, text="+ Library…", command=lambda: pick_library_song()).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="+ File…", command=lambda: pick_song_file()).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="▲", width=3, command=lambda: move_song(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(r4a, text="▼", width=3, command=lambda: move_song(1)).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="Trim…", width=6, command=lambda: edit_song_trim()).pack(side="left", padx=(0, 3))
+        ttk.Button(r4a, text="Remove", command=lambda: remove_song()).pack(side="right")
 
         r4b = ttk.Frame(s4); r4b.pack(fill="x", pady=2)
-        ttk.Label(r4b, text="Start (s):").pack(side="left")
-        ttk.Entry(r4b, textvariable=v_song_start, width=6).pack(side="left", padx=(4, 8))
-        ttk.Checkbutton(r4b, text="Fit to Song", variable=v_fit_song, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
+        ttk.Label(r4b, text="Crossfade (s):").pack(side="left")
+        ttk.Entry(r4b, textvariable=v_xfade, width=5).pack(side="left", padx=(4, 8))
+        ttk.Checkbutton(r4b, text="Fit Slides to Music", variable=v_fit_song, command=lambda: refresh_summary_and_preview()).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(r4b, text="-14 LUFS", variable=v_norm_aud).pack(side="left")
 
         r4c = ttk.Frame(s4); r4c.pack(fill="x", pady=2)
@@ -3237,8 +3267,8 @@ class App(ttk.Frame):
                 "gap_black_sec": max(0.0, min(2.0, _flt(v_gap, 0.25))),
                 "aspect_mode": aspect_lbl_to_val.get(v_aspect.get(), "fit"),
                 "bg_style": bg_lbl_to_val.get(v_bg.get(), "cinema"),
-                "norec_mode": norec_lbl_to_val.get(v_norec_mode.get(), "badge"),
-                "norec_label": v_norec_lbl.get().strip() or "NO RECORDING",
+                "norec_mode": norec_lbl_to_val.get(v_norec_mode.get(), "minimal"),
+                "norec_label": v_norec_lbl.get().strip() or "No recording",
                 "group_norec_section": bool(v_group_norec.get()),
                 "show_date_author": bool(v_show_meta.get()),
                 "show_caption": bool(v_show_cap.get()),
@@ -3249,8 +3279,10 @@ class App(ttk.Frame):
                 "intro_subtitle": v_intro_sub.get().strip(),
                 "outro_title": v_outro_t.get().strip(),
                 "outro_lines": outro_txt.get("1.0", "end").strip(),
-                "song_path": v_song.get().strip(),
-                "song_start_sec": max(0.0, _flt(v_song_start, 0.0)),
+                "songs": [dict(x) for x in songs_chain],
+                "song_path": str(songs_chain[0]["path"]) if songs_chain else "",
+                "song_start_sec": float(songs_chain[0].get("start_sec") or 0.0) if songs_chain else 0.0,
+                "song_crossfade_sec": max(0.0, min(8.0, _flt(v_xfade, 2.5))),
                 "fit_to_song": bool(v_fit_song.get()),
                 "normalize_audio": bool(v_norm_aud.get()),
                 "width": 2560 if is_1440 else 1920,
@@ -3266,6 +3298,15 @@ class App(ttk.Frame):
         def rebuild_tree(keep_indices: list[int] | None = None) -> None:
             tree.delete(*tree.get_children())
             gs = grid_lbl_to_val.get(v_grid.get(), 4)
+            # Count members per custom batch_id so we can label "⊞ Batch #1 (3)" clearly
+            batch_order: dict[str, int] = {}
+            batch_counts: dict[str, int] = {}
+            for x in items:
+                bid = str(x.get("batch_id") or "").strip()
+                if bid and x.get("layout", "grid") != "solo" and x.get("kind", "image") == "image":
+                    if bid not in batch_order:
+                        batch_order[bid] = len(batch_order) + 1
+                    batch_counts[bid] = batch_counts.get(bid, 0) + 1
             for idx, it in enumerate(items):
                 kind = str(it.get("kind") or "image")
                 raw_c = str(it.get("comment") or "").strip().replace("\n", " ")
@@ -3280,8 +3321,14 @@ class App(ttk.Frame):
                     auth_s = ""
                     cap_s = str(it.get("title") or "Section") + (f" — {it.get('subtitle')}" if it.get("subtitle") else "")
                 else:
-                    lay = "★ Solo" if (gs == 1 or it.get("layout") == "solo") else f"{gs}-Grid"
-                    rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Recording"
+                    bid = str(it.get("batch_id") or "").strip()
+                    if it.get("layout") == "solo" or (gs == 1 and not bid):
+                        lay = "★ Solo"
+                    elif bid and bid in batch_order:
+                        lay = f"⊞ Batch #{batch_order[bid]} ({batch_counts[bid]})"
+                    else:
+                        lay = f"{gs}-Grid"
+                    rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Rec"
                     day_s = str(it.get("day") or "")
                     auth_s = str(it.get("author") or "")
                     cap_s = str(it.get("caption") or os.path.basename(str(it.get("file") or it.get("abs_path") or "")))
@@ -3346,18 +3393,169 @@ class App(ttk.Frame):
             load_inline_comment()
             refresh_summary_and_preview()
 
+        def _fmt_mmss_local(sec_f: float) -> str:
+            s_i = max(0, int(round(sec_f)))
+            return f"{s_i // 60}:{s_i % 60:02d}"
+
+        def rebuild_song_tree(est: dict) -> None:
+            sel_s = song_tree.selection()
+            sel_idx = int(sel_s[0]) if (sel_s and str(sel_s[0]).isdigit()) else -1
+            song_tree.delete(*song_tree.get_children())
+            spans = est.get("song_spans") or []
+            for idx_s, tr in enumerate(songs_chain):
+                title = str(tr.get("title") or os.path.basename(str(tr.get("path") or "")))
+                if idx_s < len(spans):
+                    sp = spans[idx_s]
+                    span_s = f"{_fmt_mmss_local(sp['timeline_start'])}–{_fmt_mmss_local(sp['timeline_end'])}"
+                else:
+                    span_s = "missing file"
+                st_s = float(tr.get("start_sec") or 0.0)
+                if st_s > 0.5:
+                    title += f" (@{_fmt_mmss_local(st_s)})"
+                song_tree.insert("", "end", iid=str(idx_s), values=(f"#{idx_s + 1}", title, span_s))
+            if 0 <= sel_idx < len(songs_chain):
+                song_tree.selection_set(str(sel_idx))
+
+        def draw_master_timeline(est: dict, active_slide_idx: int) -> None:
+            tl_canvas.delete("all")
+            tl_hitboxes.clear()
+            cw = max(320, tl_canvas.winfo_width() or 1100)
+            ch = max(64, tl_canvas.winfo_height() or 68)
+            slides = est.get("slides") or []
+            song_spans = est.get("song_spans") or []
+            vid_tot = float(est.get("total_sec") or 0.0)
+            mus_tot = float(est.get("music_sec") or 0.0)
+            max_t = max(1.0, vid_tot, mus_tot)
+            pad_l, pad_r = 52, 10
+            avail_w = max(100, cw - pad_l - pad_r)
+
+            # Lane labels
+            tl_canvas.create_text(pad_l - 6, 18, text="SLIDES", anchor="e", fill="#8ea1c0", font=("Segoe UI", 7, "bold"))
+            tl_canvas.create_text(pad_l - 6, 49, text="MUSIC", anchor="e", fill="#76d69a", font=("Segoe UI", 7, "bold"))
+            tl_canvas.create_line(pad_l, 34, cw - pad_r, 34, fill="#1f2838")
+
+            # Lane 1: Slides
+            for sl in slides:
+                x0 = pad_l + (float(sl["start_sec"]) / max_t) * avail_w
+                x1 = max(x0 + 3, pad_l + (float(sl["end_sec"]) / max_t) * avail_w)
+                stype = sl["type"]
+                sl_items = sl.get("items") or []
+                has_nr = any(not x.get("has_rec", True) for x in sl_items)
+                if stype == "card":
+                    fill = "#8c5b1a" if sl.get("accent") == "norec" else "#3e4c7a"
+                    short = (sl.get("title") or "Card")[:14]
+                elif stype == "solo":
+                    fill = "#c97e1c"
+                    short = "★ Solo"
+                elif sl.get("custom_batch"):
+                    fill = "#1f7a7a"
+                    short = f"⊞ {len(sl_items)}-up"
+                else:
+                    fill = "#2d5ca8"
+                    short = f"{len(sl_items)}-up"
+                is_act = (sl["index"] == active_slide_idx)
+                out_c = "#ffffff" if is_act else ("#f0ad4e" if has_nr else "#0d1118")
+                tl_canvas.create_rectangle(x0, 5, x1 - 1, 31, fill=fill, outline=out_c, width=(2 if is_act else 1))
+                if (x1 - x0) >= 34:
+                    tl_canvas.create_text((x0 + x1) / 2, 18, text=short, fill="#f2f6ff", font=("Segoe UI", 7, "bold"))
+                tl_hitboxes.append((x0, 5, x1, 31, {"kind": "slide", "slide": sl}))
+
+            # Lane 2: Chained Songs
+            song_cols = ("#256e4b", "#24597a", "#5f3e82", "#7a4d24")
+            if not song_spans:
+                tl_canvas.create_text(pad_l + 8, 49, text="No music chained yet — click '+ Library…' in Section 4 to chain songs!", anchor="w", fill="#66748c", font=("Segoe UI", 8))
+            else:
+                for idx_s, sp in enumerate(song_spans):
+                    x0 = pad_l + (float(sp["timeline_start"]) / max_t) * avail_w
+                    x1 = max(x0 + 4, pad_l + (float(sp["timeline_end"]) / max_t) * avail_w)
+                    fill = song_cols[idx_s % len(song_cols)]
+                    tl_canvas.create_rectangle(x0, 38, x1 - 1, 62, fill=fill, outline="#0d1118", width=1)
+                    if (x1 - x0) >= 48:
+                        lbl_s = f"♪ {sp['title']}"
+                        max_ch = max(4, int((x1 - x0) / 6.5))
+                        if len(lbl_s) > max_ch:
+                            lbl_s = lbl_s[:max_ch - 1] + "…"
+                        tl_canvas.create_text(x0 + 6, 50, text=lbl_s, anchor="w", fill="#e9fff2", font=("Segoe UI", 8, "bold"))
+                    tl_hitboxes.append((x0, 38, x1, 62, {"kind": "song", "index": idx_s, "song": sp}))
+
+            # Video end marker line if music extends beyond slides (or vice versa)
+            if vid_tot > 0 and mus_tot > 0 and abs(vid_tot - mus_tot) > 1.5:
+                vx = pad_l + (vid_tot / max_t) * avail_w
+                tl_canvas.create_line(vx, 3, vx, 65, fill="#ff7070", dash=(3, 2), width=1.5)
+
+        def on_tl_motion(ev) -> None:
+            for x0, y0, x1, y1, info in tl_hitboxes:
+                if x0 <= ev.x <= x1 and y0 <= ev.y <= y1:
+                    if info["kind"] == "slide":
+                        sl = info["slide"]
+                        t_rng = f"{_fmt_mmss_local(sl['start_sec'])}–{_fmt_mmss_local(sl['end_sec'])}"
+                        if sl["type"] == "card":
+                            tl_hover_var.set(f"Slide #{sl['index']} (Section Card) · {t_rng} ({sl['duration_sec']:.1f}s) · {sl.get('title') or ''}")
+                        else:
+                            cnt = len(sl.get("items") or [])
+                            nr = sum(1 for x in (sl.get("items") or []) if not x.get("has_rec", True))
+                            tag = "★ Solo Highlight" if sl["type"] == "solo" else (f"⊞ Custom Batch ({cnt})" if sl.get("custom_batch") else f"{cnt}-up Auto Grid")
+                            tl_hover_var.set(f"Slide #{sl['index']} ({tag}) · {t_rng} ({sl['duration_sec']:.1f}s) · {nr} No-Rec")
+                    else:
+                        sp = info["song"]
+                        tl_hover_var.set(
+                            f"Song #{info['index'] + 1}: {sp['title']} · {_fmt_mmss_local(sp['timeline_start'])}–{_fmt_mmss_local(sp['timeline_end'])} "
+                            f"(length {_fmt_mmss_local(sp['play_sec'])}, crossfade in {sp['overlap_in']:.1f}s)"
+                        )
+                    return
+
+        def on_tl_click(ev) -> None:
+            for x0, y0, x1, y1, info in tl_hitboxes:
+                if x0 <= ev.x <= x1 and y0 <= ev.y <= y1:
+                    if info["kind"] == "slide":
+                        sl = info["slide"]
+                        match_iids = []
+                        if sl["type"] == "card":
+                            for idx_i, it in enumerate(items):
+                                if it.get("kind") == "card" and ((sl.get("id") and it.get("id") == sl.get("id")) or it.get("title") == sl.get("title")):
+                                    match_iids.append(str(idx_i))
+                                    break
+                        else:
+                            sl_ids = {x.get("id") for x in (sl.get("items") or [])}
+                            for idx_i, it in enumerate(items):
+                                if it.get("id") in sl_ids:
+                                    match_iids.append(str(idx_i))
+                        if match_iids:
+                            tree.selection_set(match_iids)
+                            tree.see(match_iids[0])
+                            on_tree_select()
+                        else:
+                            # Auto-generated Intro/Outro/No-Rec card: preview directly!
+                            try:
+                                from PIL import ImageTk
+                                cur_s = collect_settings()
+                                im = cm_mod.compose_slide_image(sl, cur_s, wdir, width=540, height=304)
+                                tk_im = ImageTk.PhotoImage(im)
+                                prev_photo_ref[0] = tk_im
+                                prev_img_lbl.configure(image=tk_im)
+                                prev_lbl_var.set(f"Slide {sl['index']}/{sl['total']} (CARD) · {_fmt_mmss_local(sl['start_sec'])}–{_fmt_mmss_local(sl['end_sec'])}")
+                            except Exception:
+                                pass
+                    elif info["kind"] == "song":
+                        song_tree.selection_set(str(info["index"]))
+                        song_tree.see(str(info["index"]))
+                    return
+
         def refresh_summary_and_preview(*_args) -> None:
             cur_s = collect_settings()
             est = cm_mod.estimate_summary(items, cur_s)
             tot = int(round(est["total_sec"]))
             mm, ss = divmod(tot, 60)
+            mus_s = f" | Music: {_fmt_mmss_local(est['music_sec'])} ({len(est['song_spans'])} song{'s' if len(est['song_spans'])!=1 else ''})" if est["song_spans"] else ""
             summary_var.set(
-                f"{est['image_count']} screenshot(s) ({est['norec_count']} No-Rec) → "
+                f"{est['image_count']} shot(s) ({est['norec_count']} No-Rec) → "
                 f"{est['slide_count']} slide(s) [{est['grid_slides']} grid · {est['solo_slides']} solo · {est['card_slides']} card] · "
-                f"Est. {mm}:{ss:02d}"
+                f"Video {mm}:{ss:02d}{mus_s}"
             )
+            rebuild_song_tree(est)
             slides = est["slides"]
             if not slides:
+                draw_master_timeline(est, -1)
                 prev_lbl_var.set("No slides yet — pick screenshots in Discord Timeline or click 'Auto-Fill from Discord'.")
                 prev_img_lbl.configure(image="")
                 return
@@ -3383,6 +3581,7 @@ class App(ttk.Frame):
             elif len(slides) > 1 and slides[0]["type"] == "card":
                 target_slide = slides[1]
 
+            draw_master_timeline(est, int(target_slide.get("index") or 1))
             try:
                 from PIL import ImageTk
                 im = cm_mod.compose_slide_image(target_slide, cur_s, wdir, width=540, height=304)
@@ -3391,6 +3590,7 @@ class App(ttk.Frame):
                 prev_img_lbl.configure(image=tk_im)
                 prev_lbl_var.set(
                     f"Slide {target_slide['index']}/{target_slide['total']} ({target_slide['type'].upper()}) · "
+                    f"{_fmt_mmss_local(target_slide['start_sec'])}–{_fmt_mmss_local(target_slide['end_sec'])} · "
                     f"Fade {target_slide['fade_sec']:.2f}s → Hold {target_slide['hold_sec']:.2f}s → Fade {target_slide['fade_sec']:.2f}s"
                 )
             except Exception as exc:
@@ -3405,9 +3605,57 @@ class App(ttk.Frame):
                 return
             for i in idxs:
                 if items[i].get("kind", "image") == "image":
-                    items[i]["layout"] = "grid" if items[i].get("layout") == "solo" else "solo"
+                    if items[i].get("layout") == "solo":
+                        items[i]["layout"] = "grid"
+                    else:
+                        items[i]["layout"] = "solo"
+                        items[i].pop("batch_id", None)
             save_now()
             rebuild_tree(idxs)
+
+        def set_layout_solo() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            for i in idxs:
+                if items[i].get("kind", "image") == "image":
+                    items[i]["layout"] = "solo"
+                    items[i].pop("batch_id", None)
+            save_now()
+            rebuild_tree(idxs)
+
+        def set_layout_auto_grid() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            for i in idxs:
+                if items[i].get("kind", "image") == "image":
+                    items[i]["layout"] = "grid"
+                    items[i].pop("batch_id", None)
+            save_now()
+            rebuild_tree(idxs)
+
+        def group_selected_batch() -> None:
+            idxs = [i for i in selected_indices() if items[i].get("kind", "image") == "image"]
+            if len(idxs) < 2:
+                messagebox.showinfo(APP_NAME, "Ctrl/Shift-select 2 to 6 images to group them together onto one slide!", parent=win)
+                return
+            if len(idxs) > 6:
+                messagebox.showinfo(APP_NAME, "Select at most 6 images per custom slide batch.", parent=win)
+                return
+            bid = f"grp_{int(time.time() * 1000)}"
+            # Pull selected images together at the first selected position so they render on one locked slide
+            first_pos = idxs[0]
+            chosen = [items[i] for i in idxs]
+            for it in chosen:
+                it["layout"] = "grid"
+                it["batch_id"] = bid
+            idx_set = set(idxs)
+            remaining = [it for k, it in enumerate(items) if k not in idx_set]
+            ins_at = sum(1 for k in range(first_pos) if k not in idx_set)
+            items[:] = remaining[:ins_at] + chosen + remaining[ins_at:]
+            save_now()
+            rebuild_tree(list(range(ins_at, ins_at + len(chosen))))
 
         def move_selected(delta: int) -> None:
             idxs = selected_indices()
@@ -3545,13 +3793,70 @@ class App(ttk.Frame):
         win._reload_from_disk = reload_from_disk  # type: ignore[attr-defined]
 
         def pick_song_file() -> None:
-            fp = filedialog.askopenfilename(
-                parent=win, title="Choose End Credits Music Track",
+            fps = filedialog.askopenfilenames(
+                parent=win, title="Add Music Track(s) to Chained Playlist",
                 filetypes=[("Audio", "*.flac *.wav *.mp3 *.m4a *.ogg *.opus"), ("All files", "*.*")],
             )
-            if fp:
-                v_song.set(fp)
+            if fps:
+                for fp in fps:
+                    songs_chain.append({
+                        "path": fp,
+                        "title": os.path.splitext(os.path.basename(fp))[0],
+                        "start_sec": 0.0,
+                        "duration_sec": 0.0,
+                    })
+                save_now()
                 refresh_summary_and_preview()
+
+        def move_song(delta: int) -> None:
+            s = song_tree.selection()
+            if not s or not str(s[0]).isdigit():
+                return
+            i = int(s[0])
+            j = i + delta
+            if 0 <= j < len(songs_chain):
+                songs_chain[i], songs_chain[j] = songs_chain[j], songs_chain[i]
+                save_now()
+                refresh_summary_and_preview()
+                song_tree.selection_set(str(j))
+
+        def remove_song() -> None:
+            s = song_tree.selection()
+            if not s or not str(s[0]).isdigit():
+                return
+            songs_chain.pop(int(s[0]))
+            save_now()
+            refresh_summary_and_preview()
+
+        def edit_song_trim() -> None:
+            s = song_tree.selection()
+            if not s or not str(s[0]).isdigit():
+                return
+            idx_s = int(s[0])
+            tr = songs_chain[idx_s]
+            dlg = tk.Toplevel(win)
+            dlg.title(f"Trim Chained Song — {tr.get('title') or ''}")
+            dlg.transient(win)
+            dlg.grab_set()
+            vs = tk.StringVar(value=str(tr.get("start_sec", 0.0)))
+            vd = tk.StringVar(value=str(tr.get("duration_sec", 0.0)))
+            f0 = ttk.Frame(dlg, padding=12); f0.pack(fill="both", expand=True)
+            ttk.Label(f0, text="Start offset (seconds):").grid(row=0, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vs, width=12).grid(row=0, column=1, sticky="w", padx=(8, 0), pady=3)
+            ttk.Label(f0, text="Max length (seconds, 0 = full song):").grid(row=1, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vd, width=12).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=3)
+            bf = ttk.Frame(f0); bf.grid(row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
+            def ok():
+                try:
+                    tr["start_sec"] = max(0.0, float(vs.get().strip() or 0))
+                    tr["duration_sec"] = max(0.0, float(vd.get().strip() or 0))
+                except ValueError:
+                    return
+                dlg.destroy()
+                save_now()
+                refresh_summary_and_preview()
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="Save Trim", command=ok).pack(side="right")
 
         def pick_library_song() -> None:
             try:
@@ -3588,7 +3893,7 @@ class App(ttk.Frame):
                 })
             pool.sort(key=lambda x: (x["yt_rank"], x["title"].lower()))
             dlg = tk.Toplevel(win)
-            dlg.title("Choose Music from Library (Non-Blocked / YouTube-Safe First)")
+            dlg.title("Chain Song(s) from Library (Ctrl/Shift-click to chain multiple!)")
             dlg.geometry("820x480")
             dlg.transient(win)
             dlg.grab_set()
@@ -3596,13 +3901,13 @@ class App(ttk.Frame):
             top_f = ttk.Frame(dlg, padding=8); top_f.pack(fill="x")
             ttk.Label(top_f, text="Search:").pack(side="left")
             qe = ttk.Entry(top_f, textvariable=qvar); qe.pack(side="left", fill="x", expand=True, padx=6)
-            lb = ttk.Treeview(dlg, columns=("title", "vibe", "yt", "dur"), show="headings")
+            lb = ttk.Treeview(dlg, columns=("title", "vibe", "yt", "dur"), show="headings", selectmode="extended")
             for c0, h0, w0 in (("title", "Song", 410), ("vibe", "Vibe", 95), ("yt", "YouTube", 145), ("dur", "Length", 70)):
                 lb.heading(c0, text=h0); lb.column(c0, width=w0, stretch=(c0 == "title"))
             lb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-            shown_paths: dict[str, str] = {}
+            shown_tracks: dict[str, dict] = {}
             def fill_lb(*_a):
-                lb.delete(*lb.get_children()); shown_paths.clear()
+                lb.delete(*lb.get_children()); shown_tracks.clear()
                 q = qvar.get().strip().lower()
                 for idx_t, tr in enumerate(pool):
                     title = tr["title"] + (f" — {tr['artist']}" if tr["artist"] else "")
@@ -3612,19 +3917,29 @@ class App(ttk.Frame):
                     if q and q not in f"{title} {vibe} {yt}".lower():
                         continue
                     iid = str(idx_t)
-                    shown_paths[iid] = tr["path"]
+                    shown_tracks[iid] = tr
                     lb.insert("", "end", iid=iid, values=(title, vibe, yt, f"{dur // 60}:{dur % 60:02d}" if dur else ""))
             qvar.trace_add("write", fill_lb)
             fill_lb()
             def choose(*_e):
-                s = lb.selection()
-                if s and shown_paths.get(s[0]):
-                    v_song.set(shown_paths[s[0]])
-                    dlg.destroy()
-                    refresh_summary_and_preview()
+                sel_s = lb.selection()
+                if not sel_s:
+                    return
+                for iid in sel_s:
+                    tr = shown_tracks.get(iid)
+                    if tr:
+                        songs_chain.append({
+                            "path": tr["path"],
+                            "title": tr["title"],
+                            "start_sec": 0.0,
+                            "duration_sec": 0.0,
+                        })
+                dlg.destroy()
+                save_now()
+                refresh_summary_and_preview()
             lb.bind("<Double-1>", choose)
             bf = ttk.Frame(dlg, padding=(8, 0, 8, 8)); bf.pack(fill="x")
-            ttk.Button(bf, text="Use Selected Song", command=choose).pack(side="right")
+            ttk.Button(bf, text="Add Selected to Song Chain", command=choose).pack(side="right")
             ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(0, 6))
             qe.focus_set()
 
@@ -3700,8 +4015,12 @@ class App(ttk.Frame):
 
             self._run(f"Rendering End Credits Montage ({len(slides)} slides)…", work, after)
 
-        for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec):
+        for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec, cb_norec_lbl):
             cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))
+        tl_canvas.bind("<Motion>", on_tl_motion)
+        tl_canvas.bind("<Button-1>", on_tl_click)
+        tl_canvas.bind("<Configure>", lambda _e: refresh_summary_and_preview())
+        song_tree.bind("<Double-1>", lambda _e: edit_song_trim())
         tree.bind("<<TreeviewSelect>>", on_tree_select)
         tree.bind("<Double-1>", lambda _e: toggle_solo())
         comm_txt.bind("<Control-Return>", lambda _e: (apply_inline_comment(save_disk=True), "break")[1])

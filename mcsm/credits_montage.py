@@ -37,9 +37,22 @@ GRID_SIZE_OPTIONS: tuple[tuple[int, str], ...] = (
 )
 
 NOREC_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("badge", "Amber 'NO RECORDING' corner pill"),
-    ("tag", "Subtle text tag beside date"),
+    ("minimal", "Simple corner text (no box)"),
+    ("dot", "Subtle dot + text (● No recording)"),
+    ("tag", "Simple inline text beside date"),
+    ("badge", "Amber corner pill"),
+    ("caption_only", "Compact corner stamp"),
     ("off", "Off (hide no-recording label)"),
+)
+
+NOREC_LABEL_PRESETS: tuple[str, ...] = (
+    "No recording",
+    "No footage",
+    "No video",
+    "Screenshot only",
+    "Discord archive",
+    "Lost footage",
+    "NO RECORDING",
 )
 
 ASPECT_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -69,8 +82,8 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "show_caption": True,
         "show_comments": True,
         "show_slide_counter": False,
-        "norec_mode": "badge",
-        "norec_label": "NO RECORDING",
+        "norec_mode": "minimal",
+        "norec_label": "No recording",
         "group_norec_section": False,
         "norec_section_title": "Moments Only Saved in Discord",
         "norec_section_subtitle": "Days without replay recordings — preserved by server screenshots",
@@ -85,6 +98,8 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "bg_style": "cinema",
         "song_path": "",
         "song_start_sec": 0.0,
+        "songs": [],
+        "song_crossfade_sec": 2.5,
         "fit_to_song": False,
         "normalize_audio": True,
     }
@@ -166,10 +181,19 @@ def _find_ffprobe() -> str | None:
     return shutil.which("ffprobe")
 
 
+_AUDIO_DUR_CACHE: dict[str, float] = {}
+
+
 def probe_audio_duration(path: str) -> float:
-    """Return audio duration in seconds (0.0 if unreadable)."""
+    """Return audio duration in seconds (0.0 if unreadable), cached by path+mtime."""
     if not path or not os.path.isfile(path):
         return 0.0
+    try:
+        key = f"{os.path.normcase(os.path.abspath(path))}|{int(os.path.getmtime(path))}"
+    except OSError:
+        key = path
+    if key in _AUDIO_DUR_CACHE:
+        return _AUDIO_DUR_CACHE[key]
     ffp = _find_ffprobe()
     if not ffp:
         return 0.0
@@ -180,9 +204,63 @@ def probe_audio_duration(path: str) -> float:
             capture_output=True, text=True, timeout=15, creationflags=_WIN_NO_WINDOW,
         )
         val = float((res.stdout or "").strip())
-        return val if val > 0 else 0.0
+        dur = val if val > 0 else 0.0
+        _AUDIO_DUR_CACHE[key] = dur
+        return dur
     except Exception:
         return 0.0
+
+
+def effective_song_chain(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return normalized list of playable chained songs (backward-compatible with single ``song_path``)."""
+    raw_list = list(settings.get("songs") or [])
+    if not raw_list:
+        sp = str(settings.get("song_path") or "").strip()
+        if sp:
+            raw_list = [{
+                "path": sp,
+                "title": os.path.splitext(os.path.basename(sp))[0],
+                "start_sec": float(settings.get("song_start_sec") or 0.0),
+                "duration_sec": 0.0,
+            }]
+    out: list[dict[str, Any]] = []
+    for entry in raw_list:
+        if not isinstance(entry, dict):
+            continue
+        p = str(entry.get("path") or "").strip()
+        if not p or not os.path.isfile(p):
+            continue
+        st = max(0.0, float(entry.get("start_sec") or 0.0))
+        req_dur = max(0.0, float(entry.get("duration_sec") or 0.0))
+        full_dur = probe_audio_duration(p)
+        avail = max(0.0, full_dur - st) if full_dur > 0 else req_dur
+        play_dur = min(avail, req_dur) if (req_dur > 0 and avail > 0) else (req_dur or avail)
+        out.append({
+            "path": p,
+            "title": str(entry.get("title") or os.path.splitext(os.path.basename(p))[0]).strip(),
+            "start_sec": st,
+            "duration_sec": req_dur,
+            "play_sec": round(play_dur, 2),
+        })
+    return out
+
+
+def song_chain_timeline(settings: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
+    """Compute timeline ``(start_sec, end_sec)`` spans for each chained song + total music length."""
+    chain = effective_song_chain(settings)
+    if not chain:
+        return [], 0.0
+    xfade = max(0.0, min(8.0, float(settings.get("song_crossfade_sec", 2.5))))
+    cursor = 0.0
+    spans: list[dict[str, Any]] = []
+    for idx, tr in enumerate(chain):
+        dur = max(1.0, float(tr.get("play_sec") or 0.0))
+        ov = min(xfade, dur * 0.35, spans[-1]["play_sec"] * 0.35) if (idx > 0 and spans) else 0.0
+        st_t = max(0.0, cursor - ov)
+        en_t = st_t + dur
+        spans.append({**tr, "timeline_start": round(st_t, 2), "timeline_end": round(en_t, 2), "overlap_in": round(ov, 2)})
+        cursor = en_t
+    return spans, round(cursor, 2)
 
 
 def resolve_item_image_path(world_dir: str, item: dict[str, Any]) -> str:
@@ -318,12 +396,19 @@ def build_auto_picks(
 
 
 def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> list[dict[str, Any]]:
-    """Pack a flat list of items into ordered slide dicts (``card``, ``solo``, or ``grid``)."""
+    """Pack a flat list of items into ordered slide dicts (``card``, ``solo``, ``custom_batch``, or ``grid``).
+
+    * Items with ``layout == "solo"`` always get their own full-screen slide.
+    * Consecutive items sharing a non-empty ``batch_id`` stay locked together on one slide (2–6 images).
+    * Remaining ``grid`` items pack automatically into batches of ``grid_size``.
+    """
     gs = max(1, min(6, int(grid_size or 4)))
     slides: list[dict[str, Any]] = []
     buf: list[dict[str, Any]] = []
+    custom_buf: list[dict[str, Any]] = []
+    custom_bid: str = ""
 
-    def flush() -> None:
+    def flush_auto() -> None:
         nonlocal buf
         while buf:
             chunk = buf[:gs]
@@ -333,10 +418,22 @@ def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> li
             else:
                 slides.append({"type": "grid", "grid_size": gs, "items": chunk})
 
+    def flush_custom() -> None:
+        nonlocal custom_buf, custom_bid
+        while custom_buf:
+            chunk = custom_buf[:6]
+            custom_buf = custom_buf[6:]
+            if len(chunk) == 1:
+                slides.append({"type": "solo", "items": chunk, "batch_id": custom_bid})
+            else:
+                slides.append({"type": "grid", "grid_size": len(chunk), "custom_batch": True, "batch_id": custom_bid, "items": chunk})
+        custom_bid = ""
+
     for it in stream:
         kind = str(it.get("kind") or "image").lower()
         if kind == "card":
-            flush()
+            flush_custom()
+            flush_auto()
             slides.append({
                 "type": "card",
                 "id": str(it.get("id") or ""),
@@ -349,14 +446,30 @@ def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> li
             })
             continue
         layout = str(it.get("layout") or "grid").lower()
-        if gs == 1 or layout == "solo":
-            flush()
+        bid = str(it.get("batch_id") or "").strip()
+        if layout == "solo":
+            flush_custom()
+            flush_auto()
+            slides.append({"type": "solo", "items": [it]})
+        elif bid:
+            flush_auto()
+            if custom_bid and bid != custom_bid:
+                flush_custom()
+            custom_bid = bid
+            custom_buf.append(it)
+            if len(custom_buf) >= 6:
+                flush_custom()
+        elif gs == 1:
+            flush_custom()
+            flush_auto()
             slides.append({"type": "solo", "items": [it]})
         else:
+            flush_custom()
             buf.append(it)
             if len(buf) >= gs:
-                flush()
-    flush()
+                flush_auto()
+    flush_custom()
+    flush_auto()
     return slides
 
 
@@ -401,25 +514,23 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
     solo_hold = max(0.8, float(s.get("solo_hold_sec") or 4.8))
     card_hold = max(0.8, float(s.get("card_hold_sec") or 3.8))
 
-    # Optional Auto-Fit to Song duration
-    song_path = str(s.get("song_path") or "").strip()
-    song_start = max(0.0, float(s.get("song_start_sec") or 0.0))
-    if s.get("fit_to_song") and song_path and os.path.isfile(song_path) and slides:
-        song_dur = max(0.0, probe_audio_duration(song_path) - song_start)
-        if song_dur >= 8.0:
-            fixed_overhead = len(slides) * (2.0 * fade + gap)
-            avail_hold = max(len(slides) * 1.0, song_dur - fixed_overhead)
-            weights = [
-                (card_hold if sl["type"] == "card" else (solo_hold if sl["type"] == "solo" else grid_hold))
-                for sl in slides
-            ]
-            w_sum = sum(weights) or 1.0
-            scale = avail_hold / w_sum
-            grid_hold = max(1.0, round(grid_hold * scale, 2))
-            solo_hold = max(1.0, round(solo_hold * scale, 2))
-            card_hold = max(1.0, round(card_hold * scale, 2))
+    # Optional Auto-Fit to Chained Song duration
+    _song_spans, total_music_sec = song_chain_timeline(s)
+    if s.get("fit_to_song") and total_music_sec >= 8.0 and slides:
+        fixed_overhead = len(slides) * (2.0 * fade + gap)
+        avail_hold = max(len(slides) * 1.0, total_music_sec - fixed_overhead)
+        weights = [
+            (card_hold if sl["type"] == "card" else (solo_hold if sl["type"] == "solo" else grid_hold))
+            for sl in slides
+        ]
+        w_sum = sum(weights) or 1.0
+        scale = avail_hold / w_sum
+        grid_hold = max(1.0, round(grid_hold * scale, 2))
+        solo_hold = max(1.0, round(solo_hold * scale, 2))
+        card_hold = max(1.0, round(card_hold * scale, 2))
 
     total_slides = len(slides)
+    cursor_t = 0.0
     for idx, sl in enumerate(slides):
         hold = card_hold if sl["type"] == "card" else (solo_hold if sl["type"] == "solo" else grid_hold)
         sl["index"] = idx + 1
@@ -428,14 +539,18 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
         sl["hold_sec"] = hold
         sl["gap_sec"] = gap if idx < total_slides - 1 else 0.0
         sl["duration_sec"] = round(fade + hold + fade + sl["gap_sec"], 3)
+        sl["start_sec"] = round(cursor_t, 3)
+        cursor_t += sl["duration_sec"]
+        sl["end_sec"] = round(cursor_t, 3)
 
     return slides
 
 
 def estimate_summary(items: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
-    """Return a concise breakdown of slides, batch counts, no-rec counts, and total duration."""
+    """Return a concise breakdown of slides, batch counts, no-rec counts, music chain, and total duration."""
     slides = plan_slides(items, settings)
     total_sec = sum(float(sl["duration_sec"]) for sl in slides)
+    song_spans, music_sec = song_chain_timeline(settings)
     img_items = [x for x in (items or []) if str(x.get("kind") or "image") == "image"]
     norec_n = sum(1 for x in img_items if not x.get("has_rec"))
     solo_slides = sum(1 for sl in slides if sl["type"] == "solo")
@@ -449,6 +564,8 @@ def estimate_summary(items: list[dict[str, Any]], settings: dict[str, Any]) -> d
         "solo_slides": solo_slides,
         "card_slides": card_slides,
         "total_sec": round(total_sec, 1),
+        "music_sec": round(music_sec, 1),
+        "song_spans": song_spans,
         "slides": slides,
     }
 
@@ -763,23 +880,54 @@ def compose_slide_image(
         else:
             draw.rectangle(img_rect, fill=(22, 26, 36), outline=(56, 66, 86), width=1)
 
-        # Optional NO RECORDING amber corner pill anchored right onto the image corner
+        # Optional NO RECORDING indicator (multiple simple/minimal styles + amber pill)
         is_norec = not bool(it.get("has_rec", True))
-        if is_norec and norec_mode == "badge":
-            bb = draw.textbbox((0, 0), norec_lbl, font=f_badge)
-            bw = (bb[2] - bb[0]) + int(round(18 * sc))
-            bh = (bb[3] - bb[1]) + int(round(10 * sc))
+        if is_norec and norec_mode in ("badge", "minimal", "dot", "caption_only"):
+            lbl_draw = norec_lbl
             bx = actual_rect[0] + int(round(10 * sc))
             by = actual_rect[1] + int(round(10 * sc))
-            draw.rounded_rectangle(
-                [bx, by, bx + bw, by + bh],
-                radius=max(4, int(round(6 * sc))),
-                fill=(42, 28, 10),
-                outline=(240, 173, 78),
-                width=max(1, int(round(1.5 * sc))),
-            )
-            draw.text((bx + int(round(9 * sc)) - bb[0], by + (bh - (bb[3] - bb[1])) // 2 - bb[1]),
-                      norec_lbl, fill=(255, 214, 130), font=f_badge)
+            if norec_mode == "badge":
+                bb = draw.textbbox((0, 0), lbl_draw, font=f_badge)
+                bw = (bb[2] - bb[0]) + int(round(18 * sc))
+                bh = (bb[3] - bb[1]) + int(round(10 * sc))
+                draw.rounded_rectangle(
+                    [bx, by, bx + bw, by + bh],
+                    radius=max(4, int(round(6 * sc))),
+                    fill=(42, 28, 10),
+                    outline=(240, 173, 78),
+                    width=max(1, int(round(1.5 * sc))),
+                )
+                draw.text((bx + int(round(9 * sc)) - bb[0], by + (bh - (bb[3] - bb[1])) // 2 - bb[1]),
+                          lbl_draw, fill=(255, 214, 130), font=f_badge)
+            elif norec_mode == "minimal":
+                # Ultra-clean shadow text directly in the corner — no box, no heavy border
+                f_min = _load_pil_font(max(10, int(round((17 if n == 1 else (15 if n == 2 else 13)) * sc))), bold=False)
+                bb = draw.textbbox((0, 0), lbl_draw, font=f_min)
+                tx, ty_b = bx + int(round(2 * sc)) - bb[0], by + int(round(1 * sc)) - bb[1]
+                draw.text((tx + 1, ty_b + 1), lbl_draw, fill=(0, 0, 0), font=f_min)
+                draw.text((tx, ty_b), lbl_draw, fill=(232, 236, 244), font=f_min)
+            elif norec_mode == "dot":
+                # Minimal small amber dot + clean white text on a subtle dark translucent-look strip
+                f_min = _load_pil_font(max(10, int(round((17 if n == 1 else (15 if n == 2 else 13)) * sc))), bold=False)
+                bb = draw.textbbox((0, 0), lbl_draw, font=f_min)
+                dot_r = max(3, int(round(4 * sc)))
+                pw = (bb[2] - bb[0]) + dot_r * 2 + int(round(22 * sc))
+                ph = (bb[3] - bb[1]) + int(round(10 * sc))
+                draw.rounded_rectangle([bx, by, bx + pw, by + ph], radius=max(4, int(round(5 * sc))), fill=(14, 17, 24))
+                dy_c = by + ph // 2
+                dx_c = bx + int(round(9 * sc)) + dot_r
+                draw.ellipse([dx_c - dot_r, dy_c - dot_r, dx_c + dot_r, dy_c + dot_r], fill=(240, 173, 78))
+                draw.text((dx_c + dot_r + int(round(7 * sc)) - bb[0], by + (ph - (bb[3] - bb[1])) // 2 - bb[1]),
+                          lbl_draw, fill=(224, 230, 240), font=f_min)
+            elif norec_mode == "caption_only":
+                # Compact subtle dark charcoal stamp with soft muted text
+                f_min = _load_pil_font(max(9, int(round((15 if n == 1 else (14 if n == 2 else 12)) * sc))), bold=False)
+                bb = draw.textbbox((0, 0), lbl_draw, font=f_min)
+                bw = (bb[2] - bb[0]) + int(round(14 * sc))
+                bh = (bb[3] - bb[1]) + int(round(8 * sc))
+                draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=max(3, int(round(4 * sc))), fill=(16, 20, 28))
+                draw.text((bx + int(round(7 * sc)) - bb[0], by + (bh - (bb[3] - bb[1])) // 2 - bb[1]),
+                          lbl_draw, fill=(186, 198, 218), font=f_min)
 
         # Clean bottom metadata & caption strip
         if label_h > 0:
@@ -792,7 +940,7 @@ def compose_slide_image(
                 meta_parts = [p for p in (day, author) if p]
                 meta_str = " · ".join(meta_parts)
                 if is_norec and norec_mode == "tag":
-                    meta_str = f"{meta_str}  [{norec_lbl}]" if meta_str else f"[{norec_lbl}]"
+                    meta_str = f"{meta_str} · {norec_lbl}" if meta_str else norec_lbl
                 if meta_str:
                     meta_lines = _wrap_text(draw, meta_str, f_meta, cell_w - int(round(8 * sc)), max_lines=1)
                     if meta_lines:
@@ -953,33 +1101,53 @@ def render_credits_montage(
                 esc = sp.replace("\\", "/").replace("'", "'\\''")
                 fh.write(f"file '{esc}'\n")
 
-        song_path = str(s.get("song_path") or "").strip()
-        song_start = max(0.0, float(s.get("song_start_sec") or 0.0))
-        has_song = bool(song_path and os.path.isfile(song_path))
-
+        song_spans, _music_tot = song_chain_timeline(s)
         out_part = out_abs + ".part.mp4"
-        if has_song:
-            prog_mod.report(total_slides + 1, total_slides + 2, "Mixing music & finishing MP4…")
-            af_parts = []
-            if s.get("normalize_audio", True):
-                af_parts.append("loudnorm=I=-14:TP=-1.5:LRA=11")
-            fade_out_a = max(0.0, total_sec - 2.5)
-            af_parts.append("afade=t=in:st=0:d=0.8")
-            if total_sec > 3.5:
-                af_parts.append(f"afade=t=out:st={fade_out_a:.3f}:d=2.5")
-            af = ",".join(af_parts)
+        if song_spans:
+            prog_mod.report(total_slides + 1, total_slides + 2, f"Mixing {len(song_spans)} chained song(s) & finishing MP4…")
             cmd_fin = [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "concat", "-safe", "0", "-i", concat_txt,
-                "-ss", f"{song_start:.3f}", "-i", song_path,
-                "-map", "0:v:0", "-map", "1:a:0",
+            ]
+            for tr in song_spans:
+                cmd_fin.extend(["-ss", f"{float(tr['start_sec']):.3f}"])
+                if float(tr.get("duration_sec") or 0.0) > 0:
+                    cmd_fin.extend(["-t", f"{float(tr['duration_sec']):.3f}"])
+                cmd_fin.extend(["-i", tr["path"]])
+
+            # Build smooth chained audio filtergraph (acrossfade between consecutive songs + fade in/out + -14 LUFS)
+            fc_parts: list[str] = []
+            for idx_a, tr in enumerate(song_spans):
+                in_i = idx_a + 1
+                fc_parts.append(f"[{in_i}:a]aformat=sample_rates=48000:channel_layouts=stereo[s{idx_a}]")
+            cur_lbl = "s0"
+            for idx_a in range(1, len(song_spans)):
+                ov = float(song_spans[idx_a].get("overlap_in") or 0.0)
+                nxt = f"s{idx_a}"
+                out_l = f"m{idx_a}"
+                if ov >= 0.15:
+                    fc_parts.append(f"[{cur_lbl}][{nxt}]acrossfade=d={ov:.3f}:c1=tri:c2=tri[{out_l}]")
+                else:
+                    fc_parts.append(f"[{cur_lbl}][{nxt}]concat=n=2:v=0:a=1[{out_l}]")
+                cur_lbl = out_l
+
+            post_f: list[str] = [f"atrim=0:{total_sec:.3f}", "asetpts=PTS-STARTPTS"]
+            if s.get("normalize_audio", True):
+                post_f.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+            post_f.append("afade=t=in:st=0:d=0.8")
+            if total_sec > 3.5:
+                post_f.append(f"afade=t=out:st={max(0.0, total_sec - 2.5):.3f}:d=2.5")
+            fc_parts.append(f"[{cur_lbl}]{','.join(post_f)}[aout]")
+
+            cmd_fin.extend([
+                "-filter_complex", ";".join(fc_parts),
+                "-map", "0:v:0", "-map", "[aout]",
                 "-c:v", "copy",
                 "-c:a", "aac", "-b:a", "320k",
-                "-af", af,
                 "-shortest",
                 "-movflags", "+faststart",
                 out_part,
-            ]
+            ])
         else:
             prog_mod.report(total_slides + 1, total_slides + 2, "Writing final MP4…")
             cmd_fin = [
