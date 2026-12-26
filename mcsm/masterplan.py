@@ -220,6 +220,7 @@ def new_item(title: str = "New Shot", **extra) -> dict:
         "flashback_dir": str(extra.pop("flashback_dir", "") or "").strip(),
         "replay_uuid": str(extra.pop("replay_uuid", "") or "").strip(),
         "moment_id": str(extra.pop("moment_id", "") or "").strip(),
+        "clip_path": str(extra.pop("clip_path", "") or "").strip(),
         "done": bool(extra.pop("done", False)),
     }
 

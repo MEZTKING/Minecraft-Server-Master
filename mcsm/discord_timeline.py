@@ -1742,22 +1742,24 @@ function updateCreditsBar() {
   if (!bar || !info) return;
   const items = creditsItemsArray();
   const imgs = items.filter(x => (x.kind || "image") === "image");
+  const vids = items.filter(x => x.kind === "video");
   const cards = items.filter(x => x.kind === "card");
   const show = state.pickMode || items.length > 0;
   bar.classList.toggle("show", show);
   document.body.classList.toggle("has-credits-bar", show);
-  const norec = imgs.filter(x => !x.has_rec).length;
+  const norec = imgs.filter(x => !x.has_rec).length + vids.filter(x => !x.has_rec).length;
   const solos = imgs.filter(x => x.layout === "solo").length;
   const noted = items.filter(x => x.comment && x.comment.trim()).length;
   const grids = imgs.length - solos;
   const gridBatches = Math.ceil(grids / 4);
-  const estSec = Math.round(solos * 6.4 + gridBatches * 5.8 + cards.length * 5.4 + (imgs.length ? 11 : 0));
+  const vidSec = vids.reduce((a, v) => a + Math.max(2, Number(v.clip_duration_sec || 8)), 0);
+  const estSec = Math.round(solos * 6.0 + gridBatches * 8.3 + vidSec + cards.length * 5.4 + ((imgs.length || vids.length) ? 11 : 0));
   const mm = Math.floor(estSec / 60), ss = String(estSec % 60).padStart(2, "0");
   const savedBadge = saveStatusText ? `<span style="color:var(--accent2);font-size:12px">${esc(saveStatusText)}</span>` : "";
   // Show live thumbnails of what is currently inside the active 4-Grid batch!
   let openGrid = [];
   for (const x of items) {
-    if (x.kind === "card" || x.layout === "solo") { openGrid = []; continue; }
+    if (x.kind === "card" || x.kind === "video" || x.layout === "solo") { openGrid = []; continue; }
     openGrid.push(x);
     if (openGrid.length >= 4) openGrid = [];
   }
@@ -1766,7 +1768,7 @@ function updateCreditsBar() {
     const trailing = [];
     for (let i = items.length - 1; i >= 0 && trailing.length < 4; i--) {
       const x = items[i];
-      if (x.kind === "card" || x.layout === "solo") break;
+      if (x.kind === "card" || x.kind === "video" || x.layout === "solo") break;
       trailing.unshift(x);
     }
     if (trailing.length) openGrid = trailing;
@@ -1785,8 +1787,8 @@ function updateCreditsBar() {
     batchHtml = `<span class="cb-batch"><span>Current 4-Grid (${openGrid.length}/4):</span>${slots.join("")}</span>`;
   }
   info.innerHTML = items.length
-    ? `<b>🎬 Discord Timeline Picker: ${imgs.length} picked${cards.length ? ` + ${cards.length} card${cards.length===1?"":"s"}` : ""}</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"}${noted ? ` · ${noted} ✎` : ""} · ~${mm}:${ss})</span> ${batchHtml} ${savedBadge}`
-    : `<b>🎬 Discord Timeline Picker active</b> <span>Click <b>+ Pick</b> on any screenshot, <b>★</b> for Solo highlight, or <b>✎</b> to add a comment — saved automatically between sessions.</span>`;
+    ? `<b>🎬 Discord Timeline Picker: ${imgs.length} photo${imgs.length===1?"":"s"}${vids.length ? ` + ${vids.length} clip${vids.length===1?"":"s"}` : ""}${cards.length ? ` + ${cards.length} card${cards.length===1?"":"s"}` : ""}</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"}${noted ? ` · ${noted} ✎` : ""} · ~${mm}:${ss})</span> ${batchHtml} ${savedBadge}`
+    : `<b>🎬 Discord Timeline Picker active</b> <span>Click <b>+ Pick</b> on any screenshot or video clip, <b>★</b> for Solo highlight, or <b>✎</b> to add a comment — saved automatically between sessions.</span>`;
 }
 
 function removePickById(fileId) {
@@ -1799,7 +1801,25 @@ function removePickById(fileId) {
 
 function makePickFromGallery(gIdx, layout = "grid") {
   const it = galleryItems[gIdx];
-  if (!it || !it.file || it.kind !== "image") return null;
+  if (!it || !it.file || (it.kind !== "image" && it.kind !== "video")) return null;
+  if (it.kind === "video") {
+    return {
+      id: it.file,
+      kind: "video",
+      file: it.file,
+      msg_id: it.msg_id || "",
+      day: it.day || "",
+      ts_ms: it.ts_ms || 0,
+      author: it.author || "",
+      channel: it.channel || "",
+      caption: (it.content || it.name || "").slice(0, 140),
+      has_rec: Boolean(it.has_rec),
+      layout: "solo",
+      clip_start_sec: 0.0,
+      clip_duration_sec: 8.0,
+      clip_audio: "mute"
+    };
+  }
   return {
     id: it.file,
     kind: "image",
@@ -1818,11 +1838,11 @@ function makePickFromGallery(gIdx, layout = "grid") {
 function togglePick(ev, gIdx) {
   if (ev) ev.stopPropagation();
   const it = galleryItems[gIdx];
-  if (!it || !it.file || it.kind !== "image") return;
+  if (!it || !it.file || (it.kind !== "image" && it.kind !== "video")) return;
   if (creditsPicks.has(it.file)) {
     creditsPicks.delete(it.file);
   } else {
-    const p = makePickFromGallery(gIdx, "grid");
+    const p = makePickFromGallery(gIdx, it.kind === "video" ? "solo" : "grid");
     if (p) creditsPicks.set(p.id, p);
   }
   refreshPickVisuals(it.file);
@@ -1850,16 +1870,16 @@ function toggleSoloPick(ev, gIdx) {
 function editPickComment(ev, gIdx) {
   if (ev) ev.stopPropagation();
   const it = galleryItems[gIdx];
-  if (!it || !it.file || it.kind !== "image") return;
+  if (!it || !it.file || (it.kind !== "image" && it.kind !== "video")) return;
   let cur = creditsPicks.get(it.file);
   const existing = (cur && cur.comment) ? cur.comment : "";
   const val = window.prompt(
-    `Write your End Credits comment / note for this screenshot (${it.day} · ${it.author}):\n(Leave blank to remove comment)`,
+    `Write your End Credits comment / note for this ${it.kind === "video" ? "video clip" : "screenshot"} (${it.day} · ${it.author}):\n(Leave blank to remove comment)`,
     existing
   );
   if (val === null) return;
   if (!cur) {
-    cur = makePickFromGallery(gIdx, "grid");
+    cur = makePickFromGallery(gIdx, it.kind === "video" ? "solo" : "grid");
     if (!cur) return;
   }
   cur.comment = val.trim();
@@ -1868,7 +1888,7 @@ function editPickComment(ev, gIdx) {
   refreshPickVisuals(it.file);
   updateCreditsBar();
   syncPicksToServer(true);
-  showToast(cur.comment ? `Saved comment on ${it.day} screenshot!` : "Cleared screenshot comment.");
+  showToast(cur.comment ? `Saved comment on ${it.day} item!` : "Cleared comment.");
 }
 
 function refreshPickVisuals(fileId) {
@@ -1881,7 +1901,8 @@ function refreshPickVisuals(fileId) {
     const b3 = el.querySelector(".tp-note");
     if (b1) {
       b1.classList.toggle("on", Boolean(p));
-      b1.textContent = p ? (p.layout === "solo" ? "✓ Solo" : "✓ 4-Grid") : "+ Pick";
+      if (p && p.kind === "video") b1.textContent = "✓ Clip";
+      else b1.textContent = p ? (p.layout === "solo" ? "✓ Solo" : "✓ 4-Grid") : (el.dataset.isVideo === "1" ? "+ Pick Clip" : "+ Pick");
     }
     if (b2) {
       b2.classList.toggle("solo-on", Boolean(p && p.layout === "solo"));
@@ -1889,7 +1910,7 @@ function refreshPickVisuals(fileId) {
     if (b3) {
       const hasC = Boolean(p && p.comment);
       b3.classList.toggle("note-on", hasC);
-      b3.title = hasC ? ("Comment: " + p.comment) : "Write your own End Credits comment for this screenshot";
+      b3.title = hasC ? ("Comment: " + p.comment) : "Write your own End Credits comment";
     }
   });
   if (document.getElementById("lightbox").classList.contains("open")) {
@@ -2335,7 +2356,13 @@ function renderSingleDayHtml(day) {
         }
         const noRecBadge = !msgHasRec ? `<span class="thumb-norec" title="No playable Minecraft recording covers this moment">NO REC</span>` : "";
         if (a.kind === "video") {
-          return `<div class="thumb" onclick="openLb(${gIdx})">${noRecBadge}<div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
+          const pv = creditsPicks.get(a.file);
+          const vcls = pv ? " picked solo" : "";
+          const vPickBar = `<div class="thumb-pick-bar" onclick="event.stopPropagation()">
+            <button class="tp-btn tp-pick${pv ? " on" : ""}" onclick="togglePick(event, ${gIdx})" title="Add/remove this Discord video clip in your End Credits video">${pv ? "✓ Clip" : "+ Pick Clip"}</button>
+            <button class="tp-btn tp-note${pv && pv.comment ? " note-on" : ""}" onclick="editPickComment(event, ${gIdx})" title="${pv && pv.comment ? ("Comment: " + esc(pv.comment)) : "Write an End Credits comment for this video clip"}">✎</button>
+          </div>`;
+          return `<div class="thumb${vcls}" data-pick-id="${esc(a.file)}" data-is-video="1" onclick="openLb(${gIdx})">${noRecBadge}${vPickBar}<div class="vid-badge"><span class="vid-play">▶</span><span style="font-size:11px;opacity:.75">Click to play clip</span></div><div class="cap">▶ ${esc(a.name)}</div></div>`;
         }
         const p = creditsPicks.get(a.file);
         const cls = p ? (p.layout === "solo" ? " picked solo" : " picked") : "";
@@ -2558,10 +2585,14 @@ function openLb(idx) {
   document.getElementById("lb-sub").textContent = `${it.author} in #${it.channel} · ${it.day} ${fmtTime(it.ts_ms)} (${lbIdx + 1}/${galleryItems.length})${near}`;
 
   const acts = [];
-  if (it.hasLocal && it.kind === "image" && it.file) {
+  if (it.hasLocal && (it.kind === "image" || it.kind === "video") && it.file) {
     const p = creditsPicks.get(it.file);
-    acts.push(`<button class="mini-btn${p ? " rec-fb" : ""}" onclick="togglePick(event, ${lbIdx})">${p ? (p.layout === "solo" ? "✓ Picked (Solo)" : "✓ Picked (4-Grid)") : "+ Pick for End Credits"}</button>`);
-    acts.push(`<button class="mini-btn${p && p.layout === "solo" ? " discord" : ""}" onclick="toggleSoloPick(event, ${lbIdx})">${p && p.layout === "solo" ? "★ Solo Highlight (ON)" : "☆ Highlight Solo"}</button>`);
+    if (it.kind === "video") {
+      acts.push(`<button class="mini-btn${p ? " rec-fb" : ""}" onclick="togglePick(event, ${lbIdx})">${p ? "✓ Picked Video Clip" : "+ Pick Video Clip for End Credits"}</button>`);
+    } else {
+      acts.push(`<button class="mini-btn${p ? " rec-fb" : ""}" onclick="togglePick(event, ${lbIdx})">${p ? (p.layout === "solo" ? "✓ Picked (Solo)" : "✓ Picked (4-Grid)") : "+ Pick for End Credits"}</button>`);
+      acts.push(`<button class="mini-btn${p && p.layout === "solo" ? " discord" : ""}" onclick="toggleSoloPick(event, ${lbIdx})">${p && p.layout === "solo" ? "★ Solo Highlight (ON)" : "☆ Highlight Solo"}</button>`);
+    }
     acts.push(`<button class="mini-btn${p && p.comment ? " rec-fb" : ""}" onclick="editPickComment(event, ${lbIdx})">${p && p.comment ? "✎ Edit Comment" : "✎ Add Comment"}</button>`);
   }
   if (it.hasLocal && it.file && creditsPicks.get(it.file)?.comment) {

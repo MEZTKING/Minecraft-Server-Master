@@ -109,6 +109,12 @@ FRAME_THICKNESS_OPTIONS: tuple[tuple[int, str], ...] = (
     (6, "Thick"),
 )
 
+CLIP_AUDIO_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("mute", "Muted (Music only)"),
+    ("duck", "Soft Clip Audio (30% under music)"),
+    ("full", "Full Clip Audio"),
+)
+
 CARD_FONT_OPTIONS: tuple[str, ...] = (
     "Segoe UI",
     "Georgia",
@@ -463,6 +469,81 @@ def song_chain_timeline(settings: dict[str, Any]) -> tuple[list[dict[str, Any]],
     return spans, round(cursor, 2)
 
 
+def extract_video_poster(video_path: str, start_sec: float = 0.0, world_dir: str = "") -> str:
+    """Extract & cache a crisp JPEG poster frame for a Discord video clip so Studio previews are instant."""
+    if not video_path or not os.path.isfile(video_path):
+        return ""
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return ""
+    try:
+        st = os.stat(video_path)
+        h = hashlib.blake2b(digest_size=10)
+        h.update(f"{os.path.normcase(os.path.abspath(video_path))}|{st.st_size}|{int(st.st_mtime)}|{float(start_sec):.2f}".encode("utf-8"))
+        cdir = os.path.join(slide_cache_dir(world_dir), "posters") if world_dir else tempfile.gettempdir()
+        os.makedirs(cdir, exist_ok=True)
+        out_jpg = os.path.join(cdir, f"poster_{h.hexdigest()}.jpg")
+        if os.path.isfile(out_jpg) and os.path.getsize(out_jpg) > 512:
+            return out_jpg
+        subprocess.run(
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+             "-ss", f"{max(0.0, float(start_sec)):.2f}", "-i", video_path,
+             "-frames:v", "1", "-q:v", "3", out_jpg],
+            capture_output=True, timeout=12, creationflags=_WIN_NO_WINDOW,
+        )
+        return out_jpg if (os.path.isfile(out_jpg) and os.path.getsize(out_jpg) > 512) else ""
+    except Exception:
+        return ""
+
+
+def build_preview_audio_wav(
+    settings: dict[str, Any],
+    start_sec: float,
+    duration_sec: float,
+    out_wav: str,
+) -> bool:
+    """Render a tiny temporary WAV slice of the chained song playlist starting at *start_sec*
+    for instant Live Audio + Slide Playback Preview inside End Credits Studio."""
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False
+    song_spans, music_tot = song_chain_timeline(settings)
+    if not song_spans or music_tot <= 0.5 or start_sec >= music_tot - 0.3:
+        return False
+    dur = min(max(1.0, float(duration_sec)), max(1.0, music_tot - float(start_sec)))
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    for tr in song_spans:
+        cmd.extend(["-ss", f"{float(tr['start_sec']):.3f}"])
+        if float(tr.get("duration_sec") or 0.0) > 0:
+            cmd.extend(["-t", f"{float(tr['duration_sec']):.3f}"])
+        cmd.extend(["-i", tr["path"]])
+    fc: list[str] = []
+    for idx_a, _tr in enumerate(song_spans):
+        fc.append(f"[{idx_a}:a]aformat=sample_rates=44100:channel_layouts=stereo[s{idx_a}]")
+    cur_l = "s0"
+    for idx_a in range(1, len(song_spans)):
+        ov = float(song_spans[idx_a].get("overlap_in") or 0.0)
+        nxt = f"s{idx_a}"
+        out_l = f"m{idx_a}"
+        if ov >= 0.15:
+            fc.append(f"[{cur_l}][{nxt}]acrossfade=d={ov:.3f}:c1=tri:c2=tri[{out_l}]")
+        else:
+            fc.append(f"[{cur_l}][{nxt}]concat=n=2:v=0:a=1[{out_l}]")
+        cur_l = out_l
+    fc.append(f"[{cur_l}]atrim=start={max(0.0, float(start_sec)):.3f}:duration={dur:.3f},asetpts=PTS-STARTPTS[aout]")
+    cmd.extend([
+        "-filter_complex", ";".join(fc),
+        "-map", "[aout]",
+        "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2",
+        out_wav,
+    ])
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=25, creationflags=_WIN_NO_WINDOW)
+        return r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1024
+    except Exception:
+        return False
+
+
 def refresh_picks_recording_status(world_dir: str, items: list[dict[str, Any]], data) -> int:
     """Sync each picked image's ``has_rec`` flag against real loaded server recordings.
     Returns the number of items whose ``has_rec`` status changed."""
@@ -759,6 +840,11 @@ def _pack_stream_into_slides(stream: list[dict[str, Any]], grid_size: int) -> li
                 "style": dict(it.get("style") or {}) if isinstance(it.get("style"), dict) else {},
             })
             continue
+        if kind == "video":
+            flush_custom()
+            flush_auto()
+            slides.append({"type": "video", "items": [it]})
+            continue
         layout = str(it.get("layout") or "grid").lower()
         bid = str(it.get("batch_id") or "").strip()
         if layout == "solo":
@@ -842,6 +928,10 @@ def plan_slides(items: list[dict[str, Any]], settings: dict[str, Any]) -> list[d
             st_c = effective_card_style(sl, s)
             custom_h = float(st_c.get("hold_sec") or 0.0)
             return max(0.8, custom_h) if custom_h >= 0.8 else card_hold
+        if sl["type"] == "video":
+            vit = (sl.get("items") or [{}])[0]
+            req_d = max(2.0, min(60.0, float(vit.get("clip_duration_sec") or 8.0)))
+            return max(0.8, round(req_d - 2.0 * fade, 2))
         if sl["type"] == "solo":
             return solo_hold
         cnt_i = len(sl.get("items") or [])
@@ -883,16 +973,20 @@ def estimate_summary(items: list[dict[str, Any]], settings: dict[str, Any]) -> d
     total_sec = sum(float(sl["duration_sec"]) for sl in slides)
     song_spans, music_sec = song_chain_timeline(settings)
     img_items = [x for x in (items or []) if str(x.get("kind") or "image") == "image"]
-    norec_n = sum(1 for x in img_items if not x.get("has_rec"))
+    vid_items = [x for x in (items or []) if str(x.get("kind") or "") == "video"]
+    norec_n = sum(1 for x in (img_items + vid_items) if not x.get("has_rec"))
     solo_slides = sum(1 for sl in slides if sl["type"] == "solo")
+    video_slides = sum(1 for sl in slides if sl["type"] == "video")
     grid_slides = sum(1 for sl in slides if sl["type"] == "grid")
     card_slides = sum(1 for sl in slides if sl["type"] == "card")
     return {
         "image_count": len(img_items),
+        "video_count": len(vid_items),
         "norec_count": norec_n,
         "slide_count": len(slides),
         "grid_slides": grid_slides,
         "solo_slides": solo_slides,
+        "video_slides": video_slides,
         "card_slides": card_slides,
         "total_sec": round(total_sec, 1),
         "music_sec": round(music_sec, 1),
@@ -1586,6 +1680,8 @@ def compose_slide_image(
         cy = top_pad + r * (cell_h + gap_y)
 
         img_path = resolve_item_image_path(world_dir, it)
+        if stype == "video" and img_path:
+            img_path = extract_video_poster(img_path, float(it.get("clip_start_sec") or 0.0), world_dir=world_dir)
         img_rect = (cx, cy, cx + cell_w, cy + img_box_h)
         actual_rect = img_rect
 
@@ -1611,6 +1707,21 @@ def compose_slide_image(
                 draw.rectangle(img_rect, fill=(22, 26, 36), outline=(56, 66, 86), width=1)
         else:
             draw.rectangle(img_rect, fill=(22, 26, 36), outline=(56, 66, 86), width=1)
+
+            if stype == "video":
+                # Subtle play pill on top-right of preview thumbnail
+                clip_d = float(it.get("clip_duration_sec") or 8.0)
+                ptxt = f"▶ VIDEO CLIP · {clip_d:.1f}s"
+                f_vp = _load_pil_font(max(10, int(round(16 * sc))), bold=True)
+                bb_v = draw.textbbox((0, 0), ptxt, font=f_vp)
+                pw_v = (bb_v[2] - bb_v[0]) + int(round(18 * sc))
+                ph_v = (bb_v[3] - bb_v[1]) + int(round(10 * sc))
+                vx0 = actual_rect[2] - pw_v - int(round(10 * sc))
+                vy0 = actual_rect[1] + int(round(10 * sc))
+                draw.rounded_rectangle([vx0, vy0, vx0 + pw_v, vy0 + ph_v], radius=max(4, int(round(6 * sc))),
+                                       fill=(18, 28, 48), outline=(92, 164, 255), width=max(1, int(round(1.5 * sc))))
+                draw.text((vx0 + int(round(9 * sc)) - bb_v[0], vy0 + (ph_v - (bb_v[3] - bb_v[1])) // 2 - bb_v[1]),
+                          ptxt, fill=(224, 238, 255), font=f_vp)
 
         # Optional NO RECORDING indicator (multiple simple/minimal styles + amber pill)
         is_norec = not bool(it.get("has_rec", True))
@@ -1839,7 +1950,6 @@ def render_credits_montage(
             if prog_mod.is_cancelled():
                 raise prog_mod.CancelledError("End Credits render cancelled.")
 
-            im = compose_slide_image(sl, s, world_dir, width=W, height=H)
             fade = float(sl["fade_sec"])
             hold = float(sl["hold_sec"])
             gap = float(sl["gap_sec"])
@@ -1853,6 +1963,77 @@ def render_credits_montage(
                     bg_hex = "#0b0d12"
             else:
                 bg_hex = "#000000" if s.get("bg_style") == "black" else ("#0f141e" if s.get("bg_style") == "midnight" else "#0b0d12")
+
+            # Live Discord Video Clip Slide (renders real moving video + matching caption/badge overlay!)
+            if sl.get("type") == "video":
+                vit = (sl.get("items") or [{}])[0]
+                v_path = resolve_item_image_path(world_dir, vit)
+                v_start = max(0.0, float(vit.get("clip_start_sec") or 0.0))
+                if v_path and os.path.isfile(v_path):
+                    vst = os.stat(v_path)
+                    # Build RGBA overlay with background + bottom labels + NO RECORDING badge, cutting transparent hole for the live video!
+                    ov_im = compose_slide_image(sl, s, world_dir, width=W, height=H).convert("RGBA")
+                    sc_v = H / 1080.0
+                    show_meta_v = bool(s.get("show_date_author", True))
+                    show_cap_v = bool(s.get("show_caption", True))
+                    show_comm_v = bool(s.get("show_comments", True)) and bool(str(vit.get("comment") or "").strip()) and bool(vit.get("show_comment_on_video", True))
+                    top_p = int(round((56 if (str(s.get("credits_header") or "").strip() or s.get("show_slide_counter")) else 36) * sc_v))
+                    mx_v = int(round(72 * sc_v))
+                    mb_v = int(round(44 * sc_v))
+                    base_lh = 72 if (show_meta_v and show_cap_v) else (44 if (show_meta_v or show_cap_v) else 0)
+                    lh_v = int(round((base_lh + (56 if show_comm_v else 0)) * sc_v))
+                    box_w = ((W - 2 * mx_v) // 2) * 2
+                    box_h = (max(60, H - top_p - mb_v - lh_v) // 2) * 2
+                    # Punch out the video slot cleanly on the overlay so the live video shows through while labels remain crisp
+                    from PIL import ImageDraw as _ID
+                    _ID.Draw(ov_im).rectangle([mx_v, top_p, mx_v + box_w, top_p + box_h], fill=(0, 0, 0, 0))
+                    # Re-draw crisp subtle border around the live video window
+                    _ID.Draw(ov_im).rectangle([mx_v, top_p, mx_v + box_w, top_p + box_h], outline=(62, 74, 98, 255), width=max(1, int(round(2 * sc_v))))
+
+                    hv = hashlib.blake2b(digest_size=12)
+                    hv.update(f"vid2|{os.path.normcase(os.path.abspath(v_path))}|{vst.st_size}|{int(vst.st_mtime)}|{v_start:.2f}|{seg_dur:.3f}|{W}x{H}|{fps}|{bg_hex}".encode("utf-8"))
+                    hv.update(ov_im.tobytes())
+                    seg_key = hv.hexdigest()
+                    cached_seg = os.path.join(cdir, f"seg_{seg_key}.mp4")
+
+                    if caching and os.path.isfile(cached_seg) and os.path.getsize(cached_seg) > 1024:
+                        seg_paths.append(cached_seg)
+                        cache_hits += 1
+                        prog_mod.report(idx, total_slides + 2, f"Cached video slide {idx}/{total_slides} ({cache_hits} reused)…")
+                        continue
+
+                    prog_mod.report(idx - 1, total_slides + 2, f"Rendering Discord video slide {idx}/{total_slides}…")
+                    ov_png = os.path.join(tmp, f"vov_{idx:04d}.png")
+                    ov_im.save(ov_png, format="PNG")
+                    seg_target = cached_seg if caching else os.path.join(tmp, f"seg_{idx:04d}.mp4")
+                    seg_part = seg_target + ".part.mp4" if caching else seg_target
+                    fc_v = (
+                        f"color=c={bg_hex}:s={W}x{H}:r={fps}:d={seg_dur:.3f}[bg];"
+                        f"[0:v]fps={fps},scale={box_w}:{box_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={box_w}:{box_h}:(ow-iw)/2:(oh-ih)/2:color={bg_hex},setsar=1[vid];"
+                        f"[bg][vid]overlay={mx_v}:{top_p}:eof_action=pass[c1];"
+                        f"[c1][1:v]overlay=0:0,format=yuv420p,"
+                        f"fade=t=in:st=0:d={fade:.3f}:color={bg_hex},"
+                        f"fade=t=out:st={fade_out_start:.3f}:d={fade:.3f}:color={bg_hex}[vout]"
+                    )
+                    cmd = [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{v_start:.3f}", "-t", f"{vis_dur:.3f}", "-i", v_path,
+                        "-loop", "1", "-framerate", str(fps), "-t", f"{seg_dur:.3f}", "-i", ov_png,
+                        "-filter_complex", fc_v,
+                        "-map", "[vout]",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                        "-pix_fmt", "yuv420p", "-r", str(fps), "-t", f"{seg_dur:.3f}",
+                        "-an", seg_part,
+                    ]
+                    _run_ffmpeg_cancelable(cmd, label=f"Video slide {idx}/{total_slides}")
+                    if caching:
+                        os.replace(seg_part, cached_seg)
+                    seg_paths.append(seg_target)
+                    encoded_new += 1
+                    continue
+
+            im = compose_slide_image(sl, s, world_dir, width=W, height=H)
 
             # Deterministic pixel + timing hash so unchanged slides reuse cached H.264 segments instantaneously!
             h = hashlib.blake2b(digest_size=12)

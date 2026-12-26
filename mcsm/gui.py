@@ -3110,6 +3110,24 @@ class App(ttk.Frame):
             fp = cm_mod.resolve_item_image_path(wdir, it)
             if not fp:
                 return ""
+            if kind == "video":
+                vkey = f"__vid_{fp}_{float(it.get('clip_start_sec') or 0.0):.1f}"
+                if vkey not in thumb_cache:
+                    poster = cm_mod.extract_video_poster(fp, float(it.get("clip_start_sec") or 0.0), world_dir=wdir)
+                    bg = Image.new("RGB", (56, 30), (18, 24, 38))
+                    if poster and os.path.isfile(poster):
+                        try:
+                            with Image.open(poster) as im:
+                                im = ImageOps.exif_transpose(im).convert("RGB")
+                                im.thumbnail((56, 30), Image.Resampling.BILINEAR)
+                                bg.paste(im, ((56 - im.width) // 2, (30 - im.height) // 2))
+                        except Exception:
+                            pass
+                    dr = ImageDraw.Draw(bg)
+                    dr.rectangle([0, 0, 55, 29], outline=(163, 113, 247), width=1)
+                    dr.polygon([(23, 8), (23, 22), (35, 15)], fill=(240, 245, 255))
+                    thumb_cache[vkey] = ImageTk.PhotoImage(bg)
+                return thumb_cache[vkey]
             if fp not in thumb_cache:
                 try:
                     with Image.open(fp) as im:
@@ -3136,6 +3154,8 @@ class App(ttk.Frame):
         ttk.Button(lbtn1, text="📅 Split 2025/2026", command=lambda: open_year_separator_dialog()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="+ Section Card…", command=lambda: add_section_card()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="+ Image…", command=lambda: add_local_images()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="+ Video…", command=lambda: add_local_videos()).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtn1, text="Trim Clip…", command=lambda: edit_video_trim()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="Edit Caption", command=lambda: edit_selected_caption()).pack(side="left", padx=(0, 3))
         ttk.Button(lbtn1, text="Remove", command=lambda: remove_selected()).pack(side="right", padx=(4, 0))
         ttk.Button(lbtn1, text="Clear All", command=lambda: clear_all()).pack(side="right")
@@ -3174,16 +3194,34 @@ class App(ttk.Frame):
         comm_txt.pack(fill="x", pady=(3, 0))
         active_comm_idx: list[int | None] = [None]
 
-        # Left bottom: Live Slide Preview + Current Batch Contents readout
+        # Left bottom: Live Slide Preview + Live Audio/Slide Playback Controls + Current Batch Contents
         prev_frm = ttk.LabelFrame(left, text="Live Slide Preview (pure phase-in / phase-out — no effects)", padding=(6, 4))
         prev_frm.pack(fill="x", pady=(4, 0))
+        prev_hdr = ttk.Frame(prev_frm)
+        prev_hdr.pack(fill="x")
         prev_lbl_var = tk.StringVar(value="Select an item above (or add screenshots) to preview its exact batch slide.")
-        ttk.Label(prev_frm, textvariable=prev_lbl_var, foreground="gray").pack(anchor="w")
+        ttk.Label(prev_hdr, textvariable=prev_lbl_var, foreground="gray").pack(side="left", fill="x", expand=True)
+        play_btn_var = tk.StringVar(value="▶ Play Live Preview")
+        ttk.Button(prev_hdr, textvariable=play_btn_var, command=lambda: toggle_live_playback()).pack(side="right", padx=(6, 0))
         batch_contents_var = tk.StringVar(value="")
         ttk.Label(prev_frm, textvariable=batch_contents_var, font=("Segoe UI", 8, "bold"), foreground="#5885d8").pack(anchor="w")
         prev_img_lbl = ttk.Label(prev_frm, anchor="center")
         prev_img_lbl.pack(fill="x", pady=(3, 2))
         prev_photo_ref: list = [None]
+
+        # Live Audio + Slide Playback state
+        live_pb: dict = {
+            "playing": False,
+            "after_id": None,
+            "start_wall": 0.0,
+            "base_t": 0.0,
+            "slides": [],
+            "slide_imgs": {},
+            "bg_img": None,
+            "wav_path": "",
+            "cur_t": -1.0,
+            "est": None,
+        }
 
         # Right pane: scrollable customization panel
         rcanvas = tk.Canvas(right_outer, highlightthickness=0)
@@ -3511,6 +3549,14 @@ class App(ttk.Frame):
                     day_s = str(it.get("year") or "")
                     auth_s = ""
                     cap_s = str(it.get("title") or "Section") + (f" — {it.get('subtitle')}" if it.get("subtitle") else "")
+                elif kind == "video":
+                    vd = float(it.get("clip_duration_sec") or 8.0)
+                    s_tag = f" (S{slot_info[0]})" if slot_info else ""
+                    lay = f"🎬 Video {vd:.1f}s{s_tag}"
+                    rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Rec"
+                    day_s = str(it.get("day") or "")
+                    auth_s = str(it.get("author") or "")
+                    cap_s = str(it.get("caption") or os.path.basename(str(it.get("file") or it.get("abs_path") or "")))
                 else:
                     bid = str(it.get("batch_id") or "").strip()
                     if it.get("layout") == "solo":
@@ -3684,6 +3730,9 @@ class App(ttk.Frame):
                     else:
                         fill = "#3e4c7a"
                         short = (sl.get("title") or "Card")[:14]
+                elif stype == "video":
+                    fill = "#7c3aed"
+                    short = "▶ Clip"
                 elif stype == "solo":
                     fill = "#c97e1c"
                     short = "★ Solo"
@@ -3722,6 +3771,11 @@ class App(ttk.Frame):
             if vid_tot > 0 and mus_tot > 0 and abs(vid_tot - mus_tot) > 1.5:
                 vx = pad_l + (vid_tot / max_t) * avail_w
                 tl_canvas.create_line(vx, 3, vx, 65, fill="#ff7070", dash=(3, 2), width=1.5)
+
+            # Live red playhead indicator during Live Audio + Slide Playback Preview!
+            if live_pb.get("playing") and float(live_pb.get("cur_t", -1.0)) >= 0.0:
+                px = pad_l + (min(max_t, float(live_pb["cur_t"])) / max_t) * avail_w
+                tl_canvas.create_line(px, 2, px, 66, fill="#ff4455", width=2.5, tags="playhead")
 
         def on_tl_motion(ev) -> None:
             for x0, y0, x1, y1, info in tl_hitboxes:
@@ -4427,6 +4481,248 @@ class App(ttk.Frame):
                 rebuild_tree([pos])
             ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
             ttk.Button(bf, text="Insert Card", command=ok).pack(side="right")
+
+        def stop_live_playback() -> None:
+            live_pb["playing"] = False
+            if live_pb.get("after_id") is not None:
+                try:
+                    win.after_cancel(live_pb["after_id"])
+                except Exception:
+                    pass
+                live_pb["after_id"] = None
+            try:
+                import winsound
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:
+                pass
+            wp = str(live_pb.get("wav_path") or "")
+            if wp and os.path.isfile(wp):
+                try:
+                    os.remove(wp)
+                except OSError:
+                    pass
+            live_pb["wav_path"] = ""
+            live_pb["slide_imgs"] = {}
+            live_pb["cur_t"] = -1.0
+            play_btn_var.set("▶ Play Live Preview")
+            try:
+                tl_canvas.delete("playhead")
+            except Exception:
+                pass
+
+        def toggle_live_playback() -> None:
+            if live_pb["playing"]:
+                stop_live_playback()
+                refresh_summary_and_preview()
+                return
+            import tempfile
+            import threading
+            cur_s = collect_settings()
+            est = cm_mod.estimate_summary(items, cur_s)
+            slides_pb = est.get("slides") or []
+            if not slides_pb:
+                return
+            # Start from currently selected slide (or slide 1)
+            start_sl = slides_pb[0]
+            if preview_override_id[0]:
+                ov_m = next((sl for sl in slides_pb if str(sl.get("id") or "") == preview_override_id[0]), None)
+                if ov_m is not None:
+                    start_sl = ov_m
+            else:
+                sel = tree.selection()
+                if sel:
+                    try:
+                        sel_it = items[int(sel[0])]
+                        sid = sel_it.get("id")
+                        for sl in slides_pb:
+                            if sl["type"] == "card" and sel_it.get("kind") == "card" and (
+                                (sid and sl.get("id") == sid) or sl.get("title") == sel_it.get("title")
+                            ):
+                                start_sl = sl
+                                break
+                            if any(x.get("id") == sid for x in (sl.get("items") or [])):
+                                start_sl = sl
+                                break
+                    except Exception:
+                        pass
+
+            base_t = float(start_sl.get("start_sec") or 0.0)
+            tot_t = float(est.get("total_sec") or 0.0)
+            pb_len = min(90.0, max(3.0, tot_t - base_t))
+            live_pb["playing"] = True
+            live_pb["slides"] = slides_pb
+            live_pb["est"] = est
+            live_pb["base_t"] = base_t
+            live_pb["cur_t"] = base_t
+            live_pb["slide_imgs"] = {}
+            play_btn_var.set("⏳ Preparing audio…")
+            prev_lbl_var.set(f"Mixing chained music preview @ {_fmt_mmss_local(base_t)}…")
+
+            def _prep():
+                from PIL import Image
+                bg_rgb = cm_mod._bg_rgb(str(cur_s.get("bg_style") or "cinema"))
+                bg_im = Image.new("RGB", (540, 304), bg_rgb)
+                # Pre-render the first 4 slides from start_sl so playback starts silky-smooth
+                start_i = max(0, int(start_sl.get("index") or 1) - 1)
+                pre_imgs: dict[int, object] = {}
+                for k in range(start_i, min(len(slides_pb), start_i + 5)):
+                    try:
+                        pre_imgs[k] = cm_mod.compose_slide_image(slides_pb[k], cur_s, wdir, width=540, height=304)
+                    except Exception:
+                        pass
+                wav_p = os.path.join(tempfile.gettempdir(), f"mcsm_pb_{int(time.time()*1000)}.wav")
+                ok_aud = cm_mod.build_preview_audio_wav(cur_s, base_t, pb_len, wav_p)
+                if not ok_aud:
+                    wav_p = ""
+
+                def _begin():
+                    if not live_pb["playing"] or not win.winfo_exists():
+                        if wav_p and os.path.isfile(wav_p):
+                            try: os.remove(wav_p)
+                            except OSError: pass
+                        return
+                    live_pb["bg_img"] = bg_im
+                    live_pb["slide_imgs"] = pre_imgs
+                    live_pb["wav_path"] = wav_p
+                    live_pb["start_wall"] = time.perf_counter()
+                    play_btn_var.set("■ Stop Preview")
+                    if wav_p and os.path.isfile(wav_p):
+                        try:
+                            import winsound
+                            winsound.PlaySound(wav_p, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                        except Exception:
+                            pass
+                    _tick_playback(cur_s, pb_len)
+
+                win.after(0, _begin)
+
+            threading.Thread(target=_prep, daemon=True).start()
+
+        def _tick_playback(cur_s: dict, pb_len: float) -> None:
+            if not live_pb["playing"] or not win.winfo_exists():
+                return
+            from PIL import Image, ImageTk
+            elapsed = time.perf_counter() - float(live_pb["start_wall"])
+            cur_t = float(live_pb["base_t"]) + elapsed
+            slides_pb = live_pb["slides"]
+            tot_t = float((live_pb.get("est") or {}).get("total_sec") or 0.0)
+            if elapsed >= pb_len or cur_t >= tot_t:
+                stop_live_playback()
+                refresh_summary_and_preview()
+                return
+            live_pb["cur_t"] = cur_t
+
+            # Find active slide at cur_t
+            act_k = 0
+            for k, sl in enumerate(slides_pb):
+                if float(sl["start_sec"]) <= cur_t < float(sl["end_sec"]):
+                    act_k = k
+                    break
+            sl = slides_pb[act_k]
+            if act_k not in live_pb["slide_imgs"]:
+                try:
+                    live_pb["slide_imgs"][act_k] = cm_mod.compose_slide_image(sl, cur_s, wdir, width=540, height=304)
+                except Exception:
+                    pass
+            # Opportunistically cache next slide
+            if act_k + 1 < len(slides_pb) and (act_k + 1) not in live_pb["slide_imgs"]:
+                try:
+                    live_pb["slide_imgs"][act_k + 1] = cm_mod.compose_slide_image(slides_pb[act_k + 1], cur_s, wdir, width=540, height=304)
+                except Exception:
+                    pass
+
+            im_base = live_pb["slide_imgs"].get(act_k)
+            bg_im = live_pb.get("bg_img")
+            if im_base is not None and bg_im is not None:
+                local_t = max(0.0, cur_t - float(sl["start_sec"]))
+                fade = max(0.05, float(sl["fade_sec"]))
+                hold = float(sl["hold_sec"])
+                if local_t < fade:
+                    alpha = local_t / fade
+                elif local_t < fade + hold:
+                    alpha = 1.0
+                elif local_t < fade + hold + fade:
+                    alpha = max(0.0, 1.0 - (local_t - fade - hold) / fade)
+                else:
+                    alpha = 0.0
+                shown_im = im_base if alpha >= 0.99 else (bg_im if alpha <= 0.01 else Image.blend(bg_im, im_base, alpha))
+                tk_im = ImageTk.PhotoImage(shown_im)
+                prev_photo_ref[0] = tk_im
+                prev_img_lbl.configure(image=tk_im)
+
+            prev_lbl_var.set(
+                f"▶ PLAYING · {_fmt_mmss_local(cur_t)} / {_fmt_mmss_local(tot_t)} · Slide {sl['index']}/{sl['total']} ({sl['type'].upper()})"
+            )
+            # Update red playhead bar on Master Timeline without full redraw flicker
+            try:
+                est = live_pb.get("est") or {}
+                cw = max(320, tl_canvas.winfo_width() or 1100)
+                max_t = max(1.0, float(est.get("total_sec") or 0.0), float(est.get("music_sec") or 0.0))
+                px = 52 + (min(max_t, cur_t) / max_t) * max(100, cw - 62)
+                tl_canvas.delete("playhead")
+                tl_canvas.create_line(px, 2, px, 66, fill="#ff4455", width=2.5, tags="playhead")
+            except Exception:
+                pass
+            live_pb["after_id"] = win.after(66, lambda: _tick_playback(cur_s, pb_len))
+
+        win.protocol("WM_DELETE_WINDOW", lambda: (stop_live_playback(), win.destroy()))
+
+        def add_local_videos() -> None:
+            paths = filedialog.askopenfilenames(
+                parent=win,
+                title="Add Video Clip(s) to End Credits",
+                filetypes=[("Videos", "*.mp4 *.mov *.webm *.mkv"), ("All files", "*.*")],
+            )
+            if not paths:
+                return
+            for fp in paths:
+                items.append({
+                    "id": fp,
+                    "kind": "video",
+                    "file": "",
+                    "abs_path": fp,
+                    "day": datetime.fromtimestamp(os.path.getmtime(fp)).strftime("%Y-%m-%d"),
+                    "author": "",
+                    "caption": os.path.splitext(os.path.basename(fp))[0],
+                    "has_rec": False,
+                    "layout": "solo",
+                    "clip_start_sec": 0.0,
+                    "clip_duration_sec": 8.0,
+                    "clip_audio": "mute",
+                })
+            save_now()
+            rebuild_tree([len(items) - 1])
+
+        def edit_video_trim() -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            it = items[idxs[0]]
+            if str(it.get("kind") or "image") != "video":
+                messagebox.showinfo(APP_NAME, "Select a video clip row (🎬 Video) to trim its start & length.", parent=win)
+                return
+            dlg = tk.Toplevel(win)
+            dlg.title(f"Trim Video Clip — {it.get('caption') or ''}")
+            dlg.transient(win); dlg.grab_set()
+            vs = tk.StringVar(value=str(it.get("clip_start_sec", 0.0)))
+            vd = tk.StringVar(value=str(it.get("clip_duration_sec", 8.0)))
+            f0 = ttk.Frame(dlg, padding=12); f0.pack(fill="both", expand=True)
+            ttk.Label(f0, text="Clip start offset (seconds):").grid(row=0, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vs, width=10).grid(row=0, column=1, sticky="w", padx=(8, 0), pady=3)
+            ttk.Label(f0, text="Clip play length (seconds, 2–60):").grid(row=1, column=0, sticky="w", pady=3)
+            ttk.Entry(f0, textvariable=vd, width=10).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=3)
+            bf = ttk.Frame(f0); bf.grid(row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
+            def ok():
+                try:
+                    it["clip_start_sec"] = max(0.0, float(vs.get().strip() or 0))
+                    it["clip_duration_sec"] = max(2.0, min(60.0, float(vd.get().strip() or 8)))
+                except ValueError:
+                    return
+                dlg.destroy()
+                save_now()
+                rebuild_tree([idxs[0]])
+            ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bf, text="Save Trim", command=ok).pack(side="right")
 
         def add_local_images() -> None:
             paths = filedialog.askopenfilenames(
@@ -13588,6 +13884,7 @@ class App(ttk.Frame):
         ttk.Button(bot, text="▶ Open in Flashback", command=self._mp_open_in_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📄 Export Shot Sheet…", command=self._mp_export_sheet).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="✅ Pre-Flight & YouTube…", command=self._mp_preflight_youtube_dialog).pack(side="left", padx=(0, 5))
+        ttk.Button(bot, text="🎬 Assemble Final Movie & YT Chapters…", command=self._mp_open_movie_assembler).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="📊 Project Stats", command=self._show_project_stats_dialog).pack(side="left", padx=(0, 5))
         ttk.Button(bot, text="Refresh", command=self._mp_refresh_live).pack(side="left", padx=(0, 10))
         self.mp_status_var = tk.StringVar(value="")
@@ -16354,6 +16651,260 @@ class App(ttk.Frame):
             "events": [{"t": 0, "kind": "moment", "player": "", "text": it.get("camera_notes") or it.get("title") or ""}],
         }
         self._open_recreate_moment_dialog(synth_moment, plan_item=it)
+
+    def _mp_open_movie_assembler(self) -> None:
+        """One-Click Final Movie Assembler & Automatic YouTube Chapters Studio for the current Master Plan."""
+        if not getattr(self, "mp_current", None):
+            messagebox.showinfo(APP_NAME, "Open or create a Master Plan first.")
+            return
+        from . import flashback as fbm, masterplan as mp_mod, movie_assembler as ma_mod
+
+        plan = self.mp_current
+        wdir = self._discord_world_dir() or ""
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Final Movie Assembler & YouTube Chapters — {plan.get('name') or 'Master Plan'}")
+        win.geometry("1260x760")
+        win.minsize(1060, 640)
+        try:
+            self._apply_theme_to_toplevel(win)
+        except Exception:
+            pass
+
+        tr_lbl_to_val = {lbl: val for val, lbl in ma_mod.TRANSITION_MODES}
+        tr_val_to_lbl = {val: lbl for val, lbl in ma_mod.TRANSITION_MODES}
+
+        v_trans = tk.StringVar(value=tr_val_to_lbl["cut"])
+        v_xf = tk.StringVar(value="0.6")
+        v_res = tk.StringVar(value="1920x1080 (1080p)")
+        v_fps = tk.StringVar(value="60")
+        v_lufs = tk.BooleanVar(value=True)
+        v_cache = tk.BooleanVar(value=True)
+        v_shot_ch = tk.BooleanVar(value=False)
+        safe_nm = re.sub(r'[<>:"/\\|?*]+', "_", str(plan.get("name") or "Final Movie")).strip() or "Final Movie"
+        default_out = os.path.join(os.path.expanduser("~"), "Videos", "2025 Montage Clips", f"{safe_nm} — FINAL.mp4")
+        v_out = tk.StringVar(value=default_out)
+        sum_var = tk.StringVar(value="")
+
+        top = ttk.Frame(win, padding=(12, 8, 12, 4))
+        top.pack(fill="x")
+        ttk.Label(top, textvariable=sum_var, font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+        ttk.Button(top, text="↻ Rescan Clips", command=lambda: reload_clips()).pack(side="right")
+
+        paned = ttk.Panedwindow(win, orient="horizontal")
+        paned.pack(fill="both", expand=True, padx=12, pady=(2, 8))
+        left = ttk.Frame(paned)
+        right = ttk.Frame(paned, padding=(8, 0, 0, 0))
+        paned.add(left, weight=3)
+        paned.add(right, weight=2)
+
+        # Left: Ordered Master Plan Clips & Linked Export Status
+        cf = ttk.LabelFrame(left, text="Master Plan Sequence — Linked Exported Videos (in exact movie order)", padding=6)
+        cf.pack(fill="both", expand=True)
+        cols = ("num", "act", "title", "status", "dur", "spec", "file")
+        tree = ttk.Treeview(cf, columns=cols, show="headings", height=16, selectmode="browse")
+        for c0, h0, w0 in (
+            ("num", "#", 34), ("act", "Act", 130), ("title", "Shot Title", 190),
+            ("status", "Clip Status", 86), ("dur", "Length", 58), ("spec", "Video", 92), ("file", "Linked MP4", 180),
+        ):
+            tree.heading(c0, text=h0); tree.column(c0, width=w0, stretch=(c0 in ("title", "file")))
+        sb = ttk.Scrollbar(cf, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        lbtns = ttk.Frame(left, padding=(0, 6, 0, 0))
+        lbtns.pack(fill="x")
+        ttk.Button(lbtns, text="📎 Link MP4 to Selected…", command=lambda: link_selected_mp4()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="⚡ Auto-Link Folder…", command=lambda: auto_link_folder()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="Unlink", command=lambda: unlink_selected()).pack(side="left")
+
+        # Right top: Final Movie Settings
+        sf = ttk.LabelFrame(right, text="1. Final Movie Assembly Settings", padding=8)
+        sf.pack(fill="x", pady=(0, 8))
+        ttk.Label(sf, text="Transitions:").pack(anchor="w")
+        cb_tr = ttk.Combobox(sf, textvariable=v_trans, values=list(tr_lbl_to_val.keys()), state="readonly")
+        cb_tr.pack(fill="x", pady=(2, 4))
+        r1 = ttk.Frame(sf); r1.pack(fill="x", pady=2)
+        ttk.Label(r1, text="Crossfade (s):").pack(side="left")
+        ttk.Entry(r1, textvariable=v_xf, width=5).pack(side="left", padx=(4, 10))
+        ttk.Label(r1, text="Res:").pack(side="left")
+        ttk.Combobox(r1, textvariable=v_res, values=["1920x1080 (1080p)", "2560x1440 (1440p)"], state="readonly", width=16).pack(side="left", padx=(4, 8))
+        ttk.Label(r1, text="FPS:").pack(side="left")
+        ttk.Combobox(r1, textvariable=v_fps, values=["60", "30"], state="readonly", width=4).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(sf, text="Uniform -14 LUFS loudness across every clip (YouTube standard)", variable=v_lufs).pack(anchor="w", pady=(4, 2))
+        rc = ttk.Frame(sf); rc.pack(fill="x", pady=2)
+        ttk.Checkbutton(rc, text="⚡ Smart Clip Cache (skip unchanged clips on re-stitch)", variable=v_cache).pack(side="left")
+        ttk.Button(
+            rc, text="Clear Cache", width=11,
+            command=lambda: messagebox.showinfo(APP_NAME, f"Cleared {ma_mod.clear_movie_cache(ma_mod.default_cache_dir(v_out.get().strip() or default_out))} cached clip(s).", parent=win),
+        ).pack(side="right")
+        ro = ttk.Frame(sf); ro.pack(fill="x", pady=(4, 0))
+        ttk.Entry(ro, textvariable=v_out).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        def pick_out():
+            fp = filedialog.asksaveasfilename(parent=win, title="Save Final Movie MP4", defaultextension=".mp4", initialfile=os.path.basename(v_out.get()), filetypes=[("MP4", "*.mp4")])
+            if fp:
+                v_out.set(fp)
+        ttk.Button(ro, text="Save As…", command=pick_out).pack(side="right")
+
+        # Right bottom: Live Auto-Generated YouTube Chapters & Tracklist
+        yf = ttk.LabelFrame(right, text="2. Auto-Generated YouTube Chapters & Music Tracklist", padding=8)
+        yf.pack(fill="both", expand=True)
+        yr1 = ttk.Frame(yf); yr1.pack(fill="x", pady=(0, 4))
+        ttk.Checkbutton(yr1, text="Chapter per clip (instead of per Act)", variable=v_shot_ch, command=lambda: update_chapters_preview()).pack(side="left")
+        ttk.Button(yr1, text="📋 Copy for YouTube", command=lambda: copy_yt()).pack(side="right")
+        yt_txt = tk.Text(yf, height=12, wrap="word", font=("Consolas", 9))
+        yt_txt.pack(fill="both", expand=True)
+
+        resolved_ref: list[list[dict]] = [[]]
+
+        def update_chapters_preview():
+            txt = ma_mod.generate_youtube_description(
+                plan, resolved_ref[0], include_shot_chapters=bool(v_shot_ch.get()), world_dir=wdir,
+            )
+            yt_txt.delete("1.0", "end")
+            yt_txt.insert("1.0", txt)
+
+        def reload_clips():
+            tr_k = tr_lbl_to_val.get(v_trans.get(), "cut")
+            try:
+                xf_v = float(v_xf.get().strip() or 0.6) if tr_k == "crossfade" else 0.0
+            except ValueError:
+                xf_v = 0.0
+            res = ma_mod.resolve_plan_clips(plan, crossfade_sec=xf_v)
+            resolved_ref[0] = res
+            tree.delete(*tree.get_children())
+            ready_n = 0
+            ready_dur = 0.0
+            for i, c in enumerate(res):
+                if c["exists"]:
+                    ready_n += 1
+                    ready_dur = max(ready_dur, float(c["movie_end_sec"]))
+                st_s = "✅ Ready" if c["exists"] else "⬜ Missing"
+                spec_s = f"{c['height']}p {c['fps']:.0f}fps" if (c["exists"] and c["height"]) else "—"
+                tree.insert("", "end", iid=str(i), values=(
+                    f"#{c['index']}", c["act"][:22], c["title"], st_s,
+                    ma_mod.fmt_yt_ts(c["duration_sec"]), spec_s,
+                    os.path.basename(c["video_path"]) if c["exists"] else "(click Link MP4…)",
+                ))
+            sum_var.set(f"{ready_n}/{len(res)} slot(s) have linked MP4s ready · Stitched Movie Runtime: {ma_mod.fmt_yt_ts(ready_dur)}")
+            update_chapters_preview()
+
+        def link_selected_mp4():
+            sel = tree.selection()
+            if not sel or not str(sel[0]).isdigit():
+                messagebox.showinfo(APP_NAME, "Select a Master Plan slot first.", parent=win)
+                return
+            idx_i = int(sel[0])
+            outs = fbm.export_folders()
+            init_d = outs[0]["path"] if outs else os.path.join(os.path.expanduser("~"), "Videos")
+            fp = filedialog.askopenfilename(
+                parent=win, title=f"Link Exported MP4 to Slot #{idx_i + 1}",
+                initialdir=init_d if os.path.isdir(init_d) else os.path.expanduser("~"),
+                filetypes=[("Videos", "*.mp4 *.mov *.mkv *.webm"), ("All files", "*.*")],
+            )
+            if fp and idx_i < len(plan.get("items") or []):
+                plan["items"][idx_i]["clip_path"] = fp
+                mp_mod.save_plan(plan)
+                reload_clips()
+                tree.selection_set(str(idx_i))
+
+        def unlink_selected():
+            sel = tree.selection()
+            if not sel or not str(sel[0]).isdigit():
+                return
+            idx_i = int(sel[0])
+            if idx_i < len(plan.get("items") or []):
+                plan["items"][idx_i]["clip_path"] = ""
+                mp_mod.save_plan(plan)
+                reload_clips()
+
+        def auto_link_folder():
+            folder = filedialog.askdirectory(
+                parent=win, title="Choose Folder of Exported Clips to Auto-Match",
+                initialdir=os.path.join(os.path.expanduser("~"), "Videos"),
+            )
+            if not folder or not os.path.isdir(folder):
+                return
+            vids = [
+                os.path.join(folder, fn) for fn in os.listdir(folder)
+                if fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")) and os.path.isfile(os.path.join(folder, fn))
+            ]
+            linked = 0
+            for i, c in enumerate(resolved_ref[0]):
+                if c["exists"]:
+                    continue
+                t_low = re.sub(r"[^a-z0-9]+", " ", str(c["title"] or "").lower()).strip()
+                t_words = [w for w in t_low.split() if len(w) >= 4]
+                best_p, best_sc = "", 0
+                for vp in vids:
+                    bn = re.sub(r"[^a-z0-9]+", " ", os.path.splitext(os.path.basename(vp))[0].lower())
+                    sc = sum(1 for w in t_words if w in bn)
+                    if sc > best_sc:
+                        best_sc, best_p = sc, vp
+                if best_p and best_sc >= 2:
+                    plan["items"][i]["clip_path"] = best_p
+                    linked += 1
+            if linked:
+                mp_mod.save_plan(plan)
+                reload_clips()
+            messagebox.showinfo(APP_NAME, f"Auto-linked {linked} exported MP4 clip(s) from {os.path.basename(folder)}.", parent=win)
+
+        def copy_yt():
+            txt = yt_txt.get("1.0", "end").strip()
+            win.clipboard_clear()
+            win.clipboard_append(txt)
+            messagebox.showinfo(APP_NAME, "Copied YouTube Chapters & Tracklist to clipboard!", parent=win)
+
+        def do_assemble():
+            ready_n = sum(1 for c in resolved_ref[0] if c["exists"])
+            if ready_n == 0:
+                messagebox.showinfo(APP_NAME, "Link at least one exported MP4 clip first!", parent=win)
+                return
+            out_p = v_out.get().strip() or default_out
+            tr_k = tr_lbl_to_val.get(v_trans.get(), "cut")
+            try:
+                xf_v = float(v_xf.get().strip() or 0.6)
+            except ValueError:
+                xf_v = 0.6
+            is_1440 = "1440" in v_res.get()
+            snap_res = [dict(c) for c in resolved_ref[0]]
+
+            def work(_d):
+                return ma_mod.assemble_final_movie(
+                    plan, snap_res, out_p,
+                    width=(2560 if is_1440 else 1920), height=(1440 if is_1440 else 1080),
+                    fps=(60 if v_fps.get() == "60" else 30),
+                    transition_mode=tr_k, crossfade_sec=xf_v,
+                    normalize_lufs=bool(v_lufs.get()), use_cache=bool(v_cache.get()),
+                    include_shot_chapters=bool(v_shot_ch.get()), world_dir=wdir,
+                    say=lambda m: self.root.after(0, lambda msg=m: self.log(msg + "\n")),
+                )
+
+            def after(res):
+                msg = (
+                    f"Final Movie Assembled!\n\n"
+                    f"Movie: {res['out_path']}\n"
+                    f"Chapters: {os.path.basename(res['chapters_path'])}\n"
+                    f"Clips: {res['clips']} ({res['cache_hits']} cached, {res['encoded_new']} encoded) · "
+                    f"Length: {ma_mod.fmt_yt_ts(res['duration_sec'])} · Size: {res['size_mb']:.1f} MB"
+                )
+                self.log(msg.replace("\n\n", " | ") + "\n")
+                if messagebox.askyesno(APP_NAME, msg + "\n\nOpen the final movie now?"):
+                    try:
+                        os.startfile(res["out_path"])
+                    except Exception:
+                        pass
+
+            self._run(f"Assembling Final Movie ({ready_n} clips)…", work, after)
+
+        cb_tr.bind("<<ComboboxSelected>>", lambda _e: reload_clips())
+        tree.bind("<Double-1>", lambda _e: link_selected_mp4())
+        bot = ttk.Frame(win, padding=(12, 4, 12, 10))
+        bot.pack(fill="x")
+        ttk.Button(bot, text="🎬 Assemble Final Movie MP4", command=do_assemble).pack(side="right")
+        ttk.Button(bot, text="Close", command=win.destroy).pack(side="right", padx=(0, 6))
+        reload_clips()
 
     def _mp_export_sheet(self) -> None:
         import webbrowser
