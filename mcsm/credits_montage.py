@@ -77,6 +77,38 @@ BG_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("midnight", "Midnight Slate (#0f141e)"),
 )
 
+FRAME_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("subtle", "Subtle Thin Border (Default)"),
+    ("none", "Frameless (No Border)"),
+    ("rounded", "Rounded Corners + Shadow"),
+    ("polaroid", "Scrapbook Polaroid Print"),
+    ("gallery", "Gallery Matte (Double Frame)"),
+    ("cinema", "Cinema Film Strip"),
+    ("gold", "Classic Gold Double Line"),
+    ("glow", "Elevated Soft Shadow"),
+    ("brackets", "Viewfinder Corner Brackets"),
+)
+
+ITEM_FRAME_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto (Global)"),
+    ("subtle", "Subtle Border"),
+    ("none", "Frameless"),
+    ("rounded", "Rounded"),
+    ("polaroid", "Polaroid"),
+    ("gallery", "Gallery Matte"),
+    ("cinema", "Film Strip"),
+    ("gold", "Gold Frame"),
+    ("glow", "Soft Shadow"),
+    ("brackets", "Corner Brackets"),
+)
+
+FRAME_THICKNESS_OPTIONS: tuple[tuple[int, str], ...] = (
+    (1, "Thin"),
+    (2, "Medium"),
+    (4, "Bold"),
+    (6, "Thick"),
+)
+
 CARD_FONT_OPTIONS: tuple[str, ...] = (
     "Segoe UI",
     "Georgia",
@@ -260,6 +292,9 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "credits_header": "",
         "aspect_mode": "smart",
         "bg_style": "cinema",
+        "frame_style": "subtle",
+        "frame_color": "",
+        "frame_thickness": 2,
         "song_path": "",
         "song_start_sec": 0.0,
         "songs": [],
@@ -996,6 +1031,159 @@ def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2, tracki
     return lines
 
 
+def _draw_framed_photo(
+    canvas,
+    draw,
+    fitted,
+    cx: int,
+    cy: int,
+    ox: int,
+    oy: int,
+    rx1: int,
+    ry1: int,
+    img_rect: tuple[int, int, int, int],
+    *,
+    frame_style: str,
+    frame_color: str,
+    frame_thickness: int,
+    used_mode: str,
+    item_scale: int,
+    sc: float,
+) -> tuple[int, int, int, int]:
+    """Composite *fitted* onto *canvas* with the chosen frame style and return ``actual_rect``."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    fst = str(frame_style or "subtle").lower()
+    thick = max(1, int(round(max(1, min(8, int(frame_thickness or 2))) * sc)))
+    custom_col = _hex_to_rgb(frame_color, (0, 0, 0)) if str(frame_color or "").strip() else None
+
+    ax0, ay0, ax1, ay1 = cx + ox, cy + oy, cx + rx1, cy + ry1
+    pw, ph = max(1, ax1 - ax0), max(1, ay1 - ay0)
+
+    def _paste_shadow(rect: tuple[int, int, int, int], radius: int = 0, blur: float = 10.0, alpha: int = 125) -> None:
+        pad = max(6, int(round(blur * 2.2)))
+        sw = (rect[2] - rect[0]) + pad * 2
+        sh = (rect[3] - rect[1]) + pad * 2
+        sh_im = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        sh_dr = ImageDraw.Draw(sh_im)
+        box = [pad, pad + max(2, int(round(4 * sc))), pad + (rect[2] - rect[0]), pad + (rect[3] - rect[1]) + max(2, int(round(4 * sc)))]
+        if radius > 0:
+            sh_dr.rounded_rectangle(box, radius=radius, fill=(0, 0, 0, alpha))
+        else:
+            sh_dr.rectangle(box, fill=(0, 0, 0, alpha))
+        sh_im = sh_im.filter(ImageFilter.GaussianBlur(radius=max(1.0, blur * sc)))
+        px0 = rect[0] - pad
+        py0 = rect[1] - pad
+        canvas.paste(sh_im, (px0, py0), sh_im)
+
+    # Subtle dark matte slot behind small/fitted images for subtle/gallery/glow styles
+    if fst in ("subtle", "glow") and (used_mode != "fill" or item_scale < 100):
+        draw.rectangle(img_rect, fill=(16, 19, 27), outline=(34, 41, 56), width=1)
+
+    if fst == "none":
+        canvas.paste(fitted, (ax0, ay0))
+        return (ax0, ay0, ax1, ay1)
+
+    if fst == "rounded":
+        rad = max(6, int(round(16 * sc)))
+        _paste_shadow((ax0, ay0, ax1, ay1), radius=rad, blur=9.0, alpha=130)
+        # Anti-aliased 2x rounded mask
+        mask_2x = Image.new("L", (pw * 2, ph * 2), 0)
+        ImageDraw.Draw(mask_2x).rounded_rectangle([0, 0, pw * 2 - 1, ph * 2 - 1], radius=rad * 2, fill=255)
+        mask = mask_2x.resize((pw, ph), Image.Resampling.LANCZOS)
+        canvas.paste(fitted, (ax0, ay0), mask)
+        col = custom_col or (76, 88, 114)
+        draw.rounded_rectangle([ax0, ay0, ax1, ay1], radius=rad, outline=col, width=thick)
+        return (ax0, ay0, ax1, ay1)
+
+    if fst == "glow":
+        _paste_shadow((ax0, ay0, ax1, ay1), radius=0, blur=14.0, alpha=165)
+        canvas.paste(fitted, (ax0, ay0))
+        col = custom_col or (96, 112, 144)
+        draw.rectangle([ax0, ay0, ax1, ay1], outline=col, width=max(1, int(round(1.2 * sc))))
+        return (ax0, ay0, ax1, ay1)
+
+    if fst == "polaroid":
+        pad_s = max(5, int(round(12 * sc)))
+        pad_b = max(12, int(round(28 * sc)))
+        # Shrink photo slightly inside ax0..ay1 so the white polaroid border stays inside the slot
+        inner_w = max(24, pw - 2 * pad_s)
+        inner_h = max(24, ph - pad_s - pad_b)
+        pic = fitted.resize((inner_w, inner_h), Image.Resampling.LANCZOS)
+        _paste_shadow((ax0, ay0, ax1, ay1), radius=max(2, int(round(3 * sc))), blur=10.0, alpha=145)
+        paper_col = custom_col or (242, 238, 229)
+        draw.rounded_rectangle([ax0, ay0, ax1, ay1], radius=max(2, int(round(3 * sc))), fill=paper_col, outline=(210, 204, 192), width=1)
+        px, py = ax0 + pad_s, ay0 + pad_s
+        canvas.paste(pic, (px, py))
+        draw.rectangle([px, py, px + inner_w, py + inner_h], outline=(185, 179, 168), width=1)
+        return (px, py, px + inner_w, py + inner_h)
+
+    if fst == "gallery":
+        pad_m = max(6, int(round(14 * sc)))
+        inner_w = max(24, pw - 2 * pad_m)
+        inner_h = max(24, ph - 2 * pad_m)
+        pic = fitted.resize((inner_w, inner_h), Image.Resampling.LANCZOS)
+        outer_col = custom_col or (175, 186, 206)
+        inner_col = (outer_col[0] // 2 + 40, outer_col[1] // 2 + 40, outer_col[2] // 2 + 40)
+        draw.rectangle([ax0, ay0, ax1, ay1], fill=(20, 24, 34), outline=outer_col, width=thick)
+        px, py = ax0 + pad_m, ay0 + pad_m
+        canvas.paste(pic, (px, py))
+        draw.rectangle([px - 1, py - 1, px + inner_w + 1, py + inner_h + 1], outline=inner_col, width=max(1, int(round(1.2 * sc))))
+        return (px, py, px + inner_w, py + inner_h)
+
+    if fst == "cinema":
+        bar_h = max(8, int(round(18 * sc)))
+        inner_h = max(24, ph - 2 * bar_h)
+        pic = fitted.resize((pw, inner_h), Image.Resampling.LANCZOS)
+        strip_col = (18, 20, 26)
+        border_col = custom_col or (90, 102, 126)
+        draw.rectangle([ax0, ay0, ax1, ay1], fill=strip_col, outline=border_col, width=max(1, thick // 2))
+        canvas.paste(pic, (ax0, ay0 + bar_h))
+        # Subtle cinema sprocket holes along top and bottom rails
+        hole_w = max(5, int(round(10 * sc)))
+        hole_h = max(4, int(round(8 * sc)))
+        step_x = max(14, int(round(26 * sc)))
+        top_hy = ay0 + (bar_h - hole_h) // 2
+        bot_hy = ay1 - bar_h + (bar_h - hole_h) // 2
+        for hx in range(ax0 + int(round(10 * sc)), ax1 - hole_w - int(round(6 * sc)), step_x):
+            draw.rounded_rectangle([hx, top_hy, hx + hole_w, top_hy + hole_h], radius=max(1, int(round(2 * sc))), fill=(44, 50, 64))
+            draw.rounded_rectangle([hx, bot_hy, hx + hole_w, bot_hy + hole_h], radius=max(1, int(round(2 * sc))), fill=(44, 50, 64))
+        return (ax0, ay0 + bar_h, ax1, ay0 + bar_h + inner_h)
+
+    if fst == "gold":
+        _paste_shadow((ax0, ay0, ax1, ay1), radius=0, blur=8.0, alpha=110)
+        canvas.paste(fitted, (ax0, ay0))
+        gold_col = custom_col or (218, 178, 96)
+        gold_dim = (max(0, gold_col[0] - 65), max(0, gold_col[1] - 55), max(0, gold_col[2] - 40))
+        draw.rectangle([ax0, ay0, ax1, ay1], outline=gold_col, width=thick)
+        ins = max(3, int(round(6 * sc))) + thick
+        if (ax1 - ax0) > ins * 3 and (ay1 - ay0) > ins * 3:
+            draw.rectangle([ax0 + ins, ay0 + ins, ax1 - ins, ay1 - ins], outline=gold_dim, width=1)
+        return (ax0, ay0, ax1, ay1)
+
+    if fst == "brackets":
+        canvas.paste(fitted, (ax0, ay0))
+        col = custom_col or (136, 162, 224)
+        blen = max(12, int(round(min(pw, ph) * 0.14)))
+        lw = max(2, thick)
+        # 4 corner L-brackets
+        draw.line([ax0, ay0, ax0 + blen, ay0], fill=col, width=lw)
+        draw.line([ax0, ay0, ax0, ay0 + blen], fill=col, width=lw)
+        draw.line([ax1 - blen, ay0, ax1, ay0], fill=col, width=lw)
+        draw.line([ax1, ay0, ax1, ay0 + blen], fill=col, width=lw)
+        draw.line([ax0, ay1, ax0 + blen, ay1], fill=col, width=lw)
+        draw.line([ax0, ay1 - blen, ax0, ay1], fill=col, width=lw)
+        draw.line([ax1 - blen, ay1, ax1, ay1], fill=col, width=lw)
+        draw.line([ax1, ay1 - blen, ax1, ay1], fill=col, width=lw)
+        return (ax0, ay0, ax1, ay1)
+
+    # Default: subtle thin border
+    canvas.paste(fitted, (ax0, ay0))
+    col = custom_col or (52, 62, 82)
+    draw.rectangle([ax0, ay0, ax1, ay1], outline=col, width=thick)
+    return (ax0, ay0, ax1, ay1)
+
+
 def _fit_or_fill_image(src_img, target_w: int, target_h: int, aspect_mode: str, *, scale_pct: int = 100, ui_scale: float = 1.0):
     from PIL import Image, ImageOps
     img = ImageOps.exif_transpose(src_img)
@@ -1340,6 +1528,9 @@ def compose_slide_image(
     norec_mode = str(s.get("norec_mode") or "badge")
     norec_lbl = str(s.get("norec_label") or "NO RECORDING").strip() or "NO RECORDING"
     aspect_mode = str(s.get("aspect_mode") or "fit")
+    global_frame = str(s.get("frame_style") or "subtle").lower()
+    frame_color = str(s.get("frame_color") or "").strip()
+    frame_thick = int(s.get("frame_thickness") or 2)
 
     has_any_comm = show_comm and any(
         str(it.get("comment") or "").strip() and bool(it.get("show_comment_on_video", True))
@@ -1403,18 +1594,19 @@ def compose_slide_image(
                 item_fit = str(it.get("fit_mode") or "auto").lower()
                 eff_aspect = aspect_mode if item_fit in ("", "auto") else item_fit
                 item_scale = int(it.get("scale_pct") or 100)
+                item_frame = str(it.get("frame_style") or "auto").lower()
+                eff_frame = global_frame if item_frame in ("", "auto") else item_frame
                 with Image.open(img_path) as im:
                     # Handle animated GIFs cleanly by taking first frame
                     im.seek(0)
                     fitted, (ox, oy, rx1, ry1), used_mode = _fit_or_fill_image(
                         im, cell_w, img_box_h, eff_aspect, scale_pct=item_scale, ui_scale=sc,
                     )
-                # Subtle dark matte card behind fitted/native images so every grid slot looks cleanly aligned
-                if used_mode != "fill" or item_scale < 100:
-                    draw.rectangle(img_rect, fill=(16, 19, 27), outline=(34, 41, 56), width=1)
-                canvas.paste(fitted, (cx + ox, cy + oy))
-                actual_rect = (cx + ox, cy + oy, cx + rx1, cy + ry1)
-                draw.rectangle(actual_rect, outline=(52, 62, 82), width=max(1, int(round(1.5 * sc))))
+                actual_rect = _draw_framed_photo(
+                    canvas, draw, fitted, cx, cy, ox, oy, rx1, ry1, img_rect,
+                    frame_style=eff_frame, frame_color=frame_color, frame_thickness=frame_thick,
+                    used_mode=used_mode, item_scale=item_scale, sc=sc,
+                )
             except Exception:
                 draw.rectangle(img_rect, fill=(22, 26, 36), outline=(56, 66, 86), width=1)
         else:

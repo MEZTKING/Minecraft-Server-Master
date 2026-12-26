@@ -3149,14 +3149,20 @@ class App(ttk.Frame):
         ttk.Label(comm_top, textvariable=comm_target_var, foreground="gray").pack(side="left", fill="x", expand=True)
         item_fit_lbl_to_val = {lbl: val for val, lbl in cm_mod.ITEM_FIT_OPTIONS}
         item_fit_val_to_lbl = {val: lbl for val, lbl in cm_mod.ITEM_FIT_OPTIONS}
+        item_frame_lbl_to_val = {lbl: val for val, lbl in cm_mod.ITEM_FRAME_OPTIONS}
+        item_frame_val_to_lbl = {val: lbl for val, lbl in cm_mod.ITEM_FRAME_OPTIONS}
         v_item_fit = tk.StringVar(value=item_fit_val_to_lbl["auto"])
         v_item_scale = tk.StringVar(value="100%")
+        v_item_frame = tk.StringVar(value=item_frame_val_to_lbl["auto"])
         ttk.Label(comm_top, text="Fit:").pack(side="left", padx=(6, 2))
-        cb_item_fit = ttk.Combobox(comm_top, textvariable=v_item_fit, values=list(item_fit_lbl_to_val.keys()), state="readonly", width=13)
-        cb_item_fit.pack(side="left", padx=(0, 6))
+        cb_item_fit = ttk.Combobox(comm_top, textvariable=v_item_fit, values=list(item_fit_lbl_to_val.keys()), state="readonly", width=11)
+        cb_item_fit.pack(side="left", padx=(0, 5))
         ttk.Label(comm_top, text="Size:").pack(side="left", padx=(0, 2))
-        cb_item_scale = ttk.Combobox(comm_top, textvariable=v_item_scale, values=["50%", "65%", "75%", "85%", "95%", "100%"], state="readonly", width=6)
-        cb_item_scale.pack(side="left", padx=(0, 6))
+        cb_item_scale = ttk.Combobox(comm_top, textvariable=v_item_scale, values=["50%", "65%", "75%", "85%", "95%", "100%"], state="readonly", width=5)
+        cb_item_scale.pack(side="left", padx=(0, 5))
+        ttk.Label(comm_top, text="Frame:").pack(side="left", padx=(0, 2))
+        cb_item_frame = ttk.Combobox(comm_top, textvariable=v_item_frame, values=list(item_frame_lbl_to_val.keys()), state="readonly", width=12)
+        cb_item_frame.pack(side="left", padx=(0, 6))
         v_item_show_comm = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             comm_top, text="Show on video", variable=v_item_show_comm,
@@ -3199,6 +3205,10 @@ class App(ttk.Frame):
         aspect_val_to_lbl = {val: lbl for val, lbl in cm_mod.ASPECT_MODE_OPTIONS}
         bg_lbl_to_val = {lbl: val for val, lbl in cm_mod.BG_STYLE_OPTIONS}
         bg_val_to_lbl = {val: lbl for val, lbl in cm_mod.BG_STYLE_OPTIONS}
+        frame_lbl_to_val = {lbl: val for val, lbl in cm_mod.FRAME_STYLE_OPTIONS}
+        frame_val_to_lbl = {val: lbl for val, lbl in cm_mod.FRAME_STYLE_OPTIONS}
+        fthick_lbl_to_val = {lbl: val for val, lbl in cm_mod.FRAME_THICKNESS_OPTIONS}
+        fthick_val_to_lbl = {val: lbl for val, lbl in cm_mod.FRAME_THICKNESS_OPTIONS}
 
         v_grid = tk.StringVar(value=grid_val_to_lbl.get(int(cfg.get("grid_size") or 4), grid_val_to_lbl[4]))
         v_grid_hold = tk.StringVar(value=str(cfg.get("grid_hold_sec", 6.5)))
@@ -3207,6 +3217,9 @@ class App(ttk.Frame):
         v_gap = tk.StringVar(value=str(cfg.get("gap_black_sec", 0.25)))
         v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "smart"), aspect_val_to_lbl["smart"]))
         v_bg = tk.StringVar(value=bg_val_to_lbl.get(str(cfg.get("bg_style") or "cinema"), bg_val_to_lbl["cinema"]))
+        v_frame_style = tk.StringVar(value=frame_val_to_lbl.get(str(cfg.get("frame_style") or "subtle"), frame_val_to_lbl["subtle"]))
+        v_frame_thick = tk.StringVar(value=fthick_val_to_lbl.get(int(cfg.get("frame_thickness") or 2), fthick_val_to_lbl[2]))
+        v_frame_color = tk.StringVar(value=str(cfg.get("frame_color") or ""))
 
         v_norec_mode = tk.StringVar(value=norec_val_to_lbl.get(str(cfg.get("norec_mode") or "minimal"), norec_val_to_lbl["minimal"]))
         v_norec_lbl = tk.StringVar(value=str(cfg.get("norec_label", "No recording")))
@@ -3267,6 +3280,44 @@ class App(ttk.Frame):
         ttk.Label(r1e, text="Background:").pack(side="left")
         cb_bg = ttk.Combobox(r1e, textvariable=v_bg, values=list(bg_lbl_to_val.keys()), state="readonly", width=26)
         cb_bg.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        r1f = ttk.Frame(s1); r1f.pack(fill="x", pady=2)
+        ttk.Label(r1f, text="Frame Style:").pack(side="left")
+        cb_frame = ttk.Combobox(r1f, textvariable=v_frame_style, values=list(frame_lbl_to_val.keys()), state="readonly", width=26)
+        cb_frame.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+        r1g = ttk.Frame(s1); r1g.pack(fill="x", pady=2)
+        ttk.Label(r1g, text="Border:").pack(side="left")
+        cb_fthick = ttk.Combobox(r1g, textvariable=v_frame_thick, values=list(fthick_lbl_to_val.keys()), state="readonly", width=9)
+        cb_fthick.pack(side="left", padx=(6, 10))
+        ttk.Label(r1g, text="Color:").pack(side="left")
+        btn_fcol = tk.Button(r1g, text="Auto", width=9, relief="solid", bd=1)
+        btn_fcol.pack(side="left", padx=(4, 4))
+        def _sync_frame_color_btn():
+            hx = v_frame_color.get().strip()
+            if hx.startswith("#") and len(hx) == 7:
+                try:
+                    fg = "#ffffff" if int(hx[1:3], 16) < 128 else "#111111"
+                    btn_fcol.configure(bg=hx, activebackground=hx, fg=fg, text=hx)
+                    return
+                except Exception:
+                    pass
+            btn_fcol.configure(bg="#2b3242", activebackground="#394358", fg="#dce4f2", text="Auto")
+        def _pick_frame_color():
+            res = colorchooser.askcolor(color=v_frame_color.get().strip() or "#d4af6a", title="Choose Frame Color", parent=win)
+            if res and res[1]:
+                v_frame_color.set(res[1])
+                _sync_frame_color_btn()
+                save_now()
+                refresh_summary_and_preview()
+        def _reset_frame_color():
+            v_frame_color.set("")
+            _sync_frame_color_btn()
+            save_now()
+            refresh_summary_and_preview()
+        btn_fcol.configure(command=_pick_frame_color)
+        _sync_frame_color_btn()
+        ttk.Button(r1g, text="↺ Auto", width=7, command=_reset_frame_color).pack(side="left")
 
         # Section 2: No-Recording Display
         s2 = ttk.LabelFrame(rinner, text="2. No-Recording Indicator", padding=(8, 6))
@@ -3388,6 +3439,9 @@ class App(ttk.Frame):
                 "gap_black_sec": max(0.0, min(2.0, _flt(v_gap, 0.25))),
                 "aspect_mode": aspect_lbl_to_val.get(v_aspect.get(), "fit"),
                 "bg_style": bg_lbl_to_val.get(v_bg.get(), "cinema"),
+                "frame_style": frame_lbl_to_val.get(v_frame_style.get(), "subtle"),
+                "frame_thickness": fthick_lbl_to_val.get(v_frame_thick.get(), 2),
+                "frame_color": v_frame_color.get().strip(),
                 "norec_mode": norec_lbl_to_val.get(v_norec_mode.get(), "minimal"),
                 "norec_label": v_norec_lbl.get().strip() or "No recording",
                 "group_norec_section": bool(v_group_norec.get()),
@@ -3503,6 +3557,7 @@ class App(ttk.Frame):
             v_item_show_comm.set(bool(it.get("show_comment_on_video", True)))
             v_item_fit.set(item_fit_val_to_lbl.get(str(it.get("fit_mode") or "auto"), item_fit_val_to_lbl["auto"]))
             v_item_scale.set(f"{int(it.get('scale_pct') or 100)}%")
+            v_item_frame.set(item_frame_val_to_lbl.get(str(it.get("frame_style") or "auto"), item_frame_val_to_lbl["auto"]))
             comm_txt.delete("1.0", "end")
             if it.get("comment"):
                 comm_txt.insert("1.0", str(it.get("comment")))
@@ -3512,6 +3567,7 @@ class App(ttk.Frame):
             if not idxs:
                 return
             f_val = item_fit_lbl_to_val.get(v_item_fit.get(), "auto")
+            fr_val = item_frame_lbl_to_val.get(v_item_frame.get(), "auto")
             try:
                 sc_val = max(40, min(100, int(v_item_scale.get().replace("%", "").strip() or 100)))
             except ValueError:
@@ -3521,6 +3577,7 @@ class App(ttk.Frame):
                 if items[i].get("kind", "image") == "image":
                     items[i]["fit_mode"] = f_val
                     items[i]["scale_pct"] = sc_val
+                    items[i]["frame_style"] = fr_val
                     changed = True
             if changed:
                 save_now()
@@ -4825,10 +4882,11 @@ class App(ttk.Frame):
             ttk.Button(bf, text="✂ Export This Part Now", command=_go_part).pack(side="right")
             _apply_scope()
 
-        for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec, cb_norec_lbl):
-            cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))
+        for cb_w in (cb_grid, cb_aspect, cb_bg, cb_frame, cb_fthick, cb_norec, cb_norec_lbl):
+            cb_w.bind("<<ComboboxSelected>>", lambda _e: (save_now(), rebuild_tree(selected_indices())))
         cb_item_fit.bind("<<ComboboxSelected>>", apply_item_fit_scale)
         cb_item_scale.bind("<<ComboboxSelected>>", apply_item_fit_scale)
+        cb_item_frame.bind("<<ComboboxSelected>>", apply_item_fit_scale)
         tl_canvas.bind("<Motion>", on_tl_motion)
         tl_canvas.bind("<Button-1>", on_tl_click)
         tl_canvas.bind("<Configure>", lambda _e: refresh_summary_and_preview())
