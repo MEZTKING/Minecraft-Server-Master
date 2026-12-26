@@ -1441,6 +1441,17 @@ _TIMELINE_HTML_TEMPLATE = r"""<!doctype html>
   }
   #credits-bar.show { display: flex; }
   #credits-bar .cb-info { font-size: 13px; color: var(--text); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  #credits-bar .cb-batch {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px;
+    background: rgba(45, 92, 168, .22); border: 1px solid rgba(88,101,242,.5); border-radius: 7px; font-size: 11.5px;
+  }
+  .cb-slot {
+    width: 38px; height: 22px; border-radius: 4px; overflow: hidden; border: 1px solid rgba(255,255,255,.35);
+    display: inline-flex; align-items: center; justify-content: center; background: #0c1018; cursor: pointer;
+    font-size: 10px; color: var(--muted);
+  }
+  .cb-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cb-slot.empty { border-style: dashed; border-color: rgba(255,255,255,.22); cursor: default; }
   #credits-bar .cb-btns { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
   .cb-primary { background: var(--accent) !important; border-color: #8ea1ff !important; color: #fff !important; font-weight: 700; }
   body.has-credits-bar main { padding-bottom: 72px; }
@@ -1718,9 +1729,47 @@ function updateCreditsBar() {
   const estSec = Math.round(solos * 6.4 + gridBatches * 5.8 + cards.length * 5.4 + (imgs.length ? 11 : 0));
   const mm = Math.floor(estSec / 60), ss = String(estSec % 60).padStart(2, "0");
   const savedBadge = saveStatusText ? `<span style="color:var(--accent2);font-size:12px">${esc(saveStatusText)}</span>` : "";
+  // Show live thumbnails of what is currently inside the active 4-Grid batch!
+  let openGrid = [];
+  for (const x of items) {
+    if (x.kind === "card" || x.layout === "solo") { openGrid = []; continue; }
+    openGrid.push(x);
+    if (openGrid.length >= 4) openGrid = [];
+  }
+  // If the last batch just filled to 4, display those 4 so you see the completed 4-Grid!
+  if (openGrid.length === 0 && grids > 0) {
+    const trailing = [];
+    for (let i = items.length - 1; i >= 0 && trailing.length < 4; i--) {
+      const x = items[i];
+      if (x.kind === "card" || x.layout === "solo") break;
+      trailing.unshift(x);
+    }
+    if (trailing.length) openGrid = trailing;
+  }
+  let batchHtml = "";
+  if (openGrid.length) {
+    const slots = [];
+    for (let k = 0; k < 4; k++) {
+      const it = openGrid[k];
+      if (it && it.file) {
+        slots.push(`<span class="cb-slot" title="${esc((it.day||"") + " · " + (it.author||"") + (it.caption ? " — " + it.caption : "") + " (click to remove)")}" onclick="removePickById('${esc(it.id)}')"><img src="${esc(it.file)}" /></span>`);
+      } else {
+        slots.push(`<span class="cb-slot empty" title="Open slot in current 4-Grid">+</span>`);
+      }
+    }
+    batchHtml = `<span class="cb-batch"><span>Current 4-Grid (${openGrid.length}/4):</span>${slots.join("")}</span>`;
+  }
   info.innerHTML = items.length
-    ? `<b>🎬 Discord Timeline Picker: ${imgs.length} picked${cards.length ? ` + ${cards.length} card${cards.length===1?"":"s"}` : ""}</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"}${noted ? ` · ${noted} ✎` : ""} · ~${mm}:${ss})</span> ${savedBadge}`
+    ? `<b>🎬 Discord Timeline Picker: ${imgs.length} picked${cards.length ? ` + ${cards.length} card${cards.length===1?"":"s"}` : ""}</b> <span>(${norec} No-Rec · ${solos} ★ Solo · ${grids} in 4-Grid → ~${gridBatches} batch${gridBatches===1?"":"es"}${noted ? ` · ${noted} ✎` : ""} · ~${mm}:${ss})</span> ${batchHtml} ${savedBadge}`
     : `<b>🎬 Discord Timeline Picker active</b> <span>Click <b>+ Pick</b> on any screenshot, <b>★</b> for Solo highlight, or <b>✎</b> to add a comment — saved automatically between sessions.</span>`;
+}
+
+function removePickById(fileId) {
+  if (!creditsPicks.has(fileId)) return;
+  creditsPicks.delete(fileId);
+  refreshPickVisuals(fileId);
+  updateCreditsBar();
+  syncPicksToServer(false);
 }
 
 function makePickFromGallery(gIdx, layout = "grid") {

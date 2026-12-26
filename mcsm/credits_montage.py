@@ -56,8 +56,18 @@ NOREC_LABEL_PRESETS: tuple[str, ...] = (
 )
 
 ASPECT_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("smart", "Smart (Fill widescreen, Fit small/tooltips)"),
     ("fit", "Fit whole image (clean matte, no crop)"),
     ("fill", "Fill cell neatly (center crop)"),
+    ("native", "Keep small images crisp (no upscale crop)"),
+)
+
+ITEM_FIT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto (Global)"),
+    ("smart", "Smart"),
+    ("fit", "Fit (No Crop)"),
+    ("native", "Crisp / Small"),
+    ("fill", "Fill (Crop)"),
 )
 
 BG_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -94,7 +104,7 @@ def default_settings(world_name: str = "Main_world") -> dict[str, Any]:
         "outro_title": "Thanks for Playing",
         "outro_lines": "",
         "credits_header": "",
-        "aspect_mode": "fit",
+        "aspect_mode": "smart",
         "bg_style": "cinema",
         "song_path": "",
         "song_start_sec": 0.0,
@@ -678,7 +688,7 @@ def _wrap_text(draw, text: str, font, max_width: int, max_lines: int = 2) -> lis
     return lines
 
 
-def _fit_or_fill_image(src_img, target_w: int, target_h: int, aspect_mode: str):
+def _fit_or_fill_image(src_img, target_w: int, target_h: int, aspect_mode: str, *, scale_pct: int = 100, ui_scale: float = 1.0):
     from PIL import Image, ImageOps
     img = ImageOps.exif_transpose(src_img)
     if img.mode not in ("RGB", "RGBA"):
@@ -690,24 +700,49 @@ def _fit_or_fill_image(src_img, target_w: int, target_h: int, aspect_mode: str):
 
     sw, sh = img.size
     if sw <= 0 or sh <= 0:
-        return Image.new("RGB", (target_w, target_h), (22, 26, 36)), (0, 0, target_w, target_h)
+        return Image.new("RGB", (target_w, target_h), (22, 26, 36)), (0, 0, target_w, target_h), "fit"
 
-    if aspect_mode == "fill":
-        scale = max(target_w / sw, target_h / sh)
+    sp = max(0.35, min(1.0, float(scale_pct or 100) / 100.0))
+    box_w = max(24, int(round(target_w * sp)))
+    box_h = max(24, int(round(target_h * sp)))
+    ar = sw / float(sh)
+
+    eff_mode = str(aspect_mode or "smart").lower()
+    is_small = (sw < 540 or sh < 340)
+    is_non_wide = (ar < 1.32 or ar > 2.35)
+    if eff_mode == "smart":
+        if is_small:
+            eff_mode = "native"
+        elif is_non_wide:
+            eff_mode = "fit"
+        else:
+            eff_mode = "fill"
+
+    if eff_mode == "fill":
+        scale = max(box_w / sw, box_h / sh)
         nw, nh = max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))
         resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
-        left = max(0, (nw - target_w) // 2)
-        top = max(0, (nh - target_h) // 2)
-        cropped = resized.crop((left, top, left + target_w, top + target_h))
-        return cropped, (0, 0, target_w, target_h)
+        left = max(0, (nw - box_w) // 2)
+        top = max(0, (nh - box_h) // 2)
+        cropped = resized.crop((left, top, left + box_w, top + box_h))
+        ox = (target_w - box_w) // 2
+        oy = (target_h - box_h) // 2
+        return cropped, (ox, oy, ox + box_w, oy + box_h), "fill"
 
-    # Default "fit": crisp uncropped image centered inside the cell matte
-    scale = min(target_w / sw, target_h / sh)
+    fit_scale = min(box_w / sw, box_h / sh)
+    if eff_mode == "native":
+        # Keep tiny tooltips & small crops crisp without blowing them up huge or stretching
+        max_up = max(0.25, 1.55 * ui_scale * sp)
+        scale = min(fit_scale, max_up)
+    else:
+        scale = fit_scale
+
     nw, nh = max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))
+    # Use crisp Lanczos (or Bicubic) — never stretches aspect ratio
     resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
     ox = (target_w - nw) // 2
     oy = (target_h - nh) // 2
-    return resized, (ox, oy, ox + nw, oy + nh)
+    return resized, (ox, oy, ox + nw, oy + nh), eff_mode
 
 
 def compose_slide_image(
@@ -909,12 +944,17 @@ def compose_slide_image(
 
         if img_path:
             try:
+                item_fit = str(it.get("fit_mode") or "auto").lower()
+                eff_aspect = aspect_mode if item_fit in ("", "auto") else item_fit
+                item_scale = int(it.get("scale_pct") or 100)
                 with Image.open(img_path) as im:
                     # Handle animated GIFs cleanly by taking first frame
                     im.seek(0)
-                    fitted, (ox, oy, rx1, ry1) = _fit_or_fill_image(im, cell_w, img_box_h, aspect_mode)
-                # Subtle dark matte card behind fitted image
-                if aspect_mode == "fit":
+                    fitted, (ox, oy, rx1, ry1), used_mode = _fit_or_fill_image(
+                        im, cell_w, img_box_h, eff_aspect, scale_pct=item_scale, ui_scale=sc,
+                    )
+                # Subtle dark matte card behind fitted/native images so every grid slot looks cleanly aligned
+                if used_mode != "fill" or item_scale < 100:
                     draw.rectangle(img_rect, fill=(16, 19, 27), outline=(34, 41, 56), width=1)
                 canvas.paste(fitted, (cx + ox, cy + oy))
                 actual_rect = (cx + ox, cy + oy, cx + rx1, cy + ry1)

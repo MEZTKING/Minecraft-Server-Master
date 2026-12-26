@@ -2905,6 +2905,21 @@ class App(ttk.Frame):
         self._run("Importing screenshots & Discord exports…", work, after)
 
     def _discord_open_timeline(self) -> None:
+        if getattr(self, "busy", False) or getattr(self, "lib_loading", False):
+            messagebox.showinfo(
+                APP_NAME,
+                "MCSM is still reading your server files & recordings.\n\n"
+                "Please wait until loading finishes before opening the Discord Timeline so all recordings & No-Recording badges are 100% accurate!",
+            )
+            return
+        cur_data = getattr(self, "data", None)
+        if cur_data is None:
+            messagebox.showinfo(
+                APP_NAME,
+                "Load your server first before opening the Discord Timeline!\n\n"
+                "Click 'Load server' (or double-click your world in the Library tab) and wait for all files & recordings to finish reading.",
+            )
+            return
         wdir = self._discord_world_dir()
         if not wdir:
             messagebox.showinfo(APP_NAME, "Load your library world first (Library tab -> Load this world).")
@@ -2912,16 +2927,6 @@ class App(ttk.Frame):
         import webbrowser
         from . import discord_timeline as dt_mod
         vdir = self._discord_vault_dir()
-        cur_data = getattr(self, "data", None)
-        if cur_data is None:
-            # Auto-hydrate from MCSM's saved world cache so Days w/ Recording is never 0!
-            try:
-                from contextlib import ExitStack
-                from . import loadcache
-                with ExitStack() as _st:
-                    cur_data = loadcache.load([wdir], _st, say=lambda _m: None)
-            except Exception:
-                cur_data = None
         try:
             srv = getattr(self, "_discord_server", None)
             if srv is not None and os.path.normcase(srv.world_dir) != os.path.normcase(dt_mod.resolve_world_dir(wdir)):
@@ -2934,7 +2939,7 @@ class App(ttk.Frame):
                 )
                 self._discord_server = srv
             else:
-                srv.data = cur_data or srv.data
+                srv.data = cur_data
                 srv.vault_backup_dir = vdir
                 srv.on_open_credits = lambda: self.root.after(0, self._open_credits_montage_studio)
             url = srv.start()
@@ -3042,27 +3047,72 @@ class App(ttk.Frame):
         except Exception:
             pass
 
-        # Left top: Picked screenshots & cards Treeview
+        # Left top: Picked screenshots & cards Treeview (with inline row thumbnails!)
         list_frm = ttk.LabelFrame(left, text="Picked Screenshots & Section Cards (exact credits order)", padding=(6, 6))
         list_frm.pack(fill="both", expand=True)
 
+        tv_style = ttk.Style(win)
+        tv_style.configure("CreditsThumbs.Treeview", rowheight=36)
+
         cols = ("num", "layout", "rec", "day", "author", "caption", "comment")
-        tree = ttk.Treeview(list_frm, columns=cols, show="headings", selectmode="extended", height=12)
+        tree = ttk.Treeview(
+            list_frm, columns=cols, show="tree headings", selectmode="extended",
+            height=10, style="CreditsThumbs.Treeview",
+        )
+        tree.heading("#0", text="Preview")
+        tree.column("#0", width=72, minwidth=64, stretch=False)
         for cid, hdr, w_col in (
             ("num", "#", 36),
-            ("layout", "Layout", 82),
-            ("rec", "Recording", 92),
-            ("day", "Date", 84),
-            ("author", "Author", 98),
-            ("caption", "Caption / Title", 200),
-            ("comment", "My Comment", 180),
+            ("layout", "Slide / Layout", 118),
+            ("rec", "Recording", 84),
+            ("day", "Date", 82),
+            ("author", "Author", 94),
+            ("caption", "Caption / Title", 175),
+            ("comment", "My Comment", 155),
         ):
             tree.heading(cid, text=hdr)
             tree.column(cid, width=w_col, stretch=(cid in ("caption", "comment")))
+        is_dark_ui = bool(getattr(self, "dark_var", None) and self.dark_var.get())
+        tree.tag_configure("same_batch", background="#22324d" if is_dark_ui else "#dceaff")
         ysb = ttk.Scrollbar(list_frm, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=ysb.set)
         tree.pack(side="left", fill="both", expand=True)
         ysb.pack(side="right", fill="y")
+
+        thumb_cache: dict[str, object] = {}
+
+        def _get_row_thumb(it: dict):
+            try:
+                from PIL import Image, ImageDraw, ImageOps, ImageTk
+            except Exception:
+                return ""
+            kind = str(it.get("kind") or "image")
+            if kind == "card":
+                key = f"__card_{it.get('accent') or 'sec'}"
+                if key not in thumb_cache:
+                    im = Image.new("RGB", (56, 30), (42, 28, 12) if it.get("accent") == "norec" else (30, 38, 62))
+                    dr = ImageDraw.Draw(im)
+                    dr.rectangle([0, 0, 55, 29], outline=(240, 173, 78) if it.get("accent") == "norec" else (114, 137, 218), width=1)
+                    dr.line([12, 15, 44, 15], fill=(220, 228, 244), width=2)
+                    thumb_cache[key] = ImageTk.PhotoImage(im)
+                return thumb_cache[key]
+            fp = cm_mod.resolve_item_image_path(wdir, it)
+            if not fp:
+                return ""
+            if fp not in thumb_cache:
+                try:
+                    with Image.open(fp) as im:
+                        im.seek(0)
+                        im = ImageOps.exif_transpose(im).convert("RGB")
+                        im.thumbnail((56, 30), Image.Resampling.BILINEAR)
+                        bg = Image.new("RGB", (56, 30), (16, 19, 27))
+                        ox = (56 - im.width) // 2
+                        oy = (30 - im.height) // 2
+                        bg.paste(im, (ox, oy))
+                        thumb_cache[fp] = ImageTk.PhotoImage(bg)
+                except Exception:
+                    thumb_cache[fp] = ""
+            return thumb_cache[fp]
 
         # Left list action buttons (Solo / Custom Batch Grouping / Reorder / Cards)
         lbtn1 = ttk.Frame(left, padding=(0, 5, 0, 2))
@@ -3078,13 +3128,23 @@ class App(ttk.Frame):
         ttk.Button(lbtn1, text="Remove", command=lambda: remove_selected()).pack(side="right", padx=(4, 0))
         ttk.Button(lbtn1, text="Clear All", command=lambda: clear_all()).pack(side="right")
 
-        # Inline Comment / Note Editor for the selected image or section card
-        comm_frm = ttk.LabelFrame(left, text="Comment / Note for Selected Image or Section", padding=(6, 4))
+        # Inline Comment & Per-Image Fit/Size Editor for the selected image or section card
+        comm_frm = ttk.LabelFrame(left, text="Selected Image / Section — Comment & Framing Adjustment", padding=(6, 4))
         comm_frm.pack(fill="x", pady=(4, 0))
         comm_top = ttk.Frame(comm_frm)
         comm_top.pack(fill="x")
-        comm_target_var = tk.StringVar(value="Select an image or section card above to write a comment…")
+        comm_target_var = tk.StringVar(value="Select an image or section card above to write a comment or adjust fit…")
         ttk.Label(comm_top, textvariable=comm_target_var, foreground="gray").pack(side="left", fill="x", expand=True)
+        item_fit_lbl_to_val = {lbl: val for val, lbl in cm_mod.ITEM_FIT_OPTIONS}
+        item_fit_val_to_lbl = {val: lbl for val, lbl in cm_mod.ITEM_FIT_OPTIONS}
+        v_item_fit = tk.StringVar(value=item_fit_val_to_lbl["auto"])
+        v_item_scale = tk.StringVar(value="100%")
+        ttk.Label(comm_top, text="Fit:").pack(side="left", padx=(6, 2))
+        cb_item_fit = ttk.Combobox(comm_top, textvariable=v_item_fit, values=list(item_fit_lbl_to_val.keys()), state="readonly", width=13)
+        cb_item_fit.pack(side="left", padx=(0, 6))
+        ttk.Label(comm_top, text="Size:").pack(side="left", padx=(0, 2))
+        cb_item_scale = ttk.Combobox(comm_top, textvariable=v_item_scale, values=["50%", "65%", "75%", "85%", "95%", "100%"], state="readonly", width=6)
+        cb_item_scale.pack(side="left", padx=(0, 6))
         v_item_show_comm = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             comm_top, text="Show on video", variable=v_item_show_comm,
@@ -3096,13 +3156,15 @@ class App(ttk.Frame):
         comm_txt.pack(fill="x", pady=(3, 0))
         active_comm_idx: list[int | None] = [None]
 
-        # Left bottom: Live Slide Preview
+        # Left bottom: Live Slide Preview + Current Batch Contents readout
         prev_frm = ttk.LabelFrame(left, text="Live Slide Preview (pure phase-in / phase-out — no effects)", padding=(6, 4))
         prev_frm.pack(fill="x", pady=(4, 0))
         prev_lbl_var = tk.StringVar(value="Select an item above (or add screenshots) to preview its exact batch slide.")
         ttk.Label(prev_frm, textvariable=prev_lbl_var, foreground="gray").pack(anchor="w")
+        batch_contents_var = tk.StringVar(value="")
+        ttk.Label(prev_frm, textvariable=batch_contents_var, font=("Segoe UI", 8, "bold"), foreground="#5885d8").pack(anchor="w")
         prev_img_lbl = ttk.Label(prev_frm, anchor="center")
-        prev_img_lbl.pack(fill="x", pady=(4, 2))
+        prev_img_lbl.pack(fill="x", pady=(3, 2))
         prev_photo_ref: list = [None]
 
         # Right pane: scrollable customization panel
@@ -3131,7 +3193,7 @@ class App(ttk.Frame):
         v_solo_hold = tk.StringVar(value=str(cfg.get("solo_hold_sec", 4.2)))
         v_fade = tk.StringVar(value=str(cfg.get("fade_sec", 0.8)))
         v_gap = tk.StringVar(value=str(cfg.get("gap_black_sec", 0.25)))
-        v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "fit"), aspect_val_to_lbl["fit"]))
+        v_aspect = tk.StringVar(value=aspect_val_to_lbl.get(str(cfg.get("aspect_mode") or "smart"), aspect_val_to_lbl["smart"]))
         v_bg = tk.StringVar(value=bg_val_to_lbl.get(str(cfg.get("bg_style") or "cinema"), bg_val_to_lbl["cinema"]))
 
         v_norec_mode = tk.StringVar(value=norec_val_to_lbl.get(str(cfg.get("norec_mode") or "minimal"), norec_val_to_lbl["minimal"]))
@@ -3321,6 +3383,16 @@ class App(ttk.Frame):
         def rebuild_tree(keep_indices: list[int] | None = None) -> None:
             tree.delete(*tree.get_children())
             gs = grid_lbl_to_val.get(v_grid.get(), 4)
+            # Map each item id -> its exact planned slide & slot so every 4-Grid shows what is in it!
+            cur_plan = cm_mod.plan_slides(items, collect_settings())
+            item_slot_map: dict[str, tuple[int, int, int, str]] = {}  # id -> (slide_num, slot_1based, slot_total, stype)
+            for sl in cur_plan:
+                sl_its = sl.get("items") or []
+                for s_pos, sit in enumerate(sl_its, 1):
+                    sid = str(sit.get("id") or "")
+                    if sid:
+                        item_slot_map[sid] = (int(sl["index"]), s_pos, len(sl_its), str(sl["type"]))
+
             # Count members per custom batch_id so we can label "⊞ Batch #1 (3)" clearly
             batch_order: dict[str, int] = {}
             batch_counts: dict[str, int] = {}
@@ -3337,6 +3409,7 @@ class App(ttk.Frame):
                     comm_s = f"[Note] {raw_c}"
                 else:
                     comm_s = raw_c
+                slot_info = item_slot_map.get(str(it.get("id") or ""))
                 if kind == "card":
                     lay = "Section Card"
                     rec_s = "—"
@@ -3346,18 +3419,22 @@ class App(ttk.Frame):
                 else:
                     bid = str(it.get("batch_id") or "").strip()
                     if it.get("layout") == "solo":
-                        lay = "★ Solo"
+                        lay = f"★ Solo (S{slot_info[0]})" if slot_info else "★ Solo"
                     elif bid and bid in batch_order:
-                        lay = f"⊞ Batch #{batch_order[bid]} ({batch_counts[bid]})"
+                        s_tag = f" [{slot_info[1]}/{slot_info[2]}]" if slot_info else f" ({batch_counts[bid]})"
+                        lay = f"⊞ Batch #{batch_order[bid]}{s_tag}"
                     elif gs == 1:
                         lay = "Grid (1-up)"
                     else:
-                        lay = f"{gs}-Grid"
+                        s_tag = f" · S{slot_info[0]} [{slot_info[1]}/{slot_info[2]}]" if slot_info else ""
+                        lay = f"{gs}-Grid{s_tag}"
                     rec_s = "🎬 Recorded" if it.get("has_rec") else "🩹 No Rec"
                     day_s = str(it.get("day") or "")
                     auth_s = str(it.get("author") or "")
                     cap_s = str(it.get("caption") or os.path.basename(str(it.get("file") or it.get("abs_path") or "")))
-                tree.insert("", "end", iid=str(idx), values=(f"#{idx + 1}", lay, rec_s, day_s, auth_s, cap_s, comm_s))
+                th = _get_row_thumb(it)
+                kw = {"image": th} if th else {}
+                tree.insert("", "end", iid=str(idx), text="", values=(f"#{idx + 1}", lay, rec_s, day_s, auth_s, cap_s, comm_s), **kw)
             if keep_indices:
                 valid = [str(i) for i in keep_indices if 0 <= i < len(items)]
                 if valid:
@@ -3381,11 +3458,32 @@ class App(ttk.Frame):
                 if it.get("kind") == "card"
                 else f"Image #{i + 1}: {it.get('day') or ''} · {it.get('author') or 'Discord'}"
             )
-            comm_target_var.set(f"{lbl}  (Ctrl+Enter to save & preview)")
+            comm_target_var.set(f"{lbl}  (Ctrl+Enter to save)")
             v_item_show_comm.set(bool(it.get("show_comment_on_video", True)))
+            v_item_fit.set(item_fit_val_to_lbl.get(str(it.get("fit_mode") or "auto"), item_fit_val_to_lbl["auto"]))
+            v_item_scale.set(f"{int(it.get('scale_pct') or 100)}%")
             comm_txt.delete("1.0", "end")
             if it.get("comment"):
                 comm_txt.insert("1.0", str(it.get("comment")))
+
+        def apply_item_fit_scale(*_a) -> None:
+            idxs = selected_indices()
+            if not idxs:
+                return
+            f_val = item_fit_lbl_to_val.get(v_item_fit.get(), "auto")
+            try:
+                sc_val = max(40, min(100, int(v_item_scale.get().replace("%", "").strip() or 100)))
+            except ValueError:
+                sc_val = 100
+            changed = False
+            for i in idxs:
+                if items[i].get("kind", "image") == "image":
+                    items[i]["fit_mode"] = f_val
+                    items[i]["scale_pct"] = sc_val
+                    changed = True
+            if changed:
+                save_now()
+                refresh_summary_and_preview()
 
         def apply_inline_comment(save_disk: bool = True) -> None:
             i = active_comm_idx[0]
@@ -3605,6 +3703,26 @@ class App(ttk.Frame):
                     pass
             elif len(slides) > 1 and slides[0]["type"] == "card":
                 target_slide = slides[1]
+
+            # Highlight all sibling rows in the same grid batch & list exact contents right above preview!
+            sl_ids_active = {str(x.get("id") or "") for x in (target_slide.get("items") or [])}
+            for row_i in range(len(items)):
+                rid = str(row_i)
+                if tree.exists(rid):
+                    in_batch = (len(sl_ids_active) > 1 and str(items[row_i].get("id") or "") in sl_ids_active)
+                    tree.item(rid, tags=("same_batch",) if in_batch else ())
+            if target_slide["type"] == "grid" and (target_slide.get("items") or []):
+                parts_b = []
+                for b_it in target_slide["items"]:
+                    bid_m = str(b_it.get("id") or "")
+                    row_num = next((k + 1 for k, z in enumerate(items) if str(z.get("id") or "") == bid_m), 0)
+                    parts_b.append(f"#{row_num} ({b_it.get('day') or ''} {b_it.get('author') or ''})".strip())
+                batch_contents_var.set(f"In this {len(parts_b)}-Grid slide:  " + "  ·  ".join(parts_b))
+            elif target_slide["type"] == "solo" and (target_slide.get("items") or []):
+                b_it = target_slide["items"][0]
+                batch_contents_var.set(f"★ Solo Highlight: {b_it.get('day') or ''} · {b_it.get('author') or ''} — {str(b_it.get('caption') or '')[:60]}")
+            else:
+                batch_contents_var.set(f"Section / Title Card: {target_slide.get('title') or ''}")
 
             draw_master_timeline(est, int(target_slide.get("index") or 1))
             try:
@@ -4045,6 +4163,8 @@ class App(ttk.Frame):
 
         for cb_w in (cb_grid, cb_aspect, cb_bg, cb_norec, cb_norec_lbl):
             cb_w.bind("<<ComboboxSelected>>", lambda _e: rebuild_tree(selected_indices()))
+        cb_item_fit.bind("<<ComboboxSelected>>", apply_item_fit_scale)
+        cb_item_scale.bind("<<ComboboxSelected>>", apply_item_fit_scale)
         tl_canvas.bind("<Motion>", on_tl_motion)
         tl_canvas.bind("<Button-1>", on_tl_click)
         tl_canvas.bind("<Configure>", lambda _e: refresh_summary_and_preview())
