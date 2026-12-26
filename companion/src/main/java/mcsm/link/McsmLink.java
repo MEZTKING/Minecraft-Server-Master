@@ -88,6 +88,10 @@ public class McsmLink implements ClientModInitializer {
     static final AtomicBoolean autoExportTickBusy = new AtomicBoolean();
     static volatile int pendingOpenSeekTick = -1;
     static volatile long pendingOpenSeekUntilMs = 0L;
+    static volatile Path pendingReplayOpenPath = null;
+    static volatile long pendingReplayOpenNotBeforeMs = 0L;
+    static volatile long pendingReplayOpenTimeoutMs = 0L;
+    static final AtomicBoolean pendingReplayOpenInFlight = new AtomicBoolean();
     static final java.util.Deque<AutoExportJob> pendingExportQueue = new java.util.concurrent.ConcurrentLinkedDeque<>();
     static volatile AutoExportJob activeAutoExport = null;
     static volatile long autoExportReplayOpenedAtMs = 0L;
@@ -168,14 +172,44 @@ public class McsmLink implements ClientModInitializer {
                     mc.execute(McsmPanel::tickBackgroundServices);
                 }
             }
-            if (pendingOpenSeekTick >= 0) {
+            if (pendingReplayOpenPath != null && pendingReplayOpenInFlight.compareAndSet(false, true)) {
+                Path nextRp = pendingReplayOpenPath;
+                if (now > pendingReplayOpenTimeoutMs) {
+                    pendingReplayOpenPath = null;
+                    pendingReplayOpenInFlight.set(false);
+                } else if (now >= pendingReplayOpenNotBeforeMs) {
+                    mc.execute(() -> {
+                        try {
+                            boolean stillBusy = mc.level != null
+                                    || mc.getSingleplayerServer() != null
+                                    || FlashbackBridge.isReplayOpen();
+                            if (!stillBusy && nextRp != null && nextRp.equals(pendingReplayOpenPath)) {
+                                pendingReplayOpenPath = null;
+                                openReplayPathOnClient(nextRp);
+                            }
+                        } catch (Throwable t) {
+                            System.err.println("[mcsm-link] Deferred replay open failed: " + t);
+                            pendingReplayOpenPath = null;
+                        } finally {
+                            pendingReplayOpenInFlight.set(false);
+                        }
+                    });
+                } else {
+                    pendingReplayOpenInFlight.set(false);
+                }
+            }
+            if (pendingOpenSeekTick >= 0 && pendingReplayOpenPath == null) {
                 if (now > pendingOpenSeekUntilMs) {
                     pendingOpenSeekTick = -1;
-                } else if (FlashbackBridge.isReplayOpen() && FlashbackBridge.totalTicks() > 0) {
+                } else if (FlashbackBridge.isReplayOpen() && FlashbackBridge.totalTicks() > 0 && mc.level != null) {
                     int targetT = pendingOpenSeekTick;
                     pendingOpenSeekTick = -1;
-                    FlashbackBridge.goToTick(targetT);
-                    FlashbackBridge.setPaused(true);
+                    mc.execute(() -> {
+                        try {
+                            FlashbackBridge.goToTick(targetT);
+                            FlashbackBridge.setPaused(true);
+                        } catch (Throwable ignored) {}
+                    });
                 }
             }
             if (streamers.get() > 0) {
@@ -689,11 +723,7 @@ public class McsmLink implements ClientModInitializer {
                     System.err.println("[mcsm-link] Auto-open replay not found: " + rp);
                     return;
                 }
-                if (seekTick >= 0) {
-                    pendingOpenSeekTick = seekTick;
-                    pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
-                }
-                openReplayPathOnClient(rp);
+                requestSafeOpenReplay(rp, seekTick);
             } catch (Throwable t) {
                 System.err.println("[mcsm-link] Auto-open failed: " + t);
             } finally {
@@ -718,20 +748,21 @@ public class McsmLink implements ClientModInitializer {
             if (!Files.exists(rp)) {
                 return "{\"ok\": false, \"error\": " + quote("Replay file not found: " + p) + "}";
             }
-            // If this exact replay is already open and a target tick was passed, jump straight there!
+            // If this exact replay is already open and a target tick was passed, jump straight there on Render thread!
             String curName = FlashbackBridge.currentReplayName();
             String targetStem = rp.getFileName().toString().replaceAll("\\.zip$", "");
             if (seekTick >= 0 && FlashbackBridge.isReplayOpen()
                     && curName != null && (curName.equalsIgnoreCase(targetStem) || curName.equalsIgnoreCase(rp.getFileName().toString()))) {
-                FlashbackBridge.goToTick(seekTick);
-                FlashbackBridge.setPaused(true);
+                mc.execute(() -> {
+                    try {
+                        FlashbackBridge.goToTick(seekTick);
+                        FlashbackBridge.setPaused(true);
+                    } catch (Throwable ignored) {}
+                });
                 return "{\"ok\": true, \"path\": " + quote(rp.toAbsolutePath().toString()) + ", \"jumped_tick\": " + seekTick + "}";
             }
-            if (seekTick >= 0) {
-                pendingOpenSeekTick = seekTick;
-                pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
-            }
-            openReplayPathOnClient(rp);
+            // Always marshal onto Render thread & perform clean 2-step disconnect -> open so Flashback never deadlocks!
+            requestSafeOpenReplay(rp, seekTick);
             return "{\"ok\": true, \"path\": " + quote(rp.toAbsolutePath().toString()) + "}";
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
@@ -956,6 +987,19 @@ public class McsmLink implements ClientModInitializer {
     }
 
     public static void switchReplayInGame(Path replayPath, int seekTick) {
+        requestSafeOpenReplay(replayPath, seekTick);
+    }
+
+    /**
+     * Thread-safe, deadlock-free replay opener:
+     * <ol>
+     *   <li>Always executes on Minecraft's Render thread.</li>
+     *   <li>If another replay is currently open, disconnects cleanly to TitleScreen first and waits
+     *       until the previous integrated {@code ReplayServer} has completely shut down before calling
+     *       {@code Flashback.openReplayWorld(Path)} — preventing server-shutdown / startup freezes!</li>
+     * </ol>
+     */
+    private static void requestSafeOpenReplay(Path replayPath, int seekTick) {
         if (replayPath == null || !Files.exists(replayPath)) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.getCurrentServer() != null) return;
@@ -963,18 +1007,72 @@ public class McsmLink implements ClientModInitializer {
             try {
                 WorldCaptionManager.saveNow();
                 MusicPlayer.stopAndUnload();
+                ReplayPathScanner.clear();
                 if (seekTick >= 0) {
                     pendingOpenSeekTick = seekTick;
-                    pendingOpenSeekUntilMs = System.currentTimeMillis() + 30_000L;
+                    pendingOpenSeekUntilMs = System.currentTimeMillis() + 40_000L;
                 } else {
                     pendingOpenSeekTick = -1;
                     pendingOpenSeekUntilMs = 0L;
                 }
-                openReplayPathOnClient(replayPath);
+                boolean alreadyInWorld = mc.level != null
+                        || mc.getSingleplayerServer() != null
+                        || FlashbackBridge.isReplayOpen();
+                if (alreadyInWorld) {
+                    System.out.println("[mcsm-link] Disconnecting current replay cleanly before opening: " + replayPath);
+                    pendingReplayOpenPath = replayPath;
+                    pendingReplayOpenNotBeforeMs = System.currentTimeMillis() + 550L;
+                    pendingReplayOpenTimeoutMs = System.currentTimeMillis() + 20_000L;
+                    disconnectReplaySafely(mc);
+                } else {
+                    pendingReplayOpenPath = null;
+                    openReplayPathOnClient(replayPath);
+                }
             } catch (Throwable t) {
-                System.err.println("[mcsm-link] In-game replay switch failed: " + t);
+                System.err.println("[mcsm-link] Safe replay switch failed: " + t);
+                pendingReplayOpenPath = null;
             }
         });
+    }
+
+    private static void disconnectReplaySafely(Minecraft mc) {
+        try {
+            if (mc.level != null) {
+                // Cross-version safe: 1.21.5 has disconnect(), newer versions may have disconnect(Component)
+                boolean called = false;
+                try {
+                    mc.level.getClass().getMethod("disconnect").invoke(mc.level);
+                    called = true;
+                } catch (NoSuchMethodException ignored) {}
+                if (!called) {
+                    try {
+                        mc.level.getClass().getMethod("disconnect", net.minecraft.network.chat.Component.class)
+                                .invoke(mc.level, net.minecraft.network.chat.Component.literal("Switching replay"));
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            boolean disconnected = false;
+            try {
+                mc.getClass().getMethod("disconnect").invoke(mc);
+                disconnected = true;
+            } catch (NoSuchMethodException ignored) {}
+            if (!disconnected) {
+                try {
+                    mc.getClass().getMethod("disconnect", net.minecraft.client.gui.screens.Screen.class, boolean.class)
+                            .invoke(mc, new net.minecraft.client.gui.screens.TitleScreen(), false);
+                    disconnected = true;
+                } catch (NoSuchMethodException ignored) {}
+            }
+            if (!disconnected) {
+                try {
+                    mc.getClass().getMethod("disconnect", net.minecraft.client.gui.screens.Screen.class)
+                            .invoke(mc, new net.minecraft.client.gui.screens.TitleScreen());
+                } catch (Throwable ignored) {}
+            }
+            mc.setScreen(new net.minecraft.client.gui.screens.TitleScreen());
+        } catch (Throwable ignored) {}
     }
 
     private static void openReplayPathOnClient(Path replayPath) throws Exception {

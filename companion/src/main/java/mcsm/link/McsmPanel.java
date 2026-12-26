@@ -5725,21 +5725,47 @@ public final class McsmPanel {
         return out;
     }
 
-    private static void moveFreeCamera(double x, double y, double z, float yaw, float pitch) {
+    private static void sendReplayCommandSafe(String cmd) {
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-        if (mc == null || mc.player == null) return;
-        try {
-            if (mc.getCameraEntity() != mc.player) {
-                mc.setCameraEntity(mc.player);
-            }
-            mc.player.setPos(x, y, z);
-            mc.player.xo = x; mc.player.yo = y; mc.player.zo = z;
-            mc.player.setYRot(yaw);
-            mc.player.setXRot(pitch);
-            mc.player.setYHeadRot(yaw);
-            mc.player.yRotO = yaw;
-            mc.player.xRotO = pitch;
-        } catch (Throwable ignored) {}
+        if (mc == null || cmd == null || cmd.isBlank()) return;
+        mc.execute(() -> {
+            try {
+                if (mc.getConnection() != null) {
+                    mc.getConnection().sendCommand(cmd);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static void moveFreeCamera(double x, double y, double z, float yaw, float pitch) {
+        moveFreeCamera(x, y, z, yaw, pitch, false);
+    }
+
+    private static void moveFreeCamera(double x, double y, double z, float yaw, float pitch, boolean syncServerTp) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null) return;
+        mc.execute(() -> {
+            try {
+                if (mc.player == null) return;
+                if (mc.getCameraEntity() != null && mc.getCameraEntity() != mc.player) {
+                    if (mc.getConnection() != null) {
+                        mc.getConnection().sendCommand("spectate");
+                    }
+                    mc.setCameraEntity(mc.player);
+                }
+                mc.player.setPos(x, y, z);
+                mc.player.xo = x; mc.player.yo = y; mc.player.zo = z;
+                mc.player.setYRot(yaw);
+                mc.player.setXRot(pitch);
+                mc.player.setYHeadRot(yaw);
+                mc.player.yRotO = yaw;
+                mc.player.xRotO = pitch;
+                if (syncServerTp && mc.getConnection() != null) {
+                    mc.getConnection().sendCommand(String.format(Locale.ROOT,
+                            "tp @s %.2f %.2f %.2f %.1f %.1f", x, y, z, yaw, pitch));
+                }
+            } catch (Throwable ignored) {}
+        });
     }
 
     /** Computes [camX, camY, camZ, yawDeg, pitchDeg] that comfortably frames ALL points at once. */
@@ -5810,7 +5836,7 @@ public final class McsmPanel {
         }
         double[] cam = computeGroupFramingCamera(pts);
         if (cam == null) return;
-        moveFreeCamera(cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4]);
+        moveFreeCamera(cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4], true);
         if (dropKeyframe) {
             int tick = FlashbackBridge.currentTick();
             String err = FlashbackBridge.insertCameraKeyframeAt(tick, cam[0], cam[1], cam[2], (float) cam[3], (float) cam[4]);
@@ -5911,7 +5937,12 @@ public final class McsmPanel {
             if (isSpec) {
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Exit Spectate##prx_exit_spec")) {
-                    mc.setCameraEntity(mc.player);
+                    sendReplayCommandSafe("spectate");
+                    if (mc != null && mc.player != null) {
+                        mc.execute(() -> {
+                            try { if (mc.player != null) mc.setCameraEntity(mc.player); } catch (Throwable ignored) {}
+                        });
+                    }
                 }
             }
 
@@ -5932,12 +5963,12 @@ public final class McsmPanel {
                     autoFollowGroup = false;
                     java.util.List<double[]> one = java.util.Collections.singletonList(new double[]{p.getX(), p.getY(), p.getZ()});
                     double[] c = computeGroupFramingCamera(one);
-                    if (c != null) moveFreeCamera(c[0], c[1], c[2], (float) c[3], (float) c[4]);
+                    if (c != null) moveFreeCamera(c[0], c[1], c[2], (float) c[3], (float) c[4], true);
                 }
                 ImGuiBridge.sameLine();
                 if (ImGuiBridge.smallButton("Spectate##prx_sp_" + i)) {
                     autoFollowGroup = false;
-                    if (mc != null) mc.setCameraEntity(p);
+                    sendReplayCommandSafe("spectate " + p.getUUID());
                 }
             }
         }

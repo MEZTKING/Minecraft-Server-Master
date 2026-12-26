@@ -154,12 +154,17 @@ public final class ReplaySwitcher {
         ReplayEntry cur = currentEntry();
         if (cur == null || cur.startEpochMs <= 0L) return Collections.emptyList();
         long curRealMs = cur.startEpochMs + Math.max(0, currentTick) * 50L;
+        String curPlLow = cur.player != null ? cur.player.trim().toLowerCase(Locale.ROOT) : "";
+        java.util.Set<String> seenPlayers = new java.util.HashSet<>();
+        if (!curPlLow.isEmpty()) seenPlayers.add(curPlLow);
         List<PovMatch> out = new ArrayList<>();
         for (ReplayEntry e : all()) {
             if (e.path.equals(cur.path)) continue;
             if (cur.uuid != null && !cur.uuid.isBlank() && cur.uuid.equalsIgnoreCase(e.uuid)) continue;
             if (e.startEpochMs <= 0L || e.endEpochMs <= e.startEpochMs) continue;
             if (curRealMs >= e.startEpochMs && curRealMs <= e.endEpochMs) {
+                String plLow = e.player != null ? e.player.trim().toLowerCase(Locale.ROOT) : "";
+                if (!plLow.isEmpty() && !seenPlayers.add(plLow)) continue; // skip duplicate watch copies of same POV!
                 int targetTick = (int) Math.max(0L, Math.min(e.totalTicks - 1L, (curRealMs - e.startEpochMs) / 50L));
                 String who = !e.player.isEmpty() ? e.player : shortLabel(e.name, 16);
                 out.add(new PovMatch(e, targetTick, who));
