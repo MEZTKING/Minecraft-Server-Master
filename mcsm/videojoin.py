@@ -80,7 +80,8 @@ def ordered(paths: list[str]) -> list[str]:
 
 def _streams(probe: str, path: str) -> dict:
     out = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate",
-                          "-of", "json", path], capture_output=True, text=True, timeout=60, check=True).stdout
+                          "-of", "json", path], capture_output=True, text=True, timeout=60, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     info = {"audio": False}
     for st in json.loads(out).get("streams", []):
         if st.get("codec_type") == "video" and "video" not in info:
@@ -193,7 +194,8 @@ def join(paths: list[str], out: str, music: str | None = None, music_start: floa
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             for v in p["order"]:
                 fh.write("file '" + os.path.abspath(v).replace("\\", "/").replace("'", "'\\''") + "'\n")
-        res = subprocess.run(command(p, out, music, music_start, lst), capture_output=True, text=True)
+        res = subprocess.run(command(p, out, music, music_start, lst), capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if res.returncode != 0:
             raise ValueError("ffmpeg failed: " + (res.stderr.strip().splitlines() or ["unknown error"])[-1])
     finally:
@@ -367,7 +369,8 @@ def render_montage(clips: list[dict], out: str, songs: list[dict] | None = None,
         "-movflags", "+faststart",
         out_abs,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if res.returncode != 0:
         raise ValueError("ffmpeg montage render failed: " + (res.stderr.strip().splitlines() or ["unknown error"])[-1])
     say(f"Done: {out_abs}")

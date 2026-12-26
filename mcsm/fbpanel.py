@@ -207,7 +207,8 @@ def _ensure_pcm_wav(song_path: str, flashback_dir: str) -> tuple[str, float | No
         part = wav_dst + ".part.wav"
         cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
                "-ac", "2", "-ar", "44100", "-sample_fmt", "s16", part]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if res.returncode != 0 or not os.path.isfile(part):
             if os.path.exists(part):
                 os.remove(part)
@@ -437,7 +438,8 @@ def measure_media_loudness(path: str, *, offset: float = 0.0, clip_length: float
         cmd += ["-t", f"{float(clip_length):.2f}"]
     cmd += ["-i", os.path.abspath(path), "-vn", "-af", "volumedetect", "-f", "null", "-"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         stderr = proc.stderr or ""
         mm = _RE_MEAN_VOL.search(stderr)
         mp = _RE_MAX_VOL.search(stderr)

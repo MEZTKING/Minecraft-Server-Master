@@ -117,7 +117,8 @@ def song_copy(song: str, offset: float, music_dir: str, music: dict | None = Non
         part = dst + ".part.ogg"
         r = subprocess.run([ff, "-v", "error", "-y", "-ss", f"{max(0.0, offset):.3f}", "-i", song, "-vn",
                             *(["-af", ",".join(filters)] if filters else []),
-                            "-c:a", "libvorbis", "-q:a", "6", part], capture_output=True, text=True)
+                            "-c:a", "libvorbis", "-q:a", "6", part], capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0:
             if os.path.exists(part):
                 os.remove(part)

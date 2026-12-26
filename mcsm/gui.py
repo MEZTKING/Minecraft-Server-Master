@@ -1145,9 +1145,10 @@ class App(ttk.Frame):
         return None
 
     def _fit_popup_window(self, win: tk.Toplevel) -> None:
-        """Auto-fit, comfortably size, clamp to screen, and center any popup window cleanly."""
+        """Auto-fit, comfortably size, clamp to screen, and center any popup window cleanly (before paint)."""
         try:
-            if not win.winfo_exists() or win.overrideredirect() or getattr(win, "_mcsm_fitted", False):
+            if (not win.winfo_exists() or win.winfo_class() != "Toplevel"
+                    or win.overrideredirect() or getattr(win, "_mcsm_fitted", False)):
                 return
             win._mcsm_fitted = True
             win.update_idletasks()
@@ -1155,16 +1156,24 @@ class App(ttk.Frame):
             sh = max(720, win.winfo_screenheight())
             max_w = int(sw * 0.94)
             max_h = int(sh * 0.90)
-            cur_w = max(win.winfo_width(), win.winfo_reqwidth())
-            cur_h = max(win.winfo_height(), win.winfo_reqheight())
-            # Give cramped popups comfortable breathing room while clamping strictly inside monitor bounds
-            if cur_w < win.winfo_reqwidth() + 20:
-                cur_w = win.winfo_reqwidth() + 28
-            if cur_h < win.winfo_reqheight() + 18:
-                cur_h = win.winfo_reqheight() + 24
+            # Respect any explicit geometry WxH even while the window is withdrawn (before first paint)
+            g_w, g_h = 0, 0
+            try:
+                gm = re.match(r"^(\d+)x(\d+)", str(win.geometry() or ""))
+                if gm:
+                    g_w, g_h = int(gm.group(1)), int(gm.group(2))
+            except Exception:
+                pass
+            req_w = win.winfo_reqwidth()
+            req_h = win.winfo_reqheight()
+            cur_w = max(g_w, win.winfo_width() if win.winfo_width() > 50 else 0, req_w)
+            cur_h = max(g_h, win.winfo_height() if win.winfo_height() > 50 else 0, req_h)
+            if cur_w < req_w + 18:
+                cur_w = req_w + 24
+            if cur_h < req_h + 16:
+                cur_h = req_h + 22
             w = max(360, min(max_w, cur_w))
             h = max(200, min(max_h, cur_h))
-            # Center cleanly over parent window (clamped strictly above Windows taskbar)
             try:
                 px = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
                 py = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 2
@@ -1174,7 +1183,6 @@ class App(ttk.Frame):
             x = max(12, min(sw - w - 12, px))
             y = max(10, min(sh - h - 46, py))
             win.geometry(f"{w}x{h}+{x}+{y}")
-            # Ensure minsize never exceeds the fitted screen-safe size
             try:
                 mw, mh = win.minsize()
                 if mw > w or mh > h:
@@ -1191,12 +1199,13 @@ class App(ttk.Frame):
 
     def _on_toplevel_map(self, ev) -> None:
         w = getattr(ev, "widget", None)
-        if w is not None and isinstance(w, tk.Toplevel) and not w.overrideredirect():
+        if (w is not None and isinstance(w, tk.Toplevel)
+                and w.winfo_class() == "Toplevel" and not w.overrideredirect()):
             if getattr(self, "dark_mode", False) and not getattr(w, "_mcsm_styled_dark", False):
                 w._mcsm_styled_dark = True
                 self._style_toplevel(w)
-            if not getattr(w, "_mcsm_fitted", False):
-                w.after(10, lambda win=w: self._fit_popup_window(win))
+            elif not getattr(w, "_mcsm_fitted", False):
+                self._fit_popup_window(w)
 
     def _toggle_dark_mode(self) -> None:
         self._apply_theme(not getattr(self, "dark_mode", False), save=True)
@@ -1363,6 +1372,8 @@ class App(ttk.Frame):
                 walk(c)
 
         walk(win)
+        if isinstance(win, tk.Toplevel) and not getattr(win, "_mcsm_fitted", False):
+            self._fit_popup_window(win)
 
     def _show_guide(self) -> None:
         """Open a clean, scrollable Workflow & Hotkeys cheat-sheet window."""
@@ -2211,6 +2222,7 @@ class App(ttk.Frame):
         from . import charts
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         win.title("📊 Server Analytics Dashboard (2025 vs 2026)")
         sw = max(1200, win.winfo_screenwidth())
         sh = max(760, win.winfo_screenheight())
@@ -2257,7 +2269,8 @@ class App(ttk.Frame):
 
         cv.bind("<Configure>", _on_resize)
         self._style_toplevel(win)
-        win.after(60, _draw)
+        win.deiconify()
+        win.after(40, _draw)
 
     def _scrollable(self, nb) -> tuple[ttk.Frame, ttk.Frame]:
         """A tab whose content scrolls vertically when the window is too short."""
@@ -7627,6 +7640,7 @@ class App(ttk.Frame):
         builds: list[dict] = bc.load_builds(world_dir)
 
         win = tk.Toplevel(self)
+        win.withdraw()
         win.title("🏰 Fixed-Camera Base & Big Build Timelapse Studio")
         win.geometry("1260x820")
         win.minsize(1060, 700)
@@ -8604,6 +8618,7 @@ class App(ttk.Frame):
 
         self._style_toplevel(win)
         _refresh_build_tree(0)
+        win.deiconify()
 
     def _vid_convert_mcpr_dialog(self) -> None:
         """Convert (and optionally trim or split) any 1.21.5 ReplayMod .mcpr into native Flashback 1.21.5 Safe Copies."""
