@@ -1056,6 +1056,45 @@ public final class FlashbackBridge {
      * Inserts a constructed Flashback {@code Keyframe} onto the matching track (auto-creating
      * the track if none exists yet), registering it with Flashback's Undo/Redo history.
      */
+    /** Locates the on-disk {@code .zip} file of the currently open replay by sidecar file hint or UUID scan. */
+    public static Path findReplayZipForUuid(String uuid, String fileHint) {
+        Path replaysDir = flashbackDataDir().resolve("replays");
+        if (!Files.isDirectory(replaysDir)) return null;
+        if (fileHint != null && !fileHint.isBlank()) {
+            Path direct = replaysDir.resolve(fileHint);
+            if (Files.isRegularFile(direct)) return direct;
+        }
+        if (uuid == null || uuid.isBlank()) return null;
+        try (var stream = Files.list(replaysDir)) {
+            for (Path p : stream.toList()) {
+                if (!Files.isRegularFile(p) || !p.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+                    continue;
+                }
+                try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(p.toFile())) {
+                    java.util.zip.ZipEntry ze = zf.getEntry("metadata.json");
+                    if (ze == null) continue;
+                    String txt = new String(zf.getInputStream(ze).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    if (txt.contains(uuid)) return p;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** Inserts a native Flashback {@code CameraKeyframe} at an exact 3D position + yaw/pitch. */
+    public static String insertCameraKeyframeAt(int tick, double x, double y, double z, float yaw, float pitch) {
+        try {
+            Class<?> camCls = Class.forName("com.moulberry.flashback.keyframe.impl.CameraKeyframe");
+            Class<?> vecCls = Class.forName("org.joml.Vector3d");
+            Object vec = vecCls.getConstructor(double.class, double.class, double.class).newInstance(x, y, z);
+            Object kf = camCls.getConstructor(vecCls, float.class, float.class, float.class)
+                    .newInstance(vec, yaw, pitch, 0.0f);
+            return insertKeyframeOnTrack("CameraKeyframeType", Math.max(0, tick), kf);
+        } catch (Throwable t) {
+            return "Could not add camera keyframe: " + t.getMessage();
+        }
+    }
+
     @SuppressWarnings("unchecked")
     public static String insertKeyframeOnTrack(String typeSimpleName, int tick, Object keyframe) {
         ensureResolved();

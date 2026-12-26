@@ -243,6 +243,7 @@ def convert_mcpr_to_flashback(
     source_player: str = "",
     max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
     progress: Callable[[int, int], None] | None = None,
+    say: Callable[[str], None] | None = None,
 ) -> dict:
     """Convert a ReplayMod ``.mcpr`` into a native Flashback ``.zip`` replay.
 
@@ -437,6 +438,8 @@ def convert_mcpr_to_flashback(
         with zipfile.ZipFile(src_mcpr, "r") as zin:
             tmcpr_info = zin.getinfo("recording.tmcpr")
             total_bytes = max(1, int(tmcpr_info.file_size or 1))
+            src_label = os.path.basename(src_mcpr)
+            prog_mod.report(0, 1000, f"Loading {src_label} ({total_bytes / (1024 * 1024):.0f} MB)…")
             names = set(zin.namelist())
             for preserve in ("server_replay_meta.json", "server_replay_packs.json"):
                 if preserve in names:
@@ -472,7 +475,16 @@ def convert_mcpr_to_flashback(
 
                         if bytes_read >= next_prog:
                             prog_mod.check()
-                            next_prog = bytes_read + 2 * 1024 * 1024
+                            next_prog = bytes_read + 1 * 1024 * 1024
+                            frac = min(1.0, bytes_read / float(total_bytes))
+                            mm, ss = divmod(int(current_tick // 20), 60)
+                            prog_mod.report(
+                                int(frac * 850),
+                                1000,
+                                f"Converting {src_label}: {int(frac * 100)}% "
+                                f"({bytes_read / (1024 * 1024):.0f}/{total_bytes / (1024 * 1024):.0f} MB) · "
+                                f"Chunk {chunk_idx + 1} · {mm}:{ss:02d}",
+                            )
                             if progress:
                                 try:
                                     progress(min(bytes_read, total_bytes), total_bytes)
@@ -528,7 +540,20 @@ def convert_mcpr_to_flashback(
                                 # Roll over to a fresh Flashback chunk whenever current chunk hits ~256 MiB!
                                 if chunk_data_bytes >= max_chunk_bytes and (current_tick - chunk_start_tick) >= 1:
                                     dfh.close()
-                                    _write_chunk_file(chunk_idx, snap_buf, data_tmp, current_tick - chunk_start_tick)
+                                    c_mb = chunk_data_bytes / (1024 * 1024)
+                                    c_dur = current_tick - chunk_start_tick
+                                    frac = min(1.0, bytes_read / float(total_bytes))
+                                    prog_mod.report(
+                                        int(frac * 850),
+                                        1000,
+                                        f"Splitting chunk c{chunk_idx}.flashback ({c_mb:.0f} MB, {c_dur:,} ticks) · rebuilding seek snapshot…",
+                                    )
+                                    if say:
+                                        try:
+                                            say(f"  [Split] Wrote c{chunk_idx}.flashback ({c_mb:.1f} MB, {c_dur:,} ticks) -> starting chunk c{chunk_idx + 1}.flashback…")
+                                        except Exception:
+                                            pass
+                                    _write_chunk_file(chunk_idx, snap_buf, data_tmp, c_dur)
                                     chunk_idx += 1
                                     chunk_start_tick = current_tick
                                     chunk_data_bytes = 0
@@ -830,6 +855,13 @@ def convert_mcpr_to_flashback(
                 fh.write(raw)
 
         # Pack into dst_zip using 7-Zip (or ZIP64 fallback)
+        n_chunks = len(chunks_meta)
+        prog_mod.report(880, 1000, f"Packing {n_chunks} chunk(s) into {os.path.basename(dst_zip)}…")
+        if say:
+            try:
+                say(f"  [Pack] Packing {n_chunks} chunk(s) ({total_ticks:,} ticks) into {os.path.basename(dst_zip)}…")
+            except Exception:
+                pass
         os.makedirs(os.path.dirname(os.path.abspath(dst_zip)), exist_ok=True)
         part_zip = dst_zip + ".part"
         if os.path.exists(part_zip):
@@ -839,6 +871,7 @@ def convert_mcpr_to_flashback(
                 pass
         engine = ziputil.create_zip(stage, part_zip)
         os.replace(part_zip, dst_zip)
+        prog_mod.report(1000, 1000, f"Converted {src_label} ({n_chunks} chunk(s))")
 
         if progress:
             try:

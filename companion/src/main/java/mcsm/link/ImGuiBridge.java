@@ -67,6 +67,9 @@ public final class ImGuiBridge {
     private static Method mIoKeyShift;
     private static Method mIoKeyAlt;
     private static Method mIoWantTextInput;
+    private static Method mIoDisplaySizeX;
+    private static Method mIoDisplaySizeY;
+    private static Method mGetBackgroundDrawList;
 
     private ImGuiBridge() {}
 
@@ -136,6 +139,13 @@ public final class ImGuiBridge {
                     mIoKeyShift = cIO.getMethod("getKeyShift");
                     mIoKeyAlt = cIO.getMethod("getKeyAlt");
                     mIoWantTextInput = cIO.getMethod("getWantTextInput");
+                    try {
+                        mIoDisplaySizeX = cIO.getMethod("getDisplaySizeX");
+                        mIoDisplaySizeY = cIO.getMethod("getDisplaySizeY");
+                    } catch (Throwable ignored) {}
+                    try {
+                        mGetBackgroundDrawList = cImGui.getMethod("getBackgroundDrawList");
+                    } catch (Throwable ignored) {}
                 } catch (Throwable ignored) {}
 
                 ready = true;
@@ -310,6 +320,27 @@ public final class ImGuiBridge {
 
     public static boolean isKeyPressed(int key) {
         return mIsKeyPressed != null && callBool(mIsKeyPressed, key, false);
+    }
+
+    public static Object getBackgroundDrawList() {
+        if (mGetBackgroundDrawList == null) return null;
+        try { return mGetBackgroundDrawList.invoke(null); } catch (Throwable ignored) { return null; }
+    }
+
+    public static float getDisplayWidth() {
+        if (mGetIO == null || mIoDisplaySizeX == null) return 0f;
+        try {
+            Object io = mGetIO.invoke(null);
+            return io == null ? 0f : (float) mIoDisplaySizeX.invoke(io);
+        } catch (Throwable ignored) { return 0f; }
+    }
+
+    public static float getDisplayHeight() {
+        if (mGetIO == null || mIoDisplaySizeY == null) return 0f;
+        try {
+            Object io = mGetIO.invoke(null);
+            return io == null ? 0f : (float) mIoDisplaySizeY.invoke(io);
+        } catch (Throwable ignored) { return 0f; }
     }
 
     private static boolean ioFlag(Method m) {

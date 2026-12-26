@@ -1360,6 +1360,7 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "added_at": added_at,
                 "captions": len(doc.get("captions") or []),
                 "markers": len(doc.get("markers") or []),
+                "cuts": len(doc.get("cuts") or []),
                 "groups": len(doc.get("groups") or []),
                 "events": len(doc.get("events") or []),
                 "moments": len(doc.get("moments") or []),
@@ -1369,6 +1370,10 @@ def list_panels(flashback_dirs: list[dict] | list[str] | None = None, data: m.Se
                 "status": status_txt,
                 "exported_file": exported_file,
                 "updated_at": mtime_iso,
+                "matched_replay_path": matched_r.path if matched_r is not None else "",
+                "source_mcpr": mcpr_src,
+                "original_uuid": str(orig_uid or ""),
+                "mcsm_trimmed_end_sec": meta.get("mcsm_trimmed_end_sec"),
                 **ed_sum,
             })
 
@@ -2547,13 +2552,15 @@ def split_mcpr_to_flashback_parts(
                 fbm.FlashbackMarker(t_b, f"■ {part_label} End", hl.END_COLOUR),
             ]
 
-        say(f"Converting .mcpr → Flashback 1.21.5: {shown}…")
+        part_tag = f"Part {idx}/{len(ranges_sec)} · " if len(ranges_sec) > 1 else ""
+        say(f"Converting .mcpr → Flashback 1.21.5: {part_tag}{shown}…")
         res = m2f.convert_mcpr_to_flashback(
             src_mcpr, dst,
             display_name=shown,
             markers=marks,
             max_end_sec=max_end,
             source_player=source_player,
+            say=say,
         )
 
         uid = res["uuid"]

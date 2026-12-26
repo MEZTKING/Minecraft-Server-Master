@@ -112,6 +112,16 @@ public final class McsmPanel {
     private static String editingCutId = "";
     private static String cutStatusMsg = "";
     private static boolean cutStatusIsError = false;
+
+    // 3D Player Path Tracing & In-Game Smart Area Timelapse state
+    private static boolean showPathTraceOpts = false;
+    private static boolean areaSet = false;
+    private static double areaCx = 0.0, areaCy = 70.0, areaCz = 0.0;
+    private static double areaRadius = 55.0;
+    private static double areaSpeed = 15.0;
+    private static double areaMinGapSec = 10.0;
+    private static String areaPlayerFilter = "Any";
+    private static String areaAutoAppliedUuid = "";
     private static Object npTitleImStr = null;
     private static Object npArtistImStr = null;
     private static Object npHeaderImStr = null;
@@ -248,6 +258,9 @@ public final class McsmPanel {
                 preloadedWavsUuid = "";
                 cutInTick = -1;
                 cutOutTick = -1;
+                areaAutoAppliedUuid = "";
+                ReplayPathScanner.clear();
+                PlayerPathOverlay.setAreaRing(false, 0, 70, 0, 55);
                 ExportCutWarmup.tickLiveChunkPrewarm(false);
                 ReplaySoundSync.tick(false);
                 return;
@@ -290,6 +303,13 @@ public final class McsmPanel {
                     camKeyToast = "Auto-enabled 1x Export Music Preview (timelapses/cuts detected)";
                     camKeyToastUntilMs = System.currentTimeMillis() + 3600L;
                 }
+            }
+
+            // 3) Auto-apply Desktop Smart Area Timelapse plan on first open (timelapses + overhead camera!)
+            if (!curUid.isEmpty() && !curUid.equals(areaAutoAppliedUuid) && !exportingNow
+                    && doc != null && doc.pending_area_timelapse != null) {
+                areaAutoAppliedUuid = curUid;
+                applyPendingAreaTimelapse(doc);
             }
 
             double tick = FlashbackBridge.partialTick();
@@ -602,7 +622,32 @@ public final class McsmPanel {
             ImGuiBridge.textColored(1.0f, 0.55f, 0.55f, 1.0f, "-" + fmtSec(remSec));
         }
 
+        // Real-world 3D Player Path Tracing toggle (preview-only; NEVER visible in exported video!)
+        ImGuiBridge.sameLine();
+        boolean ptOn = PlayerPathOverlay.isEnabled();
+        if (ImGuiBridge.smallButton((ptOn ? "[Path Trace: ON]" : "Path Trace: OFF") + "##hdr_pt")) {
+            PlayerPathOverlay.setEnabled(!ptOn);
+            if (PlayerPathOverlay.isEnabled()) {
+                ReplayPathScanner.ensureScannedAsync(FlashbackBridge.currentReplayUuid(), doc != null ? doc.file : "");
+            }
+            camKeyToast = PlayerPathOverlay.isEnabled()
+                    ? "3D Player Path Tracing ON (preview-only — NEVER visible in exported video!)"
+                    : "3D Player Path Tracing OFF";
+            camKeyToastUntilMs = System.currentTimeMillis() + 2800L;
+        }
+        ImGuiBridge.tooltip("Shows every player's real-time FUTURE & PAST 3D paths in the world so you know where they're about to go. Preview-only (never exported!).");
+        ImGuiBridge.sameLine();
+        if (ImGuiBridge.smallButton((showPathTraceOpts ? "[Paths]" : "Paths") + "##hdr_pt_opts")) {
+            showPathTraceOpts = !showPathTraceOpts;
+            if (showPathTraceOpts) {
+                ReplayPathScanner.ensureScannedAsync(FlashbackBridge.currentReplayUuid(), doc != null ? doc.file : "");
+            }
+        }
+
         drawReplaySwitcherRow();
+        if (showPathTraceOpts) {
+            drawPathTraceOptions(doc);
+        }
         if (showCutStudio) {
             drawCutStudio(doc);
         }
@@ -4710,6 +4755,9 @@ public final class McsmPanel {
                     "No timelapses yet — mark Start & End anywhere to add 1 or multiple timelapses in this clip!");
         }
 
+        // --- SMART BUILDING / AREA TIMELAPSE (AUTO-SKIP BREAKS) ---
+        drawInGameAreaTimelapseSection(doc);
+
         ExportHelper.Config ecfg = ExportHelper.loadConfig();
         // Live 1.0x Export Preview toggle + exact Song-End tick locator across all timelapses!
         boolean hasSongs = doc != null && doc.songs != null && !doc.songs.isEmpty();
@@ -5591,6 +5639,224 @@ public final class McsmPanel {
 
     public static int getPendingCutInTick() {
         return cutInTick;
+    }
+
+    private static void drawPathTraceOptions(SidecarData.PanelDoc doc) {
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.35f, 0.95f, 1.0f, 1.0f,
+                "3D PLAYER PATH TRACING (PREVIEW-ONLY · NEVER EXPORTED)");
+        String st = ReplayPathScanner.getStatusText();
+        if (!st.isEmpty()) {
+            ImGuiBridge.sameLine();
+            ImGuiBridge.textColored(0.70f, 0.80f, 0.90f, 1.0f, "  [" + st + "]");
+        }
+        ImGuiBridge.text("Future lookahead:");
+        int[] fOpts = {15, 30, 60, 120, 600};
+        String[] fLbls = {"15s", "30s", "60s", "2m", "10m"};
+        for (int i = 0; i < fOpts.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = PlayerPathOverlay.getFutureSec() == fOpts[i];
+            if (ImGuiBridge.smallButton((sel ? "[" + fLbls[i] + "]" : fLbls[i]) + "##pt_fut_" + i)) {
+                PlayerPathOverlay.setFutureSec(fOpts[i]);
+            }
+        }
+        ImGuiBridge.text("Past trail:");
+        int[] pOpts = {0, 10, 30};
+        String[] pLbls = {"Off", "10s", "30s"};
+        for (int i = 0; i < pOpts.length; i++) {
+            ImGuiBridge.sameLine();
+            boolean sel = PlayerPathOverlay.getPastSec() == pOpts[i];
+            if (ImGuiBridge.smallButton((sel ? "[" + pLbls[i] + "]" : pLbls[i]) + "##pt_past_" + i)) {
+                PlayerPathOverlay.setPastSec(pOpts[i]);
+            }
+        }
+        java.util.List<ReplayPathScanner.PlayerTrack> trs = ReplayPathScanner.getTracks();
+        if (!trs.isEmpty()) {
+            ImGuiBridge.text("Players:");
+            for (int i = 0; i < trs.size(); i++) {
+                ReplayPathScanner.PlayerTrack tr = trs.get(i);
+                ImGuiBridge.sameLine();
+                boolean shown = !PlayerPathOverlay.isPlayerHidden(tr.name);
+                if (ImGuiBridge.smallButton((shown ? "[" + tr.name + "]" : tr.name) + "##pt_pl_" + i)) {
+                    PlayerPathOverlay.togglePlayerHidden(tr.name);
+                }
+            }
+        }
+        ImGuiBridge.separator();
+    }
+
+    private static void drawInGameAreaTimelapseSection(SidecarData.PanelDoc doc) {
+        ImGuiBridge.separator();
+        ImGuiBridge.textColored(0.45f, 0.92f, 1.0f, 1.0f, "SMART AREA TIMELAPSE (AUTO-SKIP BREAKS)");
+        if (ImGuiBridge.smallButton("Set Area = Here##at_here")) {
+            double[] pose = PlayerPathOverlay.readCameraPose(net.minecraft.client.Minecraft.getInstance());
+            if (pose != null) {
+                areaCx = Math.round(pose[0] * 10.0) / 10.0;
+                areaCy = Math.round(pose[1] * 10.0) / 10.0;
+                areaCz = Math.round(pose[2] * 10.0) / 10.0;
+                areaSet = true;
+                PlayerPathOverlay.setAreaRing(true, areaCx, areaCy, areaCz, areaRadius);
+                ReplayPathScanner.ensureScannedAsync(FlashbackBridge.currentReplayUuid(), doc != null ? doc.file : "");
+                tlStatusIsError = false;
+                tlStatusMsg = String.format(Locale.ROOT, "Area center set @ (%.0f, %.0f, %.0f) r=%.0f — scanning player paths!",
+                        areaCx, areaCy, areaCz, areaRadius);
+            }
+        }
+        ImGuiBridge.sameLine();
+        if (areaSet) {
+            ImGuiBridge.text(String.format(Locale.ROOT, "(%.0f, %.0f, %.0f)", areaCx, areaCy, areaCz));
+            ImGuiBridge.sameLine();
+            boolean ringOn = PlayerPathOverlay.isAreaRingShown();
+            if (ImGuiBridge.smallButton((ringOn ? "[Hide 3D Ring]" : "Show 3D Ring") + "##at_ring")) {
+                PlayerPathOverlay.setAreaRing(!ringOn, areaCx, areaCy, areaCz, areaRadius);
+            }
+        } else {
+            ImGuiBridge.textColored(0.68f, 0.72f, 0.78f, 1.0f, "Fly to a build & click 'Set Area = Here'");
+        }
+        if (areaSet) {
+            ImGuiBridge.text("Radius:");
+            double[] rOpts = {32.0, 55.0, 80.0, 120.0};
+            for (int i = 0; i < rOpts.length; i++) {
+                ImGuiBridge.sameLine();
+                boolean sel = Math.abs(areaRadius - rOpts[i]) < 1.0;
+                if (ImGuiBridge.smallButton((sel ? "[" + (int) rOpts[i] + "b]" : ((int) rOpts[i] + "b")) + "##at_r_" + i)) {
+                    areaRadius = rOpts[i];
+                    if (PlayerPathOverlay.isAreaRingShown()) {
+                        PlayerPathOverlay.setAreaRing(true, areaCx, areaCy, areaCz, areaRadius);
+                    }
+                }
+            }
+            ImGuiBridge.sameLine();
+            ImGuiBridge.text(" Speed:");
+            double[] sOpts = {8.0, 15.0, 25.0, 40.0};
+            for (int i = 0; i < sOpts.length; i++) {
+                ImGuiBridge.sameLine();
+                boolean sel = Math.abs(areaSpeed - sOpts[i]) < 0.5;
+                if (ImGuiBridge.smallButton((sel ? "[" + (int) sOpts[i] + "x]" : ((int) sOpts[i] + "x")) + "##at_s_" + i)) {
+                    areaSpeed = sOpts[i];
+                }
+            }
+            java.util.List<ReplayPathScanner.PlayerTrack> trs = ReplayPathScanner.getTracks();
+            if (!trs.isEmpty()) {
+                ImGuiBridge.text("Builder:");
+                ImGuiBridge.sameLine();
+                if (ImGuiBridge.smallButton(("Any".equals(areaPlayerFilter) ? "[Any]" : "Any") + "##at_p_any")) {
+                    areaPlayerFilter = "Any";
+                }
+                for (int i = 0; i < trs.size(); i++) {
+                    String pn = trs.get(i).name;
+                    ImGuiBridge.sameLine();
+                    if (ImGuiBridge.smallButton((pn.equals(areaPlayerFilter) ? "[" + pn + "]" : pn) + "##at_p_" + i)) {
+                        areaPlayerFilter = pn;
+                    }
+                }
+            } else {
+                ImGuiBridge.textColored(0.95f, 0.85f, 0.45f, 1.0f, "  " + ReplayPathScanner.getStatusText());
+            }
+            if (ImGuiBridge.button("Build Area Timelapse (Auto-Skip Breaks)##at_build")) {
+                if (trs.isEmpty()) {
+                    ReplayPathScanner.ensureScannedAsync(FlashbackBridge.currentReplayUuid(), doc != null ? doc.file : "");
+                    tlStatusIsError = true;
+                    tlStatusMsg = "Still scanning player paths — click again in a second once Ready!";
+                } else {
+                    java.util.List<int[]> wins = ReplayPathScanner.computeAreaWindows(
+                            areaCx, areaCz, areaRadius, areaPlayerFilter, areaMinGapSec);
+                    if (wins.isEmpty()) {
+                        tlStatusIsError = true;
+                        tlStatusMsg = String.format(Locale.ROOT, "No player entered radius %.0fb of (%.0f, %.0f)!", areaRadius, areaCx, areaCz);
+                    } else {
+                        WorldCaptionManager.pushUndo("Build Smart Area Timelapse");
+                        if (doc.cuts == null) doc.cuts = new java.util.ArrayList<>();
+                        doc.cuts.clear();
+                        int totT = Math.max(1, FlashbackBridge.totalTicks());
+                        int cursor = 0;
+                        for (int[] w : wins) {
+                            if (w[0] - cursor >= 20) {
+                                SidecarData.CutSpan cs = new SidecarData.CutSpan();
+                                cs.start_tick = cursor; cs.end_tick = w[0]; cs.enabled = true; cs.label = "Away break";
+                                cs.normalize();
+                                doc.cuts.add(cs);
+                            }
+                            cursor = Math.max(cursor, w[1]);
+                        }
+                        if (totT - cursor >= 20) {
+                            SidecarData.CutSpan cs = new SidecarData.CutSpan();
+                            cs.start_tick = cursor; cs.end_tick = totT; cs.enabled = true; cs.label = "Away tail";
+                            cs.normalize();
+                            doc.cuts.add(cs);
+                        }
+                        int addedTl = 0;
+                        double totOut = 0.0;
+                        for (int[] w : wins) {
+                            double spanSec = Math.max(1.0, (w[1] - w[0]) / 20.0);
+                            double outSec = Math.max(1.0, Math.round((spanSec / areaSpeed) * 10.0) / 10.0);
+                            double soft = (tlSoftRampSec > 0.05 && outSec >= 5.0) ? tlSoftRampSec : 0.0;
+                            String err = FlashbackBridge.addTimelapseSpan(w[0], w[1], outSec,
+                                    tlSoftStart ? soft : 0.0, tlSoftEnd ? soft : 0.0);
+                            if (err.isEmpty()) { addedTl++; totOut += outSec; }
+                        }
+                        WorldCaptionManager.saveNow();
+                        TimelineMusicOverlay.invalidateDurationCache(null);
+                        live1xLastModCount = Integer.MIN_VALUE;
+                        tlStatusIsError = false;
+                        tlStatusMsg = String.format(Locale.ROOT,
+                                "Area Timelapse ready! %d build window(s) @ %.0fx (~%.0fs output), %d away break(s) auto-cut!",
+                                addedTl, areaSpeed, totOut, doc.cuts.size());
+                        camKeyToast = tlStatusMsg;
+                        camKeyToastUntilMs = System.currentTimeMillis() + 4000L;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void applyPendingAreaTimelapse(SidecarData.PanelDoc doc) {
+        SidecarData.PendingAreaTimelapse plan = doc.pending_area_timelapse;
+        if (plan == null) return;
+        int addedTl = 0;
+        if (plan.spans != null) {
+            for (SidecarData.AreaTimelapseSpan sp : plan.spans) {
+                if (sp == null || sp.end_tick <= sp.start_tick + 10) continue;
+                String err = FlashbackBridge.addTimelapseSpan(
+                        sp.start_tick, sp.end_tick, Math.max(1.0, sp.output_sec), sp.soft_sec, sp.soft_sec);
+                if (err.isEmpty()) addedTl++;
+            }
+        }
+        // Optional overhead framing camera keyframe(s) pointing directly at (center_x, center_y, center_z)
+        if (!"none".equalsIgnoreCase(plan.cam_mode) && plan.spans != null && !plan.spans.isEmpty()) {
+            int firstTick = plan.spans.get(0).start_tick;
+            int lastTick = plan.spans.get(plan.spans.size() - 1).end_tick;
+            double dist = Math.max(12.0, plan.cam_dist);
+            double dy = Math.max(8.0, plan.cam_height);
+            double x1 = plan.center_x + dist * 0.707;
+            double y1 = plan.center_y + dy;
+            double z1 = plan.center_z + dist * 0.707;
+            float[] yp1 = lookAtYawPitch(x1, y1, z1, plan.center_x, plan.center_y + 2.0, plan.center_z);
+            FlashbackBridge.insertCameraKeyframeAt(firstTick, x1, y1, z1, yp1[0], yp1[1]);
+            if ("pan".equalsIgnoreCase(plan.cam_mode) && lastTick > firstTick + 20) {
+                double x2 = plan.center_x - dist * 0.707;
+                double z2 = plan.center_z + dist * 0.707;
+                float[] yp2 = lookAtYawPitch(x2, y1, z2, plan.center_x, plan.center_y + 2.0, plan.center_z);
+                FlashbackBridge.insertCameraKeyframeAt(lastTick, x2, y1, z2, yp2[0], yp2[1]);
+            }
+        }
+        areaCx = plan.center_x; areaCy = plan.center_y; areaCz = plan.center_z;
+        areaRadius = plan.radius; areaSet = true;
+        doc.pending_area_timelapse = null;
+        WorldCaptionManager.saveNow();
+        TimelineMusicOverlay.invalidateDurationCache(null);
+        camKeyToast = String.format(Locale.ROOT,
+                "Auto-applied Smart Area Timelapse: %d build window(s) + %d away break(s) cut!",
+                addedTl, doc.cuts != null ? doc.cuts.size() : 0);
+        camKeyToastUntilMs = System.currentTimeMillis() + 5000L;
+    }
+
+    private static float[] lookAtYawPitch(double fx, double fy, double fz, double tx, double ty, double tz) {
+        double dx = tx - fx, dy = ty - fy, dz = tz - fz;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = (float) Math.toDegrees(-Math.atan2(dy, Math.max(1e-5, horiz)));
+        return new float[]{yaw, pitch};
     }
 
     private static void markCutInAtPlayhead() {

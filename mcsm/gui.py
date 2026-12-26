@@ -134,6 +134,7 @@ BUTTON_TIPS = {
     "Install add-on…": "Install or update the mcsm-link companion add-on into your Flashback Minecraft instances.",
     "Make safe copy": "Duplicate the selected Flashback replay into a safe copy with a new UUID (originals stay untouched).",
     "🔗 Combine…": "Merge 2 or more recordings (Flashback .zip and/or ReplayMod .mcpr of the same MC version) into ONE uninterrupted continuous Flashback replay with automatic seam markers.",
+    "🏗️ Area Timelapse…": "Build a Smart Building / Area Timelapse across 1 or more recordings (.zip / .mcpr): scans where players are inside an area, auto-cuts every break when nobody is around, merges sessions into one replay, and sets up timelapses + overhead camera automatically.",
     "Make Safe Copy": "Create a safe editable Flashback copy for the selected clip (originals stay untouched).",
     "Attach / change song…": "Attach or replace a song on the selected Flashback replay (offers to make a safe copy first).",
     "Remove song": "Remove the attached song from the selected replay or montage chapter list.",
@@ -2380,6 +2381,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Split / Trim…", command=self._vid_split_trim_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="🔗 Combine…", command=self._vid_combine_replays_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="🏗️ Area Timelapse…", command=self._vid_area_timelapse_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Convert .mcpr…", command=self._vid_convert_mcpr_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Attach / change song…", command=self._vid_panel_music).pack(side="left", padx=(0, 4))
@@ -4716,6 +4718,338 @@ class App(ttk.Frame):
 
         self._style_toplevel(win)
         _render()
+
+    def _vid_area_timelapse_dialog(self) -> None:
+        """Build a Smart Building / Area Timelapse across 1+ recordings (.zip / .mcpr), auto-skipping all breaks."""
+        from . import areatimelapse, flashback as fbm, mcpr_to_flashback as m2f
+
+        fb_folders = fbm.flashback_folders()
+        if not fb_folders:
+            messagebox.showwarning(APP_NAME, "No Flashback Minecraft instances were found on this PC.")
+            return
+
+        win = tk.Toplevel(self)
+        win.title("Smart Building / Area Timelapse (Auto-Skip Breaks)")
+        win.geometry("760x640")
+        win.minsize(640, 520)
+        win.transient(self)
+
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            body,
+            text="Add 1 or more recordings (.zip / .mcpr of the same MC version). MCSM scans when players are inside "
+                 "your chosen build area, auto-cuts every break/offline gap via the True Cut List, merges active "
+                 "sessions into ONE replay, and configures timelapses + overhead camera automatically!",
+            wraplength=710, foreground="#555555",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        items: list[dict] = []
+        inst_labels = [f"{fb.get('name') or os.path.basename(fb['path'])} ({fb.get('mc') or '?'})" for fb in fb_folders]
+        inst_var = tk.StringVar(value=inst_labels[0])
+
+        def _sync_inst(mc_ver: str) -> None:
+            for idx, fb in enumerate(fb_folders):
+                if str(fb.get("mc") or "") == str(mc_ver):
+                    inst_var.set(inst_labels[idx])
+                    return
+
+        def _inspect_add(paths: list[str]) -> None:
+            import zipfile as _zf
+            seen = {os.path.normcase(x["path"]) for x in items}
+            for p in paths:
+                np = os.path.normcase(p)
+                if np in seen or not os.path.isfile(p):
+                    continue
+                if p.lower().endswith(".mcpr"):
+                    ok, _why, md = m2f.can_convert_mcpr(p)
+                    if not ok:
+                        continue
+                    mc = str(md.get("mcversion") or "1.21.5")
+                    dur = float(md.get("duration") or 0) / 1000.0
+                    items.append({"path": p, "name": os.path.basename(p), "mc": mc, "dur": dur, "fmt": "RM .mcpr"})
+                else:
+                    try:
+                        with _zf.ZipFile(p, "r") as zf:
+                            meta = json.loads(zf.read("metadata.json"))
+                        mc = str(meta.get("version_string") or "?")
+                        dur = float(meta.get("total_ticks") or 0) / 20.0
+                        items.append({"path": p, "name": meta.get("name") or os.path.basename(p), "mc": mc, "dur": dur, "fmt": "Flashback"})
+                    except Exception:
+                        continue
+                seen.add(np)
+            items.sort(key=lambda x: os.path.basename(x["path"]))
+            if items:
+                _sync_inst(items[0]["mc"])
+            _refresh_tree()
+
+        cur_p = self._vid_selected_panel() if hasattr(self, "_vid_selected_panel") else None
+        if cur_p:
+            zp = os.path.join(cur_p["flashback"], "replays", cur_p["file"])
+            if os.path.isfile(zp):
+                _inspect_add([zp])
+
+        sbar = ttk.Frame(body)
+        sbar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        def _add_files(is_mcpr: bool) -> None:
+            paths = filedialog.askopenfilenames(
+                title="Select ReplayMod .mcpr recordings" if is_mcpr else "Select Flashback .zip replays",
+                filetypes=[("ReplayMod Recordings", "*.mcpr")] if is_mcpr else [("Flashback Replays", "*.zip")],
+                parent=win,
+            )
+            if paths:
+                _inspect_add(list(paths))
+
+        def _add_from_lib() -> None:
+            if not self.data or not getattr(self.data, "replays", None):
+                messagebox.showinfo(APP_NAME, "Load your library world at the top first.", parent=win)
+                return
+            mc_vers = sorted({str(r.mc_version or "") for r in self.data.replays if getattr(r, "mc_version", None)})
+            pick_w = tk.Toplevel(win)
+            pick_w.title("Add Recordings from Library")
+            pick_w.geometry("560x420")
+            pick_w.transient(win)
+            pf = ttk.Frame(pick_w, padding=10)
+            pf.pack(fill="both", expand=True)
+            pf.columnconfigure(0, weight=1)
+            pf.rowconfigure(1, weight=1)
+            flt_r = ttk.Frame(pf)
+            flt_r.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+            mc_v = tk.StringVar(value=items[0]["mc"] if items else (mc_vers[0] if mc_vers else ""))
+            q_v = tk.StringVar(value="")
+            ttk.Label(flt_r, text="MC:").pack(side="left", padx=(0, 4))
+            ttk.Combobox(flt_r, textvariable=mc_v, values=mc_vers, state="readonly", width=10).pack(side="left", padx=(0, 8))
+            ttk.Label(flt_r, text="Date / Player filter:").pack(side="left", padx=(0, 4))
+            ttk.Entry(flt_r, textvariable=q_v, width=22).pack(side="left", fill="x", expand=True)
+            lb = tk.Listbox(pf, selectmode="extended")
+            lb.grid(row=1, column=0, sticky="nsew")
+            shown_paths: list[str] = []
+
+            def _ref(*_):
+                lb.delete(0, "end")
+                shown_paths.clear()
+                mv = mc_v.get().strip()
+                qv = q_v.get().strip().lower()
+                for r in sorted(self.data.replays, key=lambda x: x.start or 0):
+                    if mv and str(r.mc_version or "") != mv:
+                        continue
+                    bn = os.path.basename(r.path)
+                    pl = str(getattr(r, "player", "") or "")
+                    if qv and qv not in bn.lower() and qv not in pl.lower():
+                        continue
+                    dur = max(0, int(((r.end or 0) - (r.start or 0)) / 1000))
+                    lb.insert("end", f"{bn}  |  {pl}  |  {dur // 60}:{dur % 60:02d}")
+                    shown_paths.append(r.path)
+
+            mc_v.trace_add("write", _ref)
+            q_v.trace_add("write", _ref)
+            _ref()
+
+            def _ok_add():
+                sel = [shown_paths[i] for i in lb.curselection()]
+                if not sel:
+                    sel = list(shown_paths[:20])
+                _inspect_add(sel)
+                pick_w.destroy()
+
+            br = ttk.Frame(pf)
+            br.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+            ttk.Button(br, text="Select All", command=lambda: lb.selection_set(0, "end")).pack(side="left")
+            ttk.Button(br, text="Add Selected", command=_ok_add).pack(side="right")
+            ttk.Button(br, text="Cancel", command=pick_w.destroy).pack(side="right", padx=(0, 6))
+            self._style_toplevel(pick_w)
+
+        ttk.Button(sbar, text="+ Add Flashback .zip…", command=lambda: _add_files(False)).pack(side="left", padx=(0, 4))
+        ttk.Button(sbar, text="+ Add ReplayMod .mcpr…", command=lambda: _add_files(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(sbar, text="+ From Library…", command=_add_from_lib).pack(side="left", padx=(0, 4))
+
+        def _remove_sel() -> None:
+            for iid in list(rtree.selection()):
+                idx = int(iid)
+                if 0 <= idx < len(items):
+                    items[idx] = None  # type: ignore[assignment]
+            items[:] = [x for x in items if x is not None]
+            _refresh_tree()
+
+        ttk.Button(sbar, text="Remove", command=_remove_sel).pack(side="left", padx=(0, 4))
+
+        tw = ttk.Frame(body)
+        tw.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        tw.columnconfigure(0, weight=1)
+        tw.rowconfigure(0, weight=1)
+        rtree = ttk.Treeview(tw, columns=("idx", "fmt", "mc", "dur", "name"), show="headings", height=6)
+        for c, h, w, st in (("idx", "#", 30, False), ("fmt", "Format", 78, False), ("mc", "MC", 60, False),
+                            ("dur", "Len", 62, False), ("name", "Recording", 380, True)):
+            rtree.heading(c, text=h)
+            rtree.column(c, width=w, stretch=st)
+        rtree.grid(row=0, column=0, sticky="nsew")
+        rsb = ttk.Scrollbar(tw, orient="vertical", command=rtree.yview)
+        rsb.grid(row=0, column=1, sticky="ns")
+        rtree.configure(yscrollcommand=rsb.set)
+
+        def _refresh_tree() -> None:
+            rtree.delete(*rtree.get_children())
+            for i, it in enumerate(items):
+                d = int(round(it["dur"]))
+                rtree.insert("", "end", iid=str(i), values=(
+                    str(i + 1), it["fmt"], it["mc"], f"{d // 60}:{d % 60:02d}", it["name"]
+                ))
+
+        _refresh_tree()
+
+        cfg_f = ttk.LabelFrame(body, text="Build Area & Timelapse Settings", padding=8)
+        cfg_f.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        for col_i in (1, 3, 5):
+            cfg_f.columnconfigure(col_i, weight=1)
+
+        cx_var = tk.StringVar(value="0")
+        cy_var = tk.StringVar(value="70")
+        cz_var = tk.StringVar(value="0")
+        rad_var = tk.StringVar(value="55")
+        gap_var = tk.StringVar(value="10")
+        spd_var = tk.StringVar(value="15")
+        outlen_var = tk.StringVar(value="")
+        player_var = tk.StringVar(value="")
+        cam_var = tk.StringVar(value="fixed")
+        soft_var = tk.BooleanVar(value=True)
+        name_var = tk.StringVar(value="Smart Area Timelapse")
+
+        ttk.Label(cfg_f, text="Center X:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=cx_var, width=10).grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="Y:").grid(row=0, column=2, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=cy_var, width=8).grid(row=0, column=3, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="Z:").grid(row=0, column=4, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=cz_var, width=10).grid(row=0, column=5, sticky="ew", pady=2)
+
+        def _detect_spots() -> None:
+            if not items:
+                messagebox.showinfo(APP_NAME, "Add 1 or more recordings above first.", parent=win)
+                return
+            paths = [x["path"] for x in items]
+
+            def job(_data):
+                return areatimelapse.detect_busy_build_spots(paths)
+
+            def after(spots):
+                if not spots:
+                    messagebox.showinfo(APP_NAME, "No player coordinates found in the selected recordings.", parent=win)
+                    return
+                sw = tk.Toplevel(win)
+                sw.title("Detected Busy Build Areas (Double-Click to Pick)")
+                sw.geometry("540x280")
+                sw.transient(win)
+                lb = tk.Listbox(sw)
+                lb.pack(fill="both", expand=True, padx=10, pady=10)
+                for sp in spots:
+                    lb.insert("end", f"X={sp['x']:.0f}, Y={sp['y']:.0f}, Z={sp['z']:.0f}  |  {sp['minutes']:.1f} min  |  "
+                                     f"{sp['files_count']} file(s)  |  {', '.join(sp['players'][:4])}")
+
+                def _pick(_e=None):
+                    sel = lb.curselection()
+                    if not sel:
+                        return
+                    sp = spots[sel[0]]
+                    cx_var.set(str(int(round(sp["x"]))))
+                    cy_var.set(str(int(round(sp["y"]))))
+                    cz_var.set(str(int(round(sp["z"]))))
+                    name_var.set(f"Base Timelapse ({int(round(sp['x']))}, {int(round(sp['z']))})")
+                    sw.destroy()
+
+                lb.bind("<Double-1>", _pick)
+                ttk.Button(sw, text="Use Selected Area", command=_pick).pack(pady=(0, 8))
+                self._style_toplevel(sw)
+
+            self._run("Detecting busy build areas…", job, after)
+
+        ttk.Button(cfg_f, text="🔍 Auto-Detect Busy Build Spots", command=_detect_spots).grid(
+            row=1, column=0, columnspan=6, sticky="w", pady=(4, 6))
+
+        ttk.Label(cfg_f, text="Radius (blocks):").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=rad_var, width=8).grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="Skip break > (s):").grid(row=2, column=2, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=gap_var, width=8).grid(row=2, column=3, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="Player (blank=any):").grid(row=2, column=4, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=player_var, width=14).grid(row=2, column=5, sticky="ew", pady=2)
+
+        ttk.Label(cfg_f, text="Speed (e.g. 15x):").grid(row=3, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=spd_var, width=8).grid(row=3, column=1, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="OR Total Len (s):").grid(row=3, column=2, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=outlen_var, width=8).grid(row=3, column=3, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(cfg_f, text="Auto Camera:").grid(row=3, column=4, sticky="w", padx=(0, 4), pady=2)
+        ttk.Combobox(cfg_f, textvariable=cam_var, values=["fixed", "pan", "none"], state="readonly", width=12).grid(
+            row=3, column=5, sticky="ew", pady=2)
+
+        ttk.Label(cfg_f, text="Replay Name:").grid(row=4, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(cfg_f, textvariable=name_var).grid(row=4, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Checkbutton(cfg_f, text="Soft start/end ramp", variable=soft_var).grid(row=4, column=4, columnspan=2, sticky="w")
+
+        ttk.Label(cfg_f, text="Target Instance:").grid(row=5, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Combobox(cfg_f, textvariable=inst_var, values=inst_labels, state="readonly", width=36).grid(
+            row=5, column=1, columnspan=5, sticky="w", pady=2)
+
+        def _build():
+            if not items:
+                messagebox.showinfo(APP_NAME, "Add at least 1 recording first.", parent=win)
+                return
+            mcs = {x["mc"] for x in items if x.get("mc") and x["mc"] != "?"}
+            if len(mcs) > 1:
+                messagebox.showerror(APP_NAME, f"MC version mismatch ({', '.join(sorted(mcs))}). Use recordings from one MC version.", parent=win)
+                return
+            try:
+                cx = float(cx_var.get().strip())
+                cy = float(cy_var.get().strip())
+                cz = float(cz_var.get().strip())
+                rad = max(8.0, float(rad_var.get().strip()))
+                gap = max(2.0, float(gap_var.get().strip()))
+                spd = max(1.0, float(spd_var.get().strip().rstrip("xX") or "15"))
+                out_s = float(outlen_var.get().strip()) if outlen_var.get().strip() else None
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Please enter valid numbers for X, Y, Z, Radius, Break Gap, and Speed.", parent=win)
+                return
+            pl_txt = player_var.get().strip()
+            pl_set = {p.strip() for p in pl_txt.split(",") if p.strip()} if pl_txt else None
+            idx_fb = inst_labels.index(inst_var.get()) if inst_var.get() in inst_labels else 0
+            target_fb = fb_folders[idx_fb]["path"]
+            paths = [x["path"] for x in items]
+            disp = name_var.get().strip() or f"Area Timelapse ({int(round(cx))}, {int(round(cz))})"
+            win.destroy()
+
+            def job(_data):
+                return areatimelapse.build_multi_recording_area_timelapse(
+                    paths, target_fb, cx, cy, cz, rad,
+                    display_name=disp,
+                    target_speed=spd,
+                    target_output_sec=out_s,
+                    players=pl_set,
+                    min_gap_sec=gap,
+                    cam_mode=cam_var.get(),
+                    soft_ramp=soft_var.get(),
+                    say=print,
+                )
+
+            def done(res):
+                self._vid_refresh_panels()
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Smart Area Timelapse created!\n\n"
+                    f"Replay: {res['name']}\n"
+                    f"Active recordings used: {res['recordings_used']} (skipped {res['recordings_skipped']} empty)\n"
+                    f"Active build windows: {res['active_windows']}  ·  Away breaks auto-cut: {res['breaks_cut']}\n"
+                    f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n\n"
+                    f"Open it in Flashback Studio — mcsm-link will automatically apply the timelapses, cuts & overhead camera!",
+                )
+
+            self._run(f"Building Smart Area Timelapse ({len(paths)} rec)…", job, done)
+
+        brow = ttk.Frame(body)
+        brow.grid(row=4, column=0, sticky="ew")
+        ttk.Button(brow, text="🏗️ Build Smart Area Timelapse", command=_build).pack(side="right")
+        ttk.Button(brow, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 6))
+        self._style_toplevel(win)
 
     def _vid_convert_mcpr_dialog(self) -> None:
         """Convert (and optionally trim or split) any 1.21.5 ReplayMod .mcpr into native Flashback 1.21.5 Safe Copies."""
@@ -9238,8 +9572,8 @@ class App(ttk.Frame):
                                        values=["All kinds", "Deaths", "Advancements", "First joins", "Chat",
                                                "Celebrations", "Gatherings", "Markers", "Sad"])
         self.fm_kind_cb.pack(side="left", padx=(0, 3))
-        self.fm_tri_cb = ttk.Combobox(flt, textvariable=self.fm_tri_var, state="readonly", width=14,
-                                      values=["Active (no skip)", "Unreviewed", "Kept", "Maybe", "Skipped"])
+        self.fm_tri_cb = ttk.Combobox(flt, textvariable=self.fm_tri_var, state="readonly", width=16,
+                                      values=["Active (no skip)", "Unreviewed", "Kept", "Edited in Flashback", "Maybe", "Skipped"])
         self.fm_tri_cb.pack(side="left", padx=(0, 3))
         self.fm_who_cb = ttk.Combobox(flt, textvariable=self.fm_who_var, state="readonly", width=11, values=["Everyone"])
         self.fm_who_cb.pack(side="left", padx=(0, 3))
@@ -9275,17 +9609,19 @@ class App(ttk.Frame):
         twrap.grid(row=2, column=0, sticky="nsew", pady=(0, 4))
         twrap.columnconfigure(0, weight=1)
         twrap.rowconfigure(0, weight=1)
-        cols = ("num", "when", "triage", "score", "title", "players", "mc", "recs")
+        cols = ("num", "when", "triage", "score", "dur", "title", "players", "mc", "recs", "edit")
         tree = ttk.Treeview(twrap, columns=cols, show="headings", height=7, selectmode="browse")
         for col, heading, w, stretch in (
             ("num", "#", 34, False),
-            ("when", "Date & Time", 122, False),
-            ("triage", "Status", 68, False),
-            ("score", "Score", 48, False),
-            ("title", "Moment", 260, True),
-            ("players", "Players", 115, False),
-            ("mc", "MC Ver", 78, False),
-            ("recs", "Recs", 42, False),
+            ("when", "Date & Time", 118, False),
+            ("triage", "Status", 108, False),
+            ("score", "Score", 44, False),
+            ("dur", "Len", 46, False),
+            ("title", "Moment", 240, True),
+            ("players", "Players", 108, False),
+            ("mc", "MC Ver", 74, False),
+            ("recs", "Recs", 38, False),
+            ("edit", "Edit / Info", 128, False),
         ):
             tree.heading(col, text=heading)
             tree.column(col, width=w, stretch=stretch, anchor="w")
@@ -9305,10 +9641,16 @@ class App(ttk.Frame):
         tree.bind("<Button-3>", self._fm_context_menu)
         self.fm_tree = tree
 
-        # Row 3: Instant Event / Chat Detail Preview (no waiting, no browser!)
-        self.fm_detail = tk.Text(f, height=3, wrap="word", state="disabled",
+        # Row 3: Rich Moment, Flashback Edit, POV Recording & Discord Detail Preview
+        dwrap = ttk.Frame(f)
+        dwrap.grid(row=3, column=0, sticky="ew", pady=(0, 4))
+        dwrap.columnconfigure(0, weight=1)
+        self.fm_detail = tk.Text(dwrap, height=6, wrap="word", state="disabled",
                                  background="#f6f7f9", relief="solid", borderwidth=1, font=("", 9))
-        self.fm_detail.grid(row=3, column=0, sticky="ew", pady=(0, 4))
+        self.fm_detail.grid(row=0, column=0, sticky="ew")
+        dsb = ttk.Scrollbar(dwrap, orient="vertical", command=self.fm_detail.yview)
+        dsb.grid(row=0, column=1, sticky="ns")
+        self.fm_detail.configure(yscrollcommand=dsb.set)
 
         # Row 4: Native Actions Bar
         acts = ttk.Frame(f)
@@ -9348,27 +9690,121 @@ class App(ttk.Frame):
         self.fm_filtered: list[dict] = []
         self.fm_triage_map: dict[str, dict] = {}
         self.fm_kept_ids: set[str] = set()
+        self.fm_edited_map: dict[str, list[dict]] = {}
+        self.fm_discord_msgs: list[dict] = []
         self.fm_tl_span: tuple[int, int] = (0, 1)
         return f
 
+    @staticmethod
+    def _fm_match_edited_panels(moms: list[dict], panels: list[dict]) -> dict[str, list[dict]]:
+        """Map each moment id -> list of Flashback Studio edits/copies that used one of its recordings."""
+        from datetime import datetime
+        edited_panels = []
+        for p in panels or []:
+            is_used = bool(
+                p.get("copy")
+                or p.get("exported_file")
+                or str(p.get("status") or "").lower() == "exported"
+                or int(p.get("total_keyframes") or 0) > 0
+                or p.get("has_music")
+                or int(p.get("captions") or 0) > 0
+                or int(p.get("markers") or 0) > 0
+                or int(p.get("cuts") or 0) > 0
+            )
+            if is_used:
+                edited_panels.append(p)
+        if not edited_panels:
+            return {}
+
+        by_path: dict[str, list[dict]] = {}
+        by_base: dict[str, list[dict]] = {}
+        by_dt: dict[str, list[dict]] = {}
+        for p in edited_panels:
+            for raw_p in (p.get("matched_replay_path") or "", p.get("source_mcpr") or ""):
+                if not raw_p:
+                    continue
+                np = os.path.normcase(raw_p.replace("\\", "/").rstrip("/"))
+                by_path.setdefault(np, []).append(p)
+                bn = os.path.normcase(os.path.basename(np))
+                if bn:
+                    by_base.setdefault(bn, []).append(p)
+            nm = str(p.get("name") or "")
+            m_dt = re.search(r"(\d{4}-\d{2}-\d{2}[ _]\d{2}[.:]\d{2})", nm)
+            if m_dt:
+                key = m_dt.group(1).replace(":", ".").replace("_", " ")
+                by_dt.setdefault(key, []).append(p)
+
+        out: dict[str, list[dict]] = {}
+        for m in moms:
+            matched: list[dict] = []
+            seen_u: set[str] = set()
+            dt_key = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H.%M") if m.get("start") else ""
+            for p in by_dt.get(dt_key, ()):
+                u = str(p.get("uuid") or p.get("file") or "")
+                if u not in seen_u:
+                    seen_u.add(u)
+                    matched.append(p)
+            for r in (m.get("recordings") or []):
+                rp = str(r.get("path") or r.get("file") or "")
+                if not rp:
+                    continue
+                nrp = os.path.normcase(rp.replace("\\", "/").rstrip("/"))
+                rbn = os.path.normcase(os.path.basename(nrp))
+                r_start_ms = r.get("start") or 0
+                mom_off_sec = ((m.get("start") or 0) - r_start_ms) / 1000.0 if r_start_ms else None
+                cands = list(by_path.get(nrp, ())) + list(by_base.get(rbn, ()))
+                for p in cands:
+                    # Respect end-trimmed .mcpr copies so an earlier-half copy doesn't mark a late-half moment!
+                    trim_end = p.get("mcsm_trimmed_end_sec")
+                    if trim_end is not None and mom_off_sec is not None and mom_off_sec > float(trim_end) + 60.0:
+                        continue
+                    u = str(p.get("uuid") or p.get("file") or "")
+                    if u not in seen_u:
+                        seen_u.add(u)
+                        matched.append(p)
+            if matched:
+                out[m["id"]] = matched
+        return out
+
     def _fm_scan(self) -> None:
-        """Load moments + triage + highlights natively (instant, no browser)."""
+        """Load moments + triage + highlights + Flashback edits + Discord messages natively."""
         if self.data is None:
             self.fm_count_var.set("Load a server or library world first (top bar or Library tab).")
             return
         from datetime import datetime
-        from . import moments as mo
+        from . import fbpanel, moments as mo
 
         def work(data):
             moms = mo.find_moments(data)
             hl_store, tri_store = mo.world_stores(data)
-            return moms, hl_store.list(), tri_store.all()
+            try:
+                panels = fbpanel.list_panels(data=data)
+            except Exception:
+                panels = []
+            edited_map = self._fm_match_edited_panels(moms, panels)
+            # Optional Discord archive messages for rich moment context
+            d_msgs: list[dict] = []
+            try:
+                world_dir = getattr(data, "source", None) or ""
+                d_json = os.path.join(world_dir, "discord", "messages.json") if world_dir else ""
+                if d_json and os.path.isfile(d_json):
+                    with open(d_json, encoding="utf-8") as fh:
+                        raw_d = json.load(fh)
+                    if isinstance(raw_d, list):
+                        d_msgs = raw_d
+                    elif isinstance(raw_d, dict):
+                        d_msgs = raw_d.get("messages") or []
+            except Exception:
+                pass
+            return moms, hl_store.list(), tri_store.all(), edited_map, d_msgs
 
         def after(res):
-            moms, hls, tri = res
+            moms, hls, tri, edited_map, d_msgs = res
             self.fm_all_moments = moms
             self.fm_triage_map = tri
             self.fm_kept_ids = {h.get("moment") for h in hls if h.get("moment")}
+            self.fm_edited_map = edited_map
+            self.fm_discord_msgs = d_msgs
             years = sorted({str(datetime.fromtimestamp(m["start"] / 1000).year) for m in moms if m.get("start")}, reverse=True)
             self.fm_year_cb.configure(values=["All years", *years])
             saved_yr = (getattr(self, "_saved_ctx", None) or {}).get("fm_year")
@@ -9448,13 +9884,16 @@ class App(ttk.Frame):
                 if not ks.get(kind_key) and m.get("mood") != kind_key:
                     continue
             st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
-            if m["id"] in self.fm_kept_ids:
+            edits = self.fm_edited_map.get(m["id"]) or []
+            if m["id"] in self.fm_kept_ids or (edits and st != "skip"):
                 st = "keep"
             if tri == "Active (no skip)" and st == "skip":
                 continue
             if tri == "Unreviewed" and st != "":
                 continue
             if tri == "Kept" and st != "keep":
+                continue
+            if tri == "Edited in Flashback" and not edits:
                 continue
             if tri == "Maybe" and st != "maybe":
                 continue
@@ -9487,33 +9926,67 @@ class App(ttk.Frame):
         keep_sel = tree.selection()[0] if tree.selection() else None
         tree.delete(*tree.get_children())
         kept_n = 0
+        edited_n = 0
         for i, m in enumerate(out, 1):
             st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
-            if m["id"] in self.fm_kept_ids:
+            edits = self.fm_edited_map.get(m["id"]) or []
+            if m["id"] in self.fm_kept_ids or (edits and st != "skip"):
                 st = "keep"
             if st == "keep":
                 kept_n += 1
-            st_lbl = {"keep": "Kept ✓", "maybe": "Maybe", "skip": "Skipped"}.get(st, "—")
+            if edits:
+                edited_n += 1
+            is_exported = any(p.get("exported_file") or str(p.get("status") or "").lower() == "exported" for p in edits)
+            if st == "keep":
+                if is_exported:
+                    st_lbl = "Kept ✓ (Exported)"
+                elif edits:
+                    st_lbl = "Kept ✓ (Edited)"
+                else:
+                    st_lbl = "Kept ✓"
+            else:
+                st_lbl = {"maybe": "Maybe", "skip": "Skipped"}.get(st, "—")
             dt = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H:%M")
+            dur_s = max(1, int((m["end"] - m["start"]) / 1000))
+            dur_lbl = f"{dur_s // 60}:{dur_s % 60:02d}"
             recs = m.get("recordings") or []
             mc_lbl = m.get("mc") or "—"
             if recs and all(r.get("format") == "replaymod" for r in recs):
                 mc_lbl = f"{mc_lbl} (RM)" if mc_lbl != "—" else "ReplayMod"
+            edit_bits: list[str] = []
+            if edits:
+                tot_kf = sum(int(p.get("total_keyframes") or 0) for p in edits)
+                tot_songs = sum(int(p.get("song_count") or (1 if p.get("has_music") else 0)) for p in edits)
+                tot_cuts = sum(int(p.get("cuts") or 0) for p in edits)
+                if tot_kf:
+                    edit_bits.append(f"{tot_kf} kf")
+                if tot_songs:
+                    edit_bits.append(f"{tot_songs}♫")
+                if tot_cuts:
+                    edit_bits.append(f"{tot_cuts} cut")
+                if not edit_bits:
+                    edit_bits.append(f"{len(edits)} copy")
+            else:
+                mood = str(m.get("mood") or "").strip()
+                if mood:
+                    edit_bits.append(mood.capitalize())
             tree.insert("", "end", iid=m["id"], values=(
                 str(i),
                 dt,
                 st_lbl,
                 f"{m.get('score', 0):.1f}",
+                dur_lbl,
                 m.get("title", ""),
                 ", ".join((m.get("players") or [])[:3]),
                 mc_lbl,
                 str(len(recs)),
+                " · ".join(edit_bits) or "—",
             ))
         if keep_sel and tree.exists(keep_sel):
             tree.selection_set(keep_sel)
         elif tree.get_children():
             tree.selection_set(tree.get_children()[0])
-        self.fm_count_var.set(f"{len(out)} moment(s) shown ({kept_n} kept) — {len(moms)} total in server.")
+        self.fm_count_var.set(f"{len(out)} moment(s) shown ({kept_n} kept, {edited_n} edited) — {len(moms)} total in server.")
         self._fm_on_select()
 
     def _fm_selected(self) -> dict | None:
@@ -9530,27 +10003,78 @@ class App(ttk.Frame):
         box.configure(state="normal")
         box.delete("1.0", "end")
         if m is None:
-            box.insert("1.0", "Select a moment to see its chat/events and recordings. Double-click or press Enter to Watch in Flashback.")
+            box.insert("1.0", "Select a moment to see full details, Flashback Studio edits, POV recordings, events & Discord context. Double-click or press Enter to Watch in Flashback.")
         else:
             recs = m.get("recordings") or []
-            povs = sorted({r.get("player") or "?" for r in recs})
-            fmts = {r.get("format") for r in recs if r.get("format")}
-            fmt_tag = ""
-            if fmts == {"replaymod"}:
-                fmt_tag = ", ReplayMod .mcpr"
-            elif fmts == {"flashback"}:
-                fmt_tag = ", Flashback"
-            elif len(fmts) > 1:
-                fmt_tag = ", Flashback + ReplayMod"
+            edits = self.fm_edited_map.get(m["id"]) or []
             dur_s = max(1, int((m["end"] - m["start"]) / 1000))
-            hdr = (f"{m.get('title', '')}  |  Length: {dur_s // 60}:{dur_s % 60:02d}  |  "
-                   f"Recordings ({len(recs)}{fmt_tag}): {', '.join(povs) or 'none'}  |  "
-                   f"Why: {'; '.join((m.get('why') or [])[:4])}\n")
+            t0_s = datetime.fromtimestamp(m["start"] / 1000).strftime("%Y-%m-%d %H:%M:%S")
+            t1_s = datetime.fromtimestamp(m["end"] / 1000).strftime("%H:%M:%S")
+            online = m.get("online") or []
+            mood = str(m.get("mood") or "—")
+            lines = [
+                f"📌 {m.get('title', '')}  |  {t0_s} → {t1_s} ({dur_s // 60}:{dur_s % 60:02d})  |  Score {m.get('score', 0):.1f}  |  Mood: {mood}  |  Online ({len(online)}): {', '.join(online[:6]) or '—'}",
+                f"   Why scored: {'; '.join((m.get('why') or [])[:6]) or '—'}",
+            ]
+            if edits:
+                ed_parts = []
+                for p in edits[:3]:
+                    tag = "EXPORTED" if (p.get("exported_file") or str(p.get("status") or "").lower() == "exported") else "EDITED"
+                    seq = p.get("seq_label") if p.get("seq_order") else ""
+                    kf = int(p.get("total_keyframes") or 0)
+                    sc = int(p.get("song_count") or (1 if p.get("has_music") else 0))
+                    cc = int(p.get("cuts") or 0)
+                    mc_c = int(p.get("markers") or 0)
+                    extra = ", ".join(x for x in (
+                        seq,
+                        f"{kf} kf" if kf else "",
+                        f"{sc} song(s)" if sc else "",
+                        f"{cc} cut(s)" if cc else "",
+                        f"{mc_c} marker(s)" if mc_c else "",
+                        os.path.basename(p["exported_file"]) if p.get("exported_file") else "",
+                    ) if x)
+                    ed_parts.append(f"[{tag}] {p.get('name', p.get('file', ''))} ({p.get('mc', '?')}{': ' + extra if extra else ''})")
+                lines.append("🎬 Flashback Studio (Auto-Kept): " + "  |  ".join(ed_parts))
+            if recs:
+                rec_parts = []
+                for r in recs[:6]:
+                    pl = r.get("player") or "?"
+                    fmt = "RM .mcpr" if r.get("format") == "replaymod" else "Flashback"
+                    r_st = r.get("start") or 0
+                    r_en = r.get("end") or 0
+                    r_len = max(0, int((r_en - r_st) / 1000)) if r_en > r_st else 0
+                    off_s = max(0, int((m["start"] - r_st) / 1000)) if r_st else None
+                    off_txt = f" @ {off_s // 60}:{off_s % 60:02d}" if off_s is not None else ""
+                    len_txt = f"/{r_len // 60}:{r_len % 60:02d}" if r_len > 0 else ""
+                    rec_parts.append(f"{pl} ({fmt}{off_txt}{len_txt})")
+                lines.append(f"🎥 Recordings ({len(recs)} POV): " + "  ·  ".join(rec_parts))
+            else:
+                lines.append("🎥 Recordings: None (use '🎬 Re-create…' to build a Discord/log highlight video)")
+            # Matching Discord messages within ±15 min
+            if self.fm_discord_msgs:
+                m_mid = (m["start"] + m["end"]) / 2.0
+                near_d = []
+                near_media = 0
+                for dm in self.fm_discord_msgs:
+                    ts_ms = dm.get("ts_ms") or dm.get("t") or 0
+                    if not ts_ms:
+                        continue
+                    if abs(ts_ms - m_mid) <= 15 * 60 * 1000:
+                        atts = dm.get("attachments") or dm.get("media") or []
+                        near_media += len(atts)
+                        txt = str(dm.get("content") or dm.get("text") or "").strip().replace("\n", " ")
+                        if txt:
+                            near_d.append(f"{dm.get('author', '?')}: {txt[:80]}")
+                if near_d or near_media:
+                    d_preview = "  ·  ".join(near_d[:2])
+                    lines.append(f"💬 Discord (±15m: {len(near_d)} msg, {near_media} media): {d_preview}")
             ev_lines = []
-            for e in (m.get("events") or [])[:6]:
+            for e in (m.get("events") or [])[:8]:
                 ts = datetime.fromtimestamp(e["t"] / 1000).strftime("%H:%M:%S")
                 ev_lines.append(f"[{ts}] {e.get('text', '')}")
-            box.insert("1.0", hdr + ("  ·  ".join(ev_lines) if ev_lines else "(no log text)"))
+            if ev_lines:
+                lines.append("📜 Events: " + "  ·  ".join(ev_lines))
+            box.insert("1.0", "\n".join(lines))
         box.configure(state="disabled")
         self._fm_draw_timeline()
 
@@ -9577,7 +10101,8 @@ class App(ttk.Frame):
         for m in moms:
             x = pad + ((m["start"] - t0) / span) * (w - 2 * pad)
             st = (self.fm_triage_map.get(m["id"]) or {}).get("status", "")
-            if m["id"] in self.fm_kept_ids:
+            edits = self.fm_edited_map.get(m["id"]) or []
+            if m["id"] in self.fm_kept_ids or (edits and st != "skip"):
                 st = "keep"
             col = {"keep": "#3fb950", "maybe": "#d29922", "skip": "#6e7681"}.get(st, "#58a6ff")
             bar_h = min(h - 20, max(6, int(float(m.get("score") or 5) * 1.1)))

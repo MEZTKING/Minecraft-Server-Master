@@ -1,6 +1,7 @@
 package mcsm.link.mixin;
 
 import mcsm.link.McsmPanel;
+import mcsm.link.PlayerPathOverlay;
 import mcsm.link.TimelineMusicOverlay;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -18,6 +19,7 @@ public class FlashbackPanelMixin {
     @Inject(method = "renderAll()V", at = @At("TAIL"), require = 0)
     private static void mcsm$renderPanel(CallbackInfo ci) {
         McsmPanel.renderSafely();
+        PlayerPathOverlay.render();
         TimelineMusicOverlay.refreshSnapshot();
     }
 }

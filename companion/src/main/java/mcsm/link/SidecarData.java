@@ -43,6 +43,7 @@ public final class SidecarData {
         public List<CaptionItem> captions = new ArrayList<>();
         public NowPlayingConfig now_playing = new NowPlayingConfig();
         public DayCounterConfig day_counter = new DayCounterConfig();
+        public PendingAreaTimelapse pending_area_timelapse = null;
 
         public void normalize() {
             if (status == null) status = "";
@@ -251,6 +252,24 @@ public final class SidecarData {
             }
         }
         return MARKER_COLOURS[0];
+    }
+
+    public static final class AreaTimelapseSpan {
+        public int start_tick = 0;
+        public int end_tick = 0;
+        public double output_sec = 15.0;
+        public double soft_sec = 1.2;
+    }
+
+    public static final class PendingAreaTimelapse {
+        public double center_x = 0.0;
+        public double center_y = 70.0;
+        public double center_z = 0.0;
+        public double radius = 55.0;
+        public double cam_height = 28.0;
+        public double cam_dist = 34.0;
+        public String cam_mode = "fixed"; // fixed, pan, none
+        public List<AreaTimelapseSpan> spans = new ArrayList<>();
     }
 
     public static final class CutSpan {
