@@ -269,6 +269,14 @@ public final class SidecarData {
         public double cam_height = 28.0;
         public double cam_dist = 34.0;
         public String cam_mode = "fixed"; // fixed, pan, none
+        public boolean use_exact_cam = false;
+        public double cam_x = 0.0;
+        public double cam_y = 100.0;
+        public double cam_z = 0.0;
+        public float cam_yaw = 0.0f;
+        public float cam_pitch = 25.0f;
+        public double cam_azimuth_deg = 45.0;
+        public double pan_arc_deg = 35.0;
         public List<AreaTimelapseSpan> spans = new ArrayList<>();
     }
 

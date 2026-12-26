@@ -419,6 +419,8 @@ public class McsmLink implements ClientModInitializer {
             try {
                 if (method.equals("GET") && path.equals("/status")) {
                     send(out, 200, "application/json", onClient(McsmLink::status).getBytes(StandardCharsets.UTF_8));
+                } else if (method.equals("GET") && path.equals("/camera")) {
+                    send(out, 200, "application/json", onClient(McsmLink::cameraStatus).getBytes(StandardCharsets.UTF_8));
                 } else if (method.equals("POST") && path.equals("/view")) {
                     String json = new String(body, StandardCharsets.UTF_8);
                     send(out, 200, "application/json", onClient(() -> view(json)).getBytes(StandardCharsets.UTF_8));
@@ -585,6 +587,31 @@ public class McsmLink implements ClientModInitializer {
     private static Object editorState() throws ReflectiveOperationException {
         Class<?> m = Class.forName("com.moulberry.flashback.state.EditorStateManager");
         return m.getMethod("getCurrent").invoke(null);
+    }
+
+    private static String cameraStatus() {
+        try {
+            double[] p = PlayerPathOverlay.readCameraPose(Minecraft.getInstance());
+            if (p == null || p.length < 5) {
+                return "{\"ok\": false, \"error\": \"No active Minecraft camera right now (open a Flashback replay or world first).\"}";
+            }
+            String repName = "";
+            int tick = 0;
+            try {
+                Object rs = replayServer();
+                if (rs != null) {
+                    Object meta = rs.getClass().getMethod("getMetadata").invoke(rs);
+                    Object nm = meta.getClass().getField("name").get(meta);
+                    if (nm != null) repName = nm.toString();
+                    tick = (int) rs.getClass().getMethod("getReplayTick").invoke(rs);
+                }
+            } catch (Throwable ignored) {}
+            return String.format(Locale.ROOT,
+                    "{\"ok\": true, \"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"yaw\": %.2f, \"pitch\": %.2f, \"replay\": %s, \"tick\": %d}",
+                    p[0], p[1], p[2], p[3], p[4], quote(repName), tick);
+        } catch (Throwable t) {
+            return "{\"ok\": false, \"error\": " + quote(String.valueOf(t)) + "}";
+        }
     }
 
     private static String status() {

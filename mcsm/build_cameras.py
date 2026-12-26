@@ -1,0 +1,736 @@
+"""Fixed-Camera Base & Big Build Timelapse Catalog & Guided Planner.
+
+Stores per-world adjustable fixed camera presets in ``<world_dir>/build_cameras.json``,
+auto-seeded with all major player homes & big builds on the server. Each preset lets you:
+
+- Adjust the camera angle/distance/height interactively (compass/orbit or exact X/Y/Z/Yaw/Pitch),
+- Grab your live camera pose straight from a running Flashback replay (``GET /camera``),
+- Test the camera angle on 1 single recording in Flashback before stitching a multi-session timelapse,
+- Browse that build's recordings cleanly grouped by Minecraft version (so merging never fails),
+  with a 1-click **"Pick 5 Key Milestones (Start -> End)"** helper so you always know where to start!
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as _dt
+import json
+import math
+import os
+import re
+import shutil
+import uuid as uuid_mod
+from typing import Any
+
+from . import areatimelapse, cli, fbpanel, flashback as fbm, flashlink, mcpr_to_flashback as m2f
+
+BUILD_CAMERAS_FILE = "build_cameras.json"
+
+# Compass labels matching McsmPanel.java:
+#   x = cx + sin(az) * dist,  z = cz + cos(az) * dist
+#   0° = South (+Z), 90° = East (+X), 180° = North (-Z), 270° = West (-X)
+COMPASS_PRESETS: list[tuple[str, float]] = [
+    ("N", 180.0),
+    ("NE", 135.0),
+    ("E", 90.0),
+    ("SE", 45.0),
+    ("S", 0.0),
+    ("SW", 315.0),
+    ("W", 270.0),
+    ("NW", 225.0),
+]
+
+DEFAULT_BUILDS: list[dict[str, Any]] = [
+    {
+        "id": "d_humancrafter_main",
+        "name": "D_HumanCrafter — Main Base & Mega-Build Hub",
+        "player": "D_HumanCrafter",
+        "dimension": "overworld",
+        "center_x": 360.0,
+        "center_y": 78.0,
+        "center_z": -2279.0,
+        "radius": 80.0,
+        "cam_azimuth_deg": 45.0,
+        "cam_dist": 65.0,
+        "cam_height": 42.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 406.0,
+        "cam_y": 120.0,
+        "cam_z": -2233.0,
+        "cam_yaw": 135.0,
+        "cam_pitch": 31.6,
+        "hours_label": "490h (229h FB + 261h RM)",
+        "era_label": "Apr 2025 – Nov 2026",
+        "notes": "Server's biggest mega-build hub. Start with 5 milestones in 1.21.11 or 26.1.2!",
+    },
+    {
+        "id": "d_humancrafter_starter",
+        "name": "D_HumanCrafter — Early 2025 Starter Valley",
+        "player": "D_HumanCrafter",
+        "dimension": "overworld",
+        "center_x": 211.0,
+        "center_y": 70.0,
+        "center_z": -2486.0,
+        "radius": 65.0,
+        "cam_azimuth_deg": 35.0,
+        "cam_dist": 52.0,
+        "cam_height": 32.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 240.8,
+        "cam_y": 102.0,
+        "cam_z": -2443.4,
+        "cam_yaw": 145.0,
+        "cam_pitch": 30.0,
+        "hours_label": "81h (46 RM)",
+        "era_label": "Apr – May 2025",
+        "notes": "Early 2025 starter valley (1.21.5 .mcpr recordings).",
+    },
+    {
+        "id": "vakirath_mountain",
+        "name": "Vakirath — 2026 East Mountain Base",
+        "player": "Vakirath",
+        "dimension": "overworld",
+        "center_x": 4766.0,
+        "center_y": 101.0,
+        "center_z": 379.0,
+        "radius": 75.0,
+        "cam_azimuth_deg": 225.0,
+        "cam_dist": 60.0,
+        "cam_height": 40.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 4723.6,
+        "cam_y": 141.0,
+        "cam_z": 336.6,
+        "cam_yaw": -45.0,
+        "cam_pitch": 32.3,
+        "hours_label": "78h (79 FB)",
+        "era_label": "Feb – Nov 2026",
+        "notes": "Built completely from scratch in 2026 — easiest start-to-finish base timelapse!",
+    },
+    {
+        "id": "estproguy_valley",
+        "name": "Estproguy — Northeast Valley Main Base",
+        "player": "Estproguy",
+        "dimension": "overworld",
+        "center_x": 1244.0,
+        "center_y": 63.0,
+        "center_z": -1899.0,
+        "radius": 75.0,
+        "cam_azimuth_deg": 135.0,
+        "cam_dist": 58.0,
+        "cam_height": 36.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 1285.0,
+        "cam_y": 99.0,
+        "cam_z": -1940.0,
+        "cam_yaw": 45.0,
+        "cam_pitch": 30.4,
+        "hours_label": "122h (58h FB + 65h RM)",
+        "era_label": "Apr 2025 – Nov 2026",
+        "notes": "Northeast valley home & farms. Great across 1.21.10 / 1.21.11 / 26.1.2.",
+    },
+    {
+        "id": "meztking_spawn_ridge",
+        "name": "MEZTKING — Main Spawn-Ridge Base",
+        "player": "MEZTKING",
+        "dimension": "overworld",
+        "center_x": 155.0,
+        "center_y": 109.0,
+        "center_z": -446.0,
+        "radius": 70.0,
+        "cam_azimuth_deg": 315.0,
+        "cam_dist": 56.0,
+        "cam_height": 36.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 115.4,
+        "cam_y": 145.0,
+        "cam_z": -406.4,
+        "cam_yaw": -135.0,
+        "cam_pitch": 31.3,
+        "hours_label": "98h (25h FB + 73h RM)",
+        "era_label": "Apr 2025 – Nov 2026",
+        "notes": "Main spawn-ridge home overlooking the central valley.",
+    },
+    {
+        "id": "meztking_outpost",
+        "name": "MEZTKING — Early 2025 Ridge Outpost",
+        "player": "MEZTKING",
+        "dimension": "overworld",
+        "center_x": 235.0,
+        "center_y": 118.0,
+        "center_z": -585.0,
+        "radius": 60.0,
+        "cam_azimuth_deg": 215.0,
+        "cam_dist": 48.0,
+        "cam_height": 30.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 207.5,
+        "cam_y": 148.0,
+        "cam_z": -624.3,
+        "cam_yaw": -35.0,
+        "cam_pitch": 30.3,
+        "hours_label": "48h (29 RM)",
+        "era_label": "Apr – May 2025",
+        "notes": "Early 2025 ridge outpost (1.21.5 .mcpr recordings).",
+    },
+    {
+        "id": "firstmirror_cliff",
+        "name": "FirstMirror7097 — High-Altitude Cliff Base",
+        "player": "FirstMirror7097",
+        "dimension": "overworld",
+        "center_x": 182.0,
+        "center_y": 131.0,
+        "center_z": -775.0,
+        "radius": 70.0,
+        "cam_azimuth_deg": 150.0,
+        "cam_dist": 60.0,
+        "cam_height": 38.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 212.0,
+        "cam_y": 169.0,
+        "cam_z": -827.0,
+        "cam_yaw": 30.0,
+        "cam_pitch": 31.0,
+        "hours_label": "71h (37h FB + 35h RM)",
+        "era_label": "Apr 2025 – Nov 2026",
+        "notes": "High cliffside home at Y=131 — dramatic camera view looking across the cliff.",
+    },
+    {
+        "id": "crow_shroom_sw",
+        "name": "Crow_Shroom — Far Southwest Main Base",
+        "player": "Crow_Shroom",
+        "dimension": "overworld",
+        "center_x": -5643.0,
+        "center_y": 74.0,
+        "center_z": 3357.0,
+        "radius": 75.0,
+        "cam_azimuth_deg": 45.0,
+        "cam_dist": 58.0,
+        "cam_height": 38.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": -5602.0,
+        "cam_y": 112.0,
+        "cam_z": 3398.0,
+        "cam_yaw": 135.0,
+        "cam_pitch": 31.8,
+        "hours_label": "31h (27 FB)",
+        "era_label": "Apr – Nov 2026",
+        "notes": "Built from scratch in Spring–Fall 2026 (26.1.2 / 26.2).",
+    },
+    {
+        "id": "crow_shroom_starter",
+        "name": "Crow_Shroom — 2026 Starter Base",
+        "player": "Crow_Shroom",
+        "dimension": "overworld",
+        "center_x": -1897.0,
+        "center_y": 66.0,
+        "center_z": 1824.0,
+        "radius": 60.0,
+        "cam_azimuth_deg": 45.0,
+        "cam_dist": 48.0,
+        "cam_height": 30.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": -1863.1,
+        "cam_y": 96.0,
+        "cam_z": 1857.9,
+        "cam_yaw": 135.0,
+        "cam_pitch": 30.3,
+        "hours_label": "15h (9 FB)",
+        "era_label": "Apr 7–10, 2026",
+        "notes": "Compact 4-day starter build — super fast to timelapse all 9 sessions!",
+    },
+    {
+        "id": "vegitogod_west",
+        "name": "vegitogod22 — Main West Base",
+        "player": "vegitogod22",
+        "dimension": "overworld",
+        "center_x": -809.0,
+        "center_y": 84.0,
+        "center_z": 49.0,
+        "radius": 70.0,
+        "cam_azimuth_deg": 120.0,
+        "cam_dist": 56.0,
+        "cam_height": 36.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": -760.5,
+        "cam_y": 120.0,
+        "cam_z": 21.0,
+        "cam_yaw": 60.0,
+        "cam_pitch": 31.3,
+        "hours_label": "115h (21h FB + 95h RM)",
+        "era_label": "Apr 2025 – Nov 2026",
+        "notes": "Main west home built across 2025 and expanded in 2026.",
+    },
+    {
+        "id": "vegitogod_starter",
+        "name": "vegitogod22 — Early 2025 Starter Home",
+        "player": "vegitogod22",
+        "dimension": "overworld",
+        "center_x": 71.0,
+        "center_y": 97.0,
+        "center_z": -542.0,
+        "radius": 65.0,
+        "cam_azimuth_deg": 300.0,
+        "cam_dist": 50.0,
+        "cam_height": 32.0,
+        "cam_mode": "fixed",
+        "pan_arc_deg": 35.0,
+        "use_exact_cam": False,
+        "cam_x": 27.7,
+        "cam_y": 129.0,
+        "cam_z": -517.0,
+        "cam_yaw": -120.0,
+        "cam_pitch": 31.0,
+        "hours_label": "47h (55 RM)",
+        "era_label": "Apr – May 2025",
+        "notes": "Early 2025 starter home near spawn (1.21.5 .mcpr); second early camp at (-1072, 61, 216).",
+    },
+]
+
+
+def look_at_yaw_pitch(fx: float, fy: float, fz: float, tx: float, ty: float, tz: float) -> tuple[float, float]:
+    """Exact Minecraft yaw & pitch (degrees) from camera ``(fx, fy, fz)`` looking at ``(tx, ty, tz)``."""
+    dx = tx - fx
+    dy = ty - fy
+    dz = tz - fz
+    horiz = max(1e-6, math.hypot(dx, dz))
+    yaw = math.degrees(math.atan2(-dx, dz))
+    pitch = math.degrees(-math.atan2(dy, horiz))
+    return round(yaw, 2), round(pitch, 2)
+
+
+def compute_camera_pose(build: dict[str, Any]) -> tuple[float, float, float, float, float]:
+    """Return ``(cam_x, cam_y, cam_z, yaw, pitch)`` matching ``McsmPanel.java`` 1-to-1."""
+    if build.get("use_exact_cam"):
+        return (
+            round(float(build.get("cam_x", 0.0)), 3),
+            round(float(build.get("cam_y", 100.0)), 3),
+            round(float(build.get("cam_z", 0.0)), 3),
+            round(float(build.get("cam_yaw", 0.0)), 2),
+            round(float(build.get("cam_pitch", 25.0)), 2),
+        )
+    cx = float(build.get("center_x", 0.0))
+    cy = float(build.get("center_y", 70.0))
+    cz = float(build.get("center_z", 0.0))
+    az = math.radians(float(build.get("cam_azimuth_deg", 45.0)))
+    dist = max(12.0, float(build.get("cam_dist", 55.0)))
+    height = max(5.0, float(build.get("cam_height", 35.0)))
+    x = cx + math.sin(az) * dist
+    y = cy + height
+    z = cz + math.cos(az) * dist
+    yaw, pitch = look_at_yaw_pitch(x, y, z, cx, cy + 2.0, cz)
+    return round(x, 2), round(y, 2), round(z, 2), yaw, pitch
+
+
+def azimuth_to_compass(deg: float) -> str:
+    """Human-readable compass direction for camera placement relative to the build."""
+    d = float(deg) % 360.0
+    dirs = [
+        (0.0, "S"), (45.0, "SE"), (90.0, "E"), (135.0, "NE"),
+        (180.0, "N"), (225.0, "NW"), (270.0, "W"), (315.0, "SW"), (360.0, "S"),
+    ]
+    best = min(dirs, key=lambda pair: abs(d - pair[0]))
+    return best[1]
+
+
+def normalize_build(raw: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every build preset dict has all required fields with clean numeric types."""
+    b = dict(raw)
+    b["id"] = str(b.get("id") or f"build_{uuid_mod.uuid4().hex[:8]}")
+    b["name"] = str(b.get("name") or "Untitled Build").strip()
+    b["player"] = str(b.get("player") or "").strip()
+    b["dimension"] = str(b.get("dimension") or "overworld").strip()
+    b["center_x"] = round(float(b.get("center_x", 0.0)), 1)
+    b["center_y"] = round(float(b.get("center_y", 70.0)), 1)
+    b["center_z"] = round(float(b.get("center_z", 0.0)), 1)
+    b["radius"] = max(15.0, round(float(b.get("radius", 65.0)), 1))
+    b["cam_azimuth_deg"] = round(float(b.get("cam_azimuth_deg", 45.0)) % 360.0, 1)
+    b["cam_dist"] = max(12.0, round(float(b.get("cam_dist", 55.0)), 1))
+    b["cam_height"] = max(5.0, round(float(b.get("cam_height", 35.0)), 1))
+    b["cam_mode"] = str(b.get("cam_mode") or "fixed").lower()
+    if b["cam_mode"] not in ("fixed", "pan", "none"):
+        b["cam_mode"] = "fixed"
+    b["pan_arc_deg"] = round(float(b.get("pan_arc_deg", 35.0)), 1)
+    b["use_exact_cam"] = bool(b.get("use_exact_cam", False))
+    if b["use_exact_cam"]:
+        b["cam_x"] = round(float(b.get("cam_x", b["center_x"])), 3)
+        b["cam_y"] = round(float(b.get("cam_y", b["center_y"] + b["cam_height"])), 3)
+        b["cam_z"] = round(float(b.get("cam_z", b["center_z"])), 3)
+        b["cam_yaw"] = round(float(b.get("cam_yaw", 0.0)), 2)
+        b["cam_pitch"] = round(float(b.get("cam_pitch", 25.0)), 2)
+    else:
+        cx, cy, cz, yaw, pitch = compute_camera_pose(b)
+        b["cam_x"], b["cam_y"], b["cam_z"], b["cam_yaw"], b["cam_pitch"] = cx, cy, cz, yaw, pitch
+    b["hours_label"] = str(b.get("hours_label") or "")
+    b["era_label"] = str(b.get("era_label") or "")
+    b["notes"] = str(b.get("notes") or "")
+    return b
+
+
+def catalog_path(world_dir: str) -> str:
+    return os.path.join(world_dir, BUILD_CAMERAS_FILE)
+
+
+def load_builds(world_dir: str | None) -> list[dict[str, Any]]:
+    """Load saved fixed-camera build presets for *world_dir*, seeding the 11 defaults on first run."""
+    if not world_dir or not os.path.isdir(world_dir):
+        return [normalize_build(copy.deepcopy(b)) for b in DEFAULT_BUILDS]
+    p = catalog_path(world_dir)
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            items = raw.get("builds") if isinstance(raw, dict) else raw
+            if isinstance(items, list) and items:
+                return [normalize_build(x) for x in items if isinstance(x, dict)]
+        except Exception:
+            pass
+    seeded = [normalize_build(copy.deepcopy(b)) for b in DEFAULT_BUILDS]
+    try:
+        save_builds(world_dir, seeded)
+    except OSError:
+        pass
+    return seeded
+
+
+def save_builds(world_dir: str, builds: list[dict[str, Any]]) -> str:
+    """Persist fixed-camera build presets to ``<world_dir>/build_cameras.json``."""
+    os.makedirs(world_dir, exist_ok=True)
+    p = catalog_path(world_dir)
+    payload = {
+        "version": 1,
+        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "builds": [normalize_build(b) for b in builds],
+    }
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    os.replace(tmp, p)
+    return p
+
+
+def grab_live_minecraft_camera() -> dict[str, Any]:
+    """Read the live camera pose from any running Flashback Minecraft instance with ``mcsm-link 0.8.51+``."""
+    link, why = flashlink.find_link(timeout=1.0)
+    if link is None:
+        return {"ok": False, "error": why}
+    try:
+        res = link.camera(timeout=2.5)
+    except OSError as exc:
+        return {"ok": False, "error": f"Could not reach Minecraft: {exc}"}
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = res.get("error") if isinstance(res, dict) else "Unexpected response"
+        if "404" in str(err) or "not found" in str(err).lower():
+            return {
+                "ok": False,
+                "error": "Your running Minecraft is using an older mcsm-link (< 0.8.51). Restart Minecraft to load 0.8.51!",
+            }
+        return {"ok": False, "error": str(err or "No active camera in Minecraft.")}
+    res["instance"] = (link.instance or {}).get("name") or "Minecraft"
+    return res
+
+
+def find_recordings_for_build(
+    data,
+    build: dict[str, Any],
+    *,
+    include_other_players: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """Find all disk-accessible recordings relevant to *build*, grouped cleanly by MC version.
+
+    Groups by ``mc_version`` (e.g. ``1.21.11``, ``26.1.2``, ``1.21.5``) so every group can be
+    merged cleanly into one single uninterrupted Flashback replay without version mismatches!
+    """
+    if data is None or not getattr(data, "replays", None):
+        return {}
+    def _norm_pl(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+    target_player = _norm_pl(str(build.get("player") or ""))
+    groups: dict[str, list[dict[str, Any]]] = {}
+
+    for r in data.replays:
+        r_player = str(getattr(r, "recorded_player", "") or "").strip()
+        if not r_player:
+            pns = getattr(r, "player_names", None) or []
+            if pns:
+                r_player = str(pns[0] or "").strip()
+        if target_player and not include_other_players:
+            if _norm_pl(r_player) != target_player:
+                continue
+        fpath = cli._replay_file(data, r)
+        if not fpath or not os.path.isfile(fpath):
+            continue
+        low = fpath.lower()
+        if not (low.endswith(".zip") or low.endswith(".mcpr")):
+            continue
+        mc_ver = str(getattr(r, "mc_version", "") or "").strip()
+        if not mc_ver:
+            mc_ver = "1.21.5" if low.endswith(".mcpr") else "unknown"
+        start_dt = getattr(r, "start", None)
+        dur_ms = getattr(r, "duration_ms", None)
+        dur_sec = float(dur_ms) / 1000.0 if dur_ms else 0.0
+        if dur_sec <= 0.0:
+            end_dt = getattr(r, "end", None)
+            if start_dt and end_dt:
+                try:
+                    dur_sec = max(0.0, (end_dt - start_dt).total_seconds())
+                except Exception:
+                    dur_sec = 0.0
+        ts = start_dt.timestamp() if start_dt else 0.0
+        date_str = start_dt.strftime("%Y-%m-%d %H:%M") if start_dt else os.path.basename(fpath)[:16]
+        fmt = "RM .mcpr" if low.endswith(".mcpr") else "Flashback"
+        entry = {
+            "path": fpath,
+            "filename": os.path.basename(fpath),
+            "player": r_player or "Unknown",
+            "mc_version": mc_ver,
+            "format": fmt,
+            "start_ts": ts,
+            "date": date_str,
+            "duration_sec": round(dur_sec, 1),
+        }
+        groups.setdefault(mc_ver, []).append(entry)
+
+    # Sort each version group chronologically
+    for mv in list(groups.keys()):
+        groups[mv].sort(key=lambda x: (x["start_ts"], x["filename"]))
+    return groups
+
+
+def pick_milestone_recordings(recs: list[dict[str, Any]], count: int = 5) -> list[int]:
+    """Pick *count* evenly spaced Start -> Middle -> Finished milestone indices from *recs*.
+
+    Prefers substantial build sessions (>= 15 min) when available so you immediately capture
+    real building progress instead of 1-minute accidental logins!
+    """
+    n = len(recs)
+    if n == 0:
+        return []
+    count = max(1, min(int(count), n))
+    if n <= count:
+        return list(range(n))
+
+    # Prefer sessions >= 15 minutes if enough exist; fall back to >= 5 min, then all
+    pool = [i for i, r in enumerate(recs) if float(r.get("duration_sec") or 0) >= 900.0]
+    if len(pool) < count:
+        pool = [i for i, r in enumerate(recs) if float(r.get("duration_sec") or 0) >= 300.0]
+    if len(pool) < count:
+        pool = list(range(n))
+
+    if count == 1:
+        return [pool[len(pool) // 2]]
+    picked: list[int] = []
+    seen: set[int] = set()
+    for k in range(count):
+        pos = int(round(k * (len(pool) - 1) / float(count - 1)))
+        idx = pool[pos]
+        if idx not in seen:
+            picked.append(idx)
+            seen.add(idx)
+    return sorted(picked)
+
+
+def resolve_flashback_dir_for_version(mc_version: str) -> tuple[str, str]:
+    """Find the best Flashback ``flashback/`` directory and instance name for *mc_version*."""
+    folders = fbm.flashback_folders()
+    if not folders:
+        raise RuntimeError("No Flashback Minecraft instances were found on this PC.")
+    mv = str(mc_version or "").strip()
+    # Exact match first
+    for f in folders:
+        if str(f.get("mc") or "").strip() == mv:
+            return f["path"], str(f.get("name") or mv)
+    # Major.minor match (e.g. 26.2 -> 26.1.2 / 26.2)
+    parts = mv.split(".")
+    prefix = ".".join(parts[:2]) if len(parts) >= 2 else mv
+    for f in folders:
+        fmc = str(f.get("mc") or "").strip()
+        if prefix and fmc.startswith(prefix):
+            return f["path"], str(f.get("name") or fmc)
+    return folders[0]["path"], str(folders[0].get("name") or "Flashback")
+
+
+def prepare_and_open_camera_preview(
+    build: dict[str, Any],
+    rec_entry: dict[str, Any],
+    *,
+    launch: bool = True,
+) -> dict[str, Any]:
+    """Create/reuse a fast 1-recording preview copy locked to *build*'s exact fixed camera & open in Flashback.
+
+    Lets you visually check trees, hills, and framing inside Minecraft in seconds — then fly to
+    a better spot and click **"Grab Live Camera from Minecraft"** to save your exact angle!
+    """
+    b = normalize_build(build)
+    src_path = rec_entry["path"]
+    mc_ver = str(rec_entry.get("mc_version") or "1.21.11")
+    fb_dir, inst_name = resolve_flashback_dir_for_version(mc_ver)
+    rdir = os.path.join(fb_dir, "replays")
+    os.makedirs(rdir, exist_ok=True)
+
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", b["id"])[:40] or "build"
+    preview_name = f"Cam Preview - {b['name']}"
+    dst_zip = os.path.join(rdir, f"_mcsm_cam_preview_{safe_id}.zip")
+
+    if src_path.lower().endswith(".mcpr"):
+        mres = m2f.convert_mcpr_to_flashback(
+            src_path, dst_zip,
+            display_name=preview_name,
+            max_end_sec=600.0,
+            source_player=str(rec_entry.get("player") or b.get("player") or ""),
+        )
+        uid = mres["uuid"]
+        fbm.register_copy(dst_zip, uid, "", "Cam Preview", preview_name)
+    else:
+        # Fast safe-copy of 1 single Flashback .zip (no heavy multi-merge!)
+        shutil.copy2(src_path, dst_zip)
+        uid, _total_ticks = _register_preview_zip(fb_dir, dst_zip, preview_name)
+
+    cam_x, cam_y, cam_z, cam_yaw, cam_pitch = compute_camera_pose(b)
+    doc = fbpanel.read_panel(fb_dir, uid)
+    doc["replay"] = uid
+    doc["name"] = preview_name
+    doc["file"] = os.path.basename(dst_zip)
+    doc["copy"] = True
+    doc["note"] = (
+        f"Camera Angle Preview for {b['name']} @ ({cam_x:.1f}, {cam_y:.1f}, {cam_z:.1f}) "
+        f"yaw={cam_yaw:.1f} pitch={cam_pitch:.1f}. Fly to adjust, then click Grab Live Camera in MCSM!"
+    )
+    # Minimal 5-tick span skips timelapse insertion (end <= start+10) while still applying the
+    # exact fixed camera keyframe + teleporting the live free-cam straight to your angle on open!
+    doc["pending_area_timelapse"] = {
+        "center_x": b["center_x"],
+        "center_y": b["center_y"],
+        "center_z": b["center_z"],
+        "radius": b["radius"],
+        "cam_height": b["cam_height"],
+        "cam_dist": b["cam_dist"],
+        "cam_azimuth_deg": b["cam_azimuth_deg"],
+        "pan_arc_deg": b["pan_arc_deg"],
+        "cam_mode": b["cam_mode"] if b["cam_mode"] != "none" else "fixed",
+        "use_exact_cam": True,
+        "cam_x": cam_x,
+        "cam_y": cam_y,
+        "cam_z": cam_z,
+        "cam_yaw": cam_yaw,
+        "cam_pitch": cam_pitch,
+        "spans": [{
+            "start_tick": 0,
+            "end_tick": 5,
+            "output_sec": 1.0,
+            "soft_sec": 0.0,
+        }],
+    }
+    fbpanel.save_panel(fb_dir, uid, doc)
+
+    open_res = {}
+    if launch:
+        open_res = fbpanel.open_in_flashback(fb_dir, dst_zip, instance_name=inst_name)
+    return {
+        "file": dst_zip,
+        "uuid": uid,
+        "instance": inst_name,
+        "cam": (cam_x, cam_y, cam_z, cam_yaw, cam_pitch),
+        "open": open_res,
+    }
+
+
+def _register_preview_zip(flashback_dir: str, zip_path: str, display_name: str) -> tuple[str, int]:
+    """Update metadata.json inside a copied preview zip with a fresh UUID + register as safe copy."""
+    import zipfile as _zf
+    new_uid = str(uuid_mod.uuid4())
+    orig_uid = ""
+    total_ticks = 2400
+    tmp_zip = zip_path + ".rewriting.zip"
+    with _zf.ZipFile(zip_path, "r") as zin, _zf.ZipFile(tmp_zip, "w", compression=_zf.ZIP_STORED) as zout:
+        for info in zin.infolist():
+            raw = zin.read(info.filename)
+            if info.filename == "metadata.json":
+                meta = json.loads(raw.decode("utf-8"))
+                orig_uid = str(meta.get("uuid") or "")
+                meta["uuid"] = new_uid
+                meta["name"] = display_name
+                total_ticks = int(meta.get("total_ticks") or 2400)
+                raw = json.dumps(meta, indent=2).encode("utf-8")
+            zout.writestr(info, raw)
+    os.replace(tmp_zip, zip_path)
+    fbm.register_copy(zip_path, new_uid, orig_uid, "Cam Preview", display_name)
+    return new_uid, total_ticks
+
+
+def build_fixed_camera_timelapse(
+    build: dict[str, Any],
+    selected_recs: list[dict[str, Any]],
+    *,
+    target_output_sec: float | None = 45.0,
+    target_speed: float = 20.0,
+    min_gap_sec: float = 12.0,
+    soft_ramp: bool = True,
+    filter_to_builder: bool = True,
+    open_after: bool = True,
+    say=print,
+) -> dict[str, Any]:
+    """Build ONE unified fixed-camera timelapse replay for *build* from *selected_recs* and open in Flashback."""
+    if not selected_recs:
+        raise ValueError("Select at least 1 recording first (or click 'Pick 5 Key Milestones').")
+    b = normalize_build(build)
+    mcs = {str(r.get("mc_version") or "?") for r in selected_recs}
+    if len(mcs) > 1:
+        raise ValueError(
+            f"Selected recordings span multiple MC versions ({', '.join(sorted(mcs))}). "
+            f"Pick recordings from one MC version dropdown at a time."
+        )
+    mc_ver = next(iter(mcs))
+    fb_dir, inst_name = resolve_flashback_dir_for_version(mc_ver)
+    paths = [r["path"] for r in selected_recs]
+    cam_pose = compute_camera_pose(b)
+    players = {b["player"]} if (filter_to_builder and b.get("player")) else None
+    disp = f"Timelapse - {b['name']} ({mc_ver})"
+
+    res = areatimelapse.build_multi_recording_area_timelapse(
+        paths,
+        fb_dir,
+        b["center_x"],
+        b["center_y"],
+        b["center_z"],
+        b["radius"],
+        display_name=disp,
+        target_speed=target_speed,
+        target_output_sec=target_output_sec,
+        players=players,
+        min_gap_sec=min_gap_sec,
+        cam_height=b["cam_height"],
+        cam_dist=b["cam_dist"],
+        cam_mode=b["cam_mode"],
+        cam_azimuth_deg=b["cam_azimuth_deg"],
+        pan_arc_deg=b["pan_arc_deg"],
+        exact_cam=cam_pose if b["use_exact_cam"] else None,
+        soft_ramp=soft_ramp,
+        say=say,
+    )
+    res["instance"] = inst_name
+    res["cam_pose"] = cam_pose
+    if open_after:
+        res["open"] = fbpanel.open_in_flashback(fb_dir, res["file"], instance_name=inst_name)
+    return res

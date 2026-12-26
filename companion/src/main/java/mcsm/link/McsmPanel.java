@@ -6289,23 +6289,44 @@ public final class McsmPanel {
                 if (err.isEmpty()) addedTl++;
             }
         }
-        // Optional overhead framing camera keyframe(s) pointing directly at (center_x, center_y, center_z)
+        // Optional fixed or slow-pan overhead framing camera keyframe(s) pointing directly at the build!
         if (!"none".equalsIgnoreCase(plan.cam_mode) && plan.spans != null && !plan.spans.isEmpty()) {
             int firstTick = plan.spans.get(0).start_tick;
             int lastTick = plan.spans.get(plan.spans.size() - 1).end_tick;
-            double dist = Math.max(12.0, plan.cam_dist);
-            double dy = Math.max(8.0, plan.cam_height);
-            double x1 = plan.center_x + dist * 0.707;
-            double y1 = plan.center_y + dy;
-            double z1 = plan.center_z + dist * 0.707;
-            float[] yp1 = lookAtYawPitch(x1, y1, z1, plan.center_x, plan.center_y + 2.0, plan.center_z);
-            FlashbackBridge.insertCameraKeyframeAt(firstTick, x1, y1, z1, yp1[0], yp1[1]);
+            double x1, y1, z1;
+            float yaw1, pitch1;
+            if (plan.use_exact_cam) {
+                x1 = plan.cam_x;
+                y1 = plan.cam_y;
+                z1 = plan.cam_z;
+                yaw1 = plan.cam_yaw;
+                pitch1 = plan.cam_pitch;
+            } else {
+                double dist = Math.max(12.0, plan.cam_dist);
+                double dy = Math.max(5.0, plan.cam_height);
+                double azRad = Math.toRadians(plan.cam_azimuth_deg);
+                x1 = plan.center_x + Math.sin(azRad) * dist;
+                y1 = plan.center_y + dy;
+                z1 = plan.center_z + Math.cos(azRad) * dist;
+                float[] yp1 = lookAtYawPitch(x1, y1, z1, plan.center_x, plan.center_y + 2.0, plan.center_z);
+                yaw1 = yp1[0];
+                pitch1 = yp1[1];
+            }
+            FlashbackBridge.insertCameraKeyframeAt(firstTick, x1, y1, z1, yaw1, pitch1);
             if ("pan".equalsIgnoreCase(plan.cam_mode) && lastTick > firstTick + 20) {
-                double x2 = plan.center_x - dist * 0.707;
-                double z2 = plan.center_z + dist * 0.707;
+                double dist = Math.max(12.0, Math.hypot(x1 - plan.center_x, z1 - plan.center_z));
+                double baseAz = Math.atan2(x1 - plan.center_x, z1 - plan.center_z);
+                double endAz = baseAz + Math.toRadians(plan.pan_arc_deg != 0.0 ? plan.pan_arc_deg : 35.0);
+                double x2 = plan.center_x + Math.sin(endAz) * dist;
+                double z2 = plan.center_z + Math.cos(endAz) * dist;
                 float[] yp2 = lookAtYawPitch(x2, y1, z2, plan.center_x, plan.center_y + 2.0, plan.center_z);
                 FlashbackBridge.insertCameraKeyframeAt(lastTick, x2, y1, z2, yp2[0], yp2[1]);
+            } else if (lastTick > firstTick + 20) {
+                // Lock fixed camera cleanly at both start and end so it never drifts!
+                FlashbackBridge.insertCameraKeyframeAt(lastTick, x1, y1, z1, yaw1, pitch1);
             }
+            // Also move the live free-cam straight to the fixed camera spot so you immediately see the angle!
+            moveFreeCamera(x1, y1, z1, yaw1, pitch1, true);
         }
         areaCx = plan.center_x; areaCy = plan.center_y; areaCz = plan.center_z;
         areaRadius = plan.radius; areaSet = true;

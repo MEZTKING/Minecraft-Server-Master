@@ -62,6 +62,10 @@ class Link:
     def status(self, timeout: float = 2.0) -> dict:
         return self.json("GET", "/status", timeout=timeout)
 
+    def camera(self, timeout: float = 2.0) -> dict:
+        """Read the live camera pose ``{ok, x, y, z, yaw, pitch, replay, tick}`` (mcsm-link 0.8.51+)."""
+        return self.json("GET", "/camera", timeout=timeout)
+
     def view(self, tick: int | None, pos=None, yaw=None, pitch=None, fov=None, roll=None) -> dict:
         body: dict = {"tick": tick}
         if pos is not None:

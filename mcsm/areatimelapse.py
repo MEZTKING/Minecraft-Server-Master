@@ -470,6 +470,9 @@ def build_multi_recording_area_timelapse(
     cam_height: float = 28.0,
     cam_dist: float = 34.0,
     cam_mode: str = "fixed",   # "fixed", "pan", or "none"
+    cam_azimuth_deg: float = 45.0,
+    pan_arc_deg: float = 35.0,
+    exact_cam: tuple[float, float, float, float, float] | None = None,
     soft_ramp: bool = True,
     say: Callable[[str], None] = print,
 ) -> dict:
@@ -606,16 +609,26 @@ def build_multi_recording_area_timelapse(
         f"{len(active_paths)} rec(s), {len(tl_spans)} active window(s), {len(cuts_list)} break(s) auto-cut | "
         f"~{est_final_sec:.0f}s final @ {eff_speed:.1f}x"
     )
-    doc["pending_area_timelapse"] = {
+    pending_cam: dict = {
         "center_x": round(float(center_x), 2),
         "center_y": round(float(center_y), 2),
         "center_z": round(float(center_z), 2),
         "radius": round(float(radius), 1),
         "cam_height": round(float(cam_height), 1),
         "cam_dist": round(float(cam_dist), 1),
+        "cam_azimuth_deg": round(float(cam_azimuth_deg) % 360.0, 2),
+        "pan_arc_deg": round(float(pan_arc_deg), 2),
         "cam_mode": cam_mode,
+        "use_exact_cam": bool(exact_cam is not None),
         "spans": tl_spans,
     }
+    if exact_cam is not None and len(exact_cam) >= 5:
+        pending_cam["cam_x"] = round(float(exact_cam[0]), 3)
+        pending_cam["cam_y"] = round(float(exact_cam[1]), 3)
+        pending_cam["cam_z"] = round(float(exact_cam[2]), 3)
+        pending_cam["cam_yaw"] = round(float(exact_cam[3]), 2)
+        pending_cam["cam_pitch"] = round(float(exact_cam[4]), 2)
+    doc["pending_area_timelapse"] = pending_cam
     fbpanel.save_panel(flashback_dir, uid, doc)
     prog_mod.report(len(source_paths) + 2, len(source_paths) + 2,
                     f"Built Smart Area Timelapse: {os.path.basename(dst_zip)}")

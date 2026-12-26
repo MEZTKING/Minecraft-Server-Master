@@ -2381,6 +2381,7 @@ class App(ttk.Frame):
         ttk.Button(fb_btns, text="Make safe copy", command=self._vid_make_copy).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Split / Trim…", command=self._vid_split_trim_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="🔗 Combine…", command=self._vid_combine_replays_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(fb_btns, text="🏰 Base Cameras…", command=self._open_build_cameras_studio).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="🏗️ Area Timelapse…", command=self._vid_area_timelapse_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Convert .mcpr…", command=self._vid_convert_mcpr_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(fb_btns, text="Delete copy", command=self._vid_delete_copy).pack(side="left", padx=(0, 4))
@@ -7309,9 +7310,781 @@ class App(ttk.Frame):
 
         brow = ttk.Frame(body)
         brow.grid(row=4, column=0, sticky="ew")
+        ttk.Button(
+            brow, text="🏰 Fixed-Camera Build Catalog…",
+            command=lambda: (win.destroy(), self._open_build_cameras_studio()),
+        ).pack(side="left")
         ttk.Button(brow, text="🏗️ Build Smart Area Timelapse", command=_build).pack(side="right")
         ttk.Button(brow, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 6))
         self._style_toplevel(win)
+
+    def _open_build_cameras_studio(self) -> None:
+        """Adjustable Fixed-Camera Base & Big Build Timelapse Studio."""
+        import copy as _copy
+        import math as _math
+        import uuid as _uuid
+        from . import build_cameras as bc
+
+        world_dir = self._discord_world_dir() if hasattr(self, "_discord_world_dir") else None
+        builds: list[dict] = bc.load_builds(world_dir)
+
+        win = tk.Toplevel(self)
+        win.title("🏰 Fixed-Camera Base & Big Build Timelapse Studio")
+        win.geometry("1260x820")
+        win.minsize(1060, 700)
+        win.transient(self)
+
+        outer = ttk.Frame(win, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        # Top 3-step guide banner
+        guide = ttk.Frame(outer)
+        guide.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(
+            guide,
+            text="1. Pick any player's home or big build on the left   →   "
+                 "2. Adjust its fixed camera (drag the blueprint, tweak distance/height, or Grab Live Camera from Minecraft)   →   "
+                 "3. Pick an MC Version era below, click '⚡ Pick 5 Key Milestones', and Build!",
+            font=("Segoe UI", 9, "bold"),
+            foreground="#1f4e79",
+            wraplength=1220,
+        ).pack(side="left", fill="x", expand=True)
+
+        paned = ttk.Panedwindow(outer, orient="horizontal")
+        paned.grid(row=1, column=0, sticky="nsew")
+
+        # ── LEFT PANE: Pre-configured Player Homes & Big Builds ──────────
+        left = ttk.Frame(paned, padding=(0, 0, 8, 0))
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        paned.add(left, weight=2)
+
+        ttk.Label(left, text="Server Big Builds & Player Homes (Fixed Cameras Pre-Configured):",
+                  font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+
+        bt_wrap = ttk.Frame(left)
+        bt_wrap.grid(row=1, column=0, sticky="nsew")
+        bt_wrap.columnconfigure(0, weight=1)
+        bt_wrap.rowconfigure(0, weight=1)
+
+        btree = ttk.Treeview(
+            bt_wrap,
+            columns=("name", "player", "coords", "hours"),
+            show="headings",
+            selectmode="browse",
+        )
+        for cid, hdr, w, st in (
+            ("name", "Build / Home", 210, True),
+            ("player", "Builder", 95, False),
+            ("coords", "X, Y, Z", 108, False),
+            ("hours", "Time", 88, False),
+        ):
+            btree.heading(cid, text=hdr)
+            btree.column(cid, width=w, stretch=st)
+        btree.grid(row=0, column=0, sticky="nsew")
+        bsb = ttk.Scrollbar(bt_wrap, orient="vertical", command=btree.yview)
+        bsb.grid(row=0, column=1, sticky="ns")
+        btree.configure(yscrollcommand=bsb.set)
+
+        lbtns = ttk.Frame(left)
+        lbtns.grid(row=2, column=0, sticky="ew", pady=(6, 6))
+
+        era_var = tk.StringVar(value="")
+        notes_var = tk.StringVar(value="")
+        note_f = ttk.LabelFrame(left, text="Selected Build Era & Notes", padding=6)
+        note_f.grid(row=3, column=0, sticky="ew")
+        note_f.columnconfigure(0, weight=1)
+        ttk.Label(note_f, textvariable=era_var, foreground="#2c5282", font=("Segoe UI", 9, "bold")).grid(
+            row=0, column=0, sticky="w", pady=(0, 3))
+        ttk.Entry(note_f, textvariable=notes_var).grid(row=1, column=0, sticky="ew")
+
+        # ── RIGHT PANE: Top = Fixed Camera Designer, Bottom = Guided Recordings ──
+        right = ttk.Frame(paned, padding=(6, 0, 0, 0))
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+        paned.add(right, weight=5)
+
+        cam_lf = ttk.LabelFrame(right, text="Adjustable Fixed Camera (Drag Blueprint or Use Controls)", padding=8)
+        cam_lf.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        cam_lf.columnconfigure(1, weight=1)
+
+        # Interactive Top-Down Blueprint Canvas
+        canvas_box = ttk.Frame(cam_lf)
+        canvas_box.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
+        cam_cv = tk.Canvas(canvas_box, width=250, height=230, bg="#0f172a", highlightthickness=1,
+                           highlightbackground="#334155", cursor="crosshair")
+        cam_cv.pack()
+        hud_var = tk.StringVar(value="Drag cyan camera dot to swing angle & distance")
+        ttk.Label(canvas_box, textvariable=hud_var, font=("Consolas", 8), foreground="#334155",
+                  wraplength=250, justify="center").pack(pady=(4, 0))
+
+        # Camera & Build Controls Grid
+        ctrl = ttk.Frame(cam_lf)
+        ctrl.grid(row=0, column=1, sticky="nsew")
+        for c_i in (1, 3, 5, 7):
+            ctrl.columnconfigure(c_i, weight=1)
+
+        v_name = tk.StringVar()
+        v_player = tk.StringVar()
+        v_cx = tk.StringVar(value="0")
+        v_cy = tk.StringVar(value="70")
+        v_cz = tk.StringVar(value="0")
+        v_rad = tk.StringVar(value="70")
+        v_az = tk.DoubleVar(value=45.0)
+        v_dist = tk.DoubleVar(value=58.0)
+        v_height = tk.DoubleVar(value=36.0)
+        v_mode = tk.StringVar(value="fixed")
+        v_pan = tk.StringVar(value="35")
+        v_exact = tk.BooleanVar(value=False)
+        v_ex_x = tk.StringVar(value="0")
+        v_ex_y = tk.StringVar(value="100")
+        v_ex_z = tk.StringVar(value="0")
+        v_ex_yaw = tk.StringVar(value="0")
+        v_ex_pitch = tk.StringVar(value="30")
+        v_az_txt = tk.StringVar(value="45° (SE)")
+        v_dh_txt = tk.StringVar(value="Dist 58b · Height +36b")
+
+        state = {"idx": 0, "loading": False, "groups": {}, "ver_keys": [], "cur_recs": [], "checked": set()}
+
+        ttk.Label(ctrl, text="Build Name:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_name).grid(row=0, column=1, columnspan=4, sticky="ew", padx=(0, 8), pady=2)
+        ttk.Label(ctrl, text="Builder:").grid(row=0, column=5, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_player, width=14).grid(row=0, column=6, columnspan=2, sticky="ew", pady=2)
+
+        ttk.Label(ctrl, text="Center X:").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_cx, width=9).grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(ctrl, text="Y:").grid(row=1, column=2, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_cy, width=7).grid(row=1, column=3, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(ctrl, text="Z:").grid(row=1, column=4, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_cz, width=9).grid(row=1, column=5, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(ctrl, text="Radius:").grid(row=1, column=6, sticky="w", padx=(0, 4), pady=2)
+        ttk.Entry(ctrl, textvariable=v_rad, width=7).grid(row=1, column=7, sticky="ew", pady=2)
+
+        # Compass quick row
+        comp_f = ttk.Frame(ctrl)
+        comp_f.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(4, 2))
+        ttk.Label(comp_f, text="Camera Side:").pack(side="left", padx=(0, 4))
+
+        def _set_az(deg: float) -> None:
+            v_exact.set(False)
+            v_az.set(round(deg % 360.0, 1))
+            _sync_from_controls()
+
+        for lbl, deg in bc.COMPASS_PRESETS:
+            ttk.Button(comp_f, text=lbl, width=3, command=lambda d=deg: _set_az(d)).pack(side="left", padx=1)
+        ttk.Scale(comp_f, from_=0, to=359, variable=v_az, orient="horizontal", length=120,
+                  command=lambda _v: _on_slider()).pack(side="left", padx=(6, 4), fill="x", expand=True)
+        ttk.Label(comp_f, textvariable=v_az_txt, width=10, font=("Consolas", 8)).pack(side="left")
+
+        # Distance & Height sliders
+        dh_f = ttk.Frame(ctrl)
+        dh_f.grid(row=3, column=0, columnspan=8, sticky="ew", pady=2)
+        ttk.Label(dh_f, text="Dist:").pack(side="left", padx=(0, 3))
+        ttk.Scale(dh_f, from_=15, to=125, variable=v_dist, orient="horizontal", length=130,
+                  command=lambda _v: _on_slider()).pack(side="left", padx=(0, 8), fill="x", expand=True)
+        ttk.Label(dh_f, text="Height +Y:").pack(side="left", padx=(0, 3))
+        ttk.Scale(dh_f, from_=6, to=90, variable=v_height, orient="horizontal", length=130,
+                  command=lambda _v: _on_slider()).pack(side="left", padx=(0, 8), fill="x", expand=True)
+        ttk.Label(dh_f, textvariable=v_dh_txt, font=("Consolas", 8), width=23).pack(side="left")
+
+        # Camera Mode & Pan Arc
+        mode_f = ttk.Frame(ctrl)
+        mode_f.grid(row=4, column=0, columnspan=8, sticky="ew", pady=2)
+        ttk.Label(mode_f, text="Camera Style:").pack(side="left", padx=(0, 4))
+        ttk.Radiobutton(mode_f, text="Locked Fixed Camera", variable=v_mode, value="fixed",
+                        command=lambda: _sync_from_controls()).pack(side="left", padx=(0, 8))
+        ttk.Radiobutton(mode_f, text="Gentle Slow Pan", variable=v_mode, value="pan",
+                        command=lambda: _sync_from_controls()).pack(side="left", padx=(0, 6))
+        ttk.Label(mode_f, text="Pan Arc (°):").pack(side="left", padx=(4, 3))
+        ttk.Entry(mode_f, textvariable=v_pan, width=5).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(mode_f, text="Use Exact Manual X/Y/Z/Yaw/Pitch", variable=v_exact,
+                        command=lambda: _sync_from_controls()).pack(side="left")
+
+        # Exact camera pose row
+        ex_f = ttk.Frame(ctrl)
+        ex_f.grid(row=5, column=0, columnspan=8, sticky="ew", pady=2)
+        for lbl, var, w in (("Cam X:", v_ex_x, 8), ("Y:", v_ex_y, 7), ("Z:", v_ex_z, 8),
+                            ("Yaw:", v_ex_yaw, 7), ("Pitch:", v_ex_pitch, 6)):
+            ttk.Label(ex_f, text=lbl).pack(side="left", padx=(0, 2))
+            e = ttk.Entry(ex_f, textvariable=var, width=w)
+            e.pack(side="left", padx=(0, 6))
+            e.bind("<FocusOut>", lambda _e: _sync_from_controls())
+
+        # Camera Action Buttons
+        cact = ttk.Frame(ctrl)
+        cact.grid(row=6, column=0, columnspan=8, sticky="ew", pady=(6, 0))
+
+        # ── RIGHT BOTTOM: Guided "Where to Start" Recording Picker ───────
+        rec_lf = ttk.LabelFrame(
+            right,
+            text="Guided 'Where to Start' Recordings (Grouped by MC Version so Merging Always Works)",
+            padding=8,
+        )
+        rec_lf.grid(row=1, column=0, sticky="nsew")
+        rec_lf.columnconfigure(0, weight=1)
+        rec_lf.rowconfigure(1, weight=1)
+
+        rbar = ttk.Frame(rec_lf)
+        rbar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+
+        v_mc_era = tk.StringVar(value="")
+        v_builder_only = tk.BooleanVar(value=True)
+        ttk.Label(rbar, text="MC Version:").pack(side="left", padx=(0, 4))
+        mc_cb = ttk.Combobox(rbar, textvariable=v_mc_era, state="readonly", width=28)
+        mc_cb.pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(rbar, text="Builder only", variable=v_builder_only,
+                        command=lambda: _refresh_recordings()).pack(side="left", padx=(0, 8))
+
+        def _pick_k(k: int) -> None:
+            recs = state["cur_recs"]
+            state["checked"] = set(bc.pick_milestone_recordings(recs, k))
+            _render_rec_tree()
+
+        ttk.Button(rbar, text="⚡ Pick 5 Key Milestones", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 4))
+        ttk.Button(rbar, text="Pick 3", width=6, command=lambda: _pick_k(3)).pack(side="left", padx=(0, 2))
+        ttk.Button(rbar, text="Pick 8", width=6, command=lambda: _pick_k(8)).pack(side="left", padx=(0, 2))
+        ttk.Button(rbar, text="All", width=4, command=lambda: (state.__setitem__("checked", set(range(len(state["cur_recs"])))), _render_rec_tree())).pack(side="left", padx=(0, 2))
+        ttk.Button(rbar, text="None", width=5, command=lambda: (state.__setitem__("checked", set()), _render_rec_tree())).pack(side="left")
+
+        rt_wrap = ttk.Frame(rec_lf)
+        rt_wrap.grid(row=1, column=0, sticky="nsew")
+        rt_wrap.columnconfigure(0, weight=1)
+        rt_wrap.rowconfigure(0, weight=1)
+
+        rtree = ttk.Treeview(
+            rt_wrap,
+            columns=("use", "date", "dur", "player", "fmt", "file"),
+            show="headings",
+            height=9,
+        )
+        for cid, hdr, w, st in (
+            ("use", "Use", 42, False),
+            ("date", "Recorded", 125, False),
+            ("dur", "Length", 68, False),
+            ("player", "Player", 105, False),
+            ("fmt", "Format", 78, False),
+            ("file", "Recording File", 320, True),
+        ):
+            rtree.heading(cid, text=hdr)
+            rtree.column(cid, width=w, stretch=st, anchor="center" if cid in ("use", "dur", "fmt") else "w")
+        rtree.grid(row=0, column=0, sticky="nsew")
+        rsb = ttk.Scrollbar(rt_wrap, orient="vertical", command=rtree.yview)
+        rsb.grid(row=0, column=1, sticky="ns")
+        rtree.configure(yscrollcommand=rsb.set)
+
+        def _toggle_rec_row(event) -> None:
+            iid = rtree.identify_row(event.y)
+            if not iid:
+                return
+            try:
+                idx = int(iid)
+            except ValueError:
+                return
+            if idx in state["checked"]:
+                state["checked"].remove(idx)
+            else:
+                state["checked"].add(idx)
+            _render_rec_tree()
+
+        rtree.bind("<Button-1>", _toggle_rec_row)
+
+        rec_summary_var = tk.StringVar(value="Select a build on the left to see its recordings.")
+        ttk.Label(rec_lf, textvariable=rec_summary_var, foreground="#475569", font=("Segoe UI", 8)).grid(
+            row=2, column=0, sticky="w", pady=(4, 4))
+
+        # Bottom Build Controls
+        bbar = ttk.Frame(rec_lf)
+        bbar.grid(row=3, column=0, sticky="ew")
+        v_out_sec = tk.StringVar(value="45")
+        v_gap_sec = tk.StringVar(value="12")
+        v_soft = tk.BooleanVar(value=True)
+        v_open_after = tk.BooleanVar(value=True)
+
+        ttk.Label(bbar, text="Target Output (s):").pack(side="left", padx=(0, 3))
+        ttk.Entry(bbar, textvariable=v_out_sec, width=6).pack(side="left", padx=(0, 8))
+        ttk.Label(bbar, text="Skip break > (s):").pack(side="left", padx=(0, 3))
+        ttk.Entry(bbar, textvariable=v_gap_sec, width=5).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(bbar, text="Soft ramp", variable=v_soft).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(bbar, text="Open in Flashback", variable=v_open_after).pack(side="left", padx=(0, 8))
+
+        # ── Helpers for syncing state, blueprint canvas, recordings ──────
+        def _cur_build() -> dict:
+            i = max(0, min(len(builds) - 1, state["idx"]))
+            return builds[i]
+
+        def _draw_blueprint(b: dict) -> None:
+            cam_cv.delete("all")
+            W, H = 250, 230
+            mx, my = W / 2.0, H / 2.0
+            rad = max(15.0, float(b.get("radius", 65.0)))
+            cam_x, cam_y, cam_z, yaw, pitch = bc.compute_camera_pose(b)
+            dx = cam_x - float(b.get("center_x", 0.0))
+            dz = cam_z - float(b.get("center_z", 0.0))
+            dist = _math.hypot(dx, dz)
+            max_world = max(rad * 1.35, dist * 1.25, 85.0)
+            scale = (min(W, H) * 0.43) / max_world
+
+            # Subtle grid & distance rings
+            for frac in (0.5, 1.0):
+                rr = max_world * frac * scale
+                cam_cv.create_oval(mx - rr, my - rr, mx + rr, my + rr, outline="#1e293b", dash=(3, 3))
+            cam_cv.create_line(mx, 14, mx, H - 14, fill="#1e293b")
+            cam_cv.create_line(14, my, W - 14, my, fill="#1e293b")
+            for txt, tx, ty in (("N (-Z)", mx, 10), ("S (+Z)", mx, H - 10), ("W (-X)", 24, my - 9), ("E (+X)", W - 24, my - 9)):
+                cam_cv.create_text(tx, ty, text=txt, fill="#64748b", font=("Consolas", 7, "bold"))
+
+            # Build footprint ring
+            br = rad * scale
+            cam_cv.create_oval(mx - br, my - br, mx + br, my + br, outline="#f59e0b", width=2, fill="#1e293b", stipple="gray25")
+            cam_cv.create_oval(mx - 4, my - 4, mx + 4, my + 4, fill="#f59e0b", outline="#fef3c7")
+            cam_cv.create_text(mx, my + 12, text=f"r={rad:.0f}b", fill="#fbbf24", font=("Consolas", 7, "bold"))
+
+            # Camera position & viewing cone
+            px = mx + dx * scale
+            py = my + dz * scale
+            # Slow-pan arc preview if pan mode
+            if str(b.get("cam_mode")) == "pan":
+                base_az = _math.atan2(dx, dz)
+                arc_rad = _math.radians(float(b.get("pan_arc_deg", 35.0)))
+                pts = []
+                for step in range(13):
+                    a = base_az + arc_rad * (step / 12.0)
+                    pts.extend([mx + _math.sin(a) * dist * scale, my + _math.cos(a) * dist * scale])
+                if len(pts) >= 4:
+                    cam_cv.create_line(*pts, fill="#a78bfa", width=2, dash=(4, 2))
+
+            # Sightline + frustum cone
+            ang = _math.atan2(my - py, mx - px)
+            cone_len = min(46.0, max(20.0, _math.hypot(mx - px, my - py) * 0.65))
+            c1x = px + _math.cos(ang - 0.35) * cone_len
+            c1y = py + _math.sin(ang - 0.35) * cone_len
+            c2x = px + _math.cos(ang + 0.35) * cone_len
+            c2y = py + _math.sin(ang + 0.35) * cone_len
+            cam_cv.create_polygon(px, py, c1x, c1y, c2x, c2y, fill="#0284c7", outline="", stipple="gray25")
+            cam_cv.create_line(px, py, mx, my, fill="#38bdf8", width=1.5, dash=(3, 2))
+            cam_cv.create_oval(px - 7, py - 7, px + 7, py + 7, fill="#38bdf8", outline="#f8fafc", width=2)
+            cam_cv.create_text(px, py - 13, text="CAM", fill="#7dd3fc", font=("Consolas", 7, "bold"))
+
+            comp = bc.azimuth_to_compass(float(b.get("cam_azimuth_deg", 45.0)))
+            tag = "EXACT" if b.get("use_exact_cam") else f"{comp} {float(b.get('cam_azimuth_deg', 0)):.0f}°"
+            hud_var.set(
+                f"{tag} · Cam ({cam_x:.0f}, {cam_y:.0f}, {cam_z:.0f})\n"
+                f"Yaw {yaw:.1f}° · Pitch {pitch:.1f}° · Dist {dist:.0f}b"
+            )
+
+        def _canvas_drag(event) -> None:
+            if not builds:
+                return
+            b = _cur_build()
+            W, H = 250, 230
+            mx, my = W / 2.0, H / 2.0
+            rad = max(15.0, float(b.get("radius", 65.0)))
+            max_world = max(rad * 1.35, float(b.get("cam_dist", 58.0)) * 1.25, 85.0)
+            scale = (min(W, H) * 0.43) / max_world
+            vx = (event.x - mx) / max(1e-6, scale)
+            vz = (event.y - my) / max(1e-6, scale)
+            az = (_math.degrees(_math.atan2(vx, vz))) % 360.0
+            dist = max(15.0, min(125.0, _math.hypot(vx, vz)))
+            v_exact.set(False)
+            v_az.set(round(az, 1))
+            v_dist.set(round(dist, 1))
+            _sync_from_controls()
+
+        cam_cv.bind("<Button-1>", _canvas_drag)
+        cam_cv.bind("<B1-Motion>", _canvas_drag)
+
+        def _persist() -> None:
+            if world_dir and os.path.isdir(world_dir):
+                try:
+                    bc.save_builds(world_dir, builds)
+                except OSError:
+                    pass
+
+        def _sync_from_controls() -> None:
+            if state["loading"] or not builds:
+                return
+            b = _cur_build()
+            b["name"] = v_name.get().strip() or b["name"]
+            b["player"] = v_player.get().strip()
+            b["notes"] = notes_var.get().strip()
+            for k, var in (("center_x", v_cx), ("center_y", v_cy), ("center_z", v_cz),
+                           ("radius", v_rad), ("pan_arc_deg", v_pan)):
+                try:
+                    b[k] = float(var.get().strip())
+                except ValueError:
+                    pass
+            b["cam_azimuth_deg"] = round(float(v_az.get()) % 360.0, 1)
+            b["cam_dist"] = round(float(v_dist.get()), 1)
+            b["cam_height"] = round(float(v_height.get()), 1)
+            b["cam_mode"] = v_mode.get() or "fixed"
+            b["use_exact_cam"] = bool(v_exact.get())
+            if b["use_exact_cam"]:
+                for k, var in (("cam_x", v_ex_x), ("cam_y", v_ex_y), ("cam_z", v_ex_z),
+                               ("cam_yaw", v_ex_yaw), ("cam_pitch", v_ex_pitch)):
+                    try:
+                        b[k] = float(var.get().strip())
+                    except ValueError:
+                        pass
+            else:
+                cx, cy, cz, yaw, pitch = bc.compute_camera_pose(b)
+                b["cam_x"], b["cam_y"], b["cam_z"], b["cam_yaw"], b["cam_pitch"] = cx, cy, cz, yaw, pitch
+                state["loading"] = True
+                v_ex_x.set(f"{cx:.1f}")
+                v_ex_y.set(f"{cy:.1f}")
+                v_ex_z.set(f"{cz:.1f}")
+                v_ex_yaw.set(f"{yaw:.1f}")
+                v_ex_pitch.set(f"{pitch:.1f}")
+                state["loading"] = False
+
+            v_az_txt.set(f"{b['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b['cam_azimuth_deg'])})")
+            v_dh_txt.set(f"Dist {b['cam_dist']:.0f}b · Height +{b['cam_height']:.0f}b")
+            _draw_blueprint(b)
+            # Update left tree row text
+            iid = str(state["idx"])
+            if btree.exists(iid):
+                btree.item(iid, values=(
+                    b["name"], b["player"],
+                    f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
+                    b.get("hours_label") or "",
+                ))
+
+        def _on_slider() -> None:
+            if state["loading"]:
+                return
+            v_exact.set(False)
+            _sync_from_controls()
+
+        def _render_rec_tree() -> None:
+            rtree.delete(*rtree.get_children())
+            recs = state["cur_recs"]
+            tot_checked_sec = 0.0
+            for i, r in enumerate(recs):
+                chk = i in state["checked"]
+                d = int(round(float(r.get("duration_sec") or 0)))
+                if chk:
+                    tot_checked_sec += d
+                rtree.insert("", "end", iid=str(i), values=(
+                    "☑" if chk else "☐",
+                    r.get("date") or "",
+                    f"{d // 60}:{d % 60:02d}",
+                    r.get("player") or "",
+                    r.get("format") or "",
+                    r.get("filename") or "",
+                ))
+            n_chk = len(state["checked"])
+            if not recs:
+                if not self.data:
+                    rec_summary_var.set("Library world isn't loaded yet — load Main_world at the top of MCSM to list recordings here!")
+                else:
+                    rec_summary_var.set("No recordings found for this filter. Try unchecking 'Builder only'.")
+            else:
+                rec_summary_var.set(
+                    f"Selected {n_chk} of {len(recs)} recording(s) ({tot_checked_sec / 3600.0:.1f}h raw footage) — "
+                    f"click any row to toggle ☑, or click '⚡ Pick 5 Key Milestones' to start fast!"
+                )
+
+        def _on_era_change(_e=None) -> None:
+            sel = mc_cb.current()
+            if sel < 0 or sel >= len(state["ver_keys"]):
+                state["cur_recs"] = []
+                state["checked"] = set()
+                _render_rec_tree()
+                return
+            mv = state["ver_keys"][sel]
+            recs = state["groups"].get(mv, [])
+            state["cur_recs"] = recs
+            # Auto-pick 5 key milestones right away so user knows exactly where to start!
+            state["checked"] = set(bc.pick_milestone_recordings(recs, 5))
+            _render_rec_tree()
+
+        mc_cb.bind("<<ComboboxSelected>>", _on_era_change)
+
+        def _refresh_recordings() -> None:
+            if not builds:
+                return
+            b = _cur_build()
+            groups = bc.find_recordings_for_build(
+                self.data, b, include_other_players=not bool(v_builder_only.get()),
+            )
+            state["groups"] = groups
+            # Sort versions: Flashback versions with most recordings first, then 1.21.5 .mcpr
+            def _v_sort_key(mv: str):
+                recs = groups[mv]
+                is_fb = any(r.get("format") == "Flashback" for r in recs)
+                return (0 if is_fb else 1, -len(recs), mv)
+
+            vkeys = sorted(groups.keys(), key=_v_sort_key)
+            state["ver_keys"] = vkeys
+            labels = []
+            for mv in vkeys:
+                rs = groups[mv]
+                hrs = sum(float(r.get("duration_sec") or 0) for r in rs) / 3600.0
+                fmt_tag = "RM .mcpr" if all(r.get("format") == "RM .mcpr" for r in rs) else "Flashback"
+                labels.append(f"MC {mv} ({len(rs)} recs · {hrs:.1f}h · {fmt_tag})")
+            mc_cb.configure(values=labels)
+            if labels:
+                mc_cb.current(0)
+                _on_era_change()
+            else:
+                v_mc_era.set("(No recordings loaded)")
+                state["cur_recs"] = []
+                state["checked"] = set()
+                _render_rec_tree()
+
+        def _load_selected_build(idx: int) -> None:
+            if not builds:
+                return
+            idx = max(0, min(len(builds) - 1, idx))
+            state["idx"] = idx
+            b = builds[idx]
+            state["loading"] = True
+            v_name.set(b["name"])
+            v_player.set(b["player"])
+            v_cx.set(f"{b['center_x']:.0f}")
+            v_cy.set(f"{b['center_y']:.0f}")
+            v_cz.set(f"{b['center_z']:.0f}")
+            v_rad.set(f"{b['radius']:.0f}")
+            v_az.set(float(b["cam_azimuth_deg"]))
+            v_dist.set(float(b["cam_dist"]))
+            v_height.set(float(b["cam_height"]))
+            v_mode.set(b["cam_mode"])
+            v_pan.set(f"{b['pan_arc_deg']:.0f}")
+            v_exact.set(bool(b["use_exact_cam"]))
+            cx, cy, cz, yaw, pitch = bc.compute_camera_pose(b)
+            v_ex_x.set(f"{cx:.1f}")
+            v_ex_y.set(f"{cy:.1f}")
+            v_ex_z.set(f"{cz:.1f}")
+            v_ex_yaw.set(f"{yaw:.1f}")
+            v_ex_pitch.set(f"{pitch:.1f}")
+            era_var.set(f"Era: {b.get('era_label') or 'Custom'}   ·   {b.get('hours_label') or ''}")
+            notes_var.set(b.get("notes") or "")
+            v_az_txt.set(f"{b['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b['cam_azimuth_deg'])})")
+            v_dh_txt.set(f"Dist {b['cam_dist']:.0f}b · Height +{b['cam_height']:.0f}b")
+            state["loading"] = False
+            _draw_blueprint(b)
+            _refresh_recordings()
+
+        def _refresh_build_tree(select_idx: int = 0) -> None:
+            btree.delete(*btree.get_children())
+            for i, b in enumerate(builds):
+                btree.insert("", "end", iid=str(i), values=(
+                    b["name"], b["player"],
+                    f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
+                    b.get("hours_label") or "",
+                ))
+            if builds:
+                si = max(0, min(len(builds) - 1, select_idx))
+                btree.selection_set(str(si))
+                btree.see(str(si))
+                _load_selected_build(si)
+
+        def _on_build_select(_e=None) -> None:
+            sel = btree.selection()
+            if not sel:
+                return
+            try:
+                _load_selected_build(int(sel[0]))
+            except ValueError:
+                pass
+
+        btree.bind("<<TreeviewSelect>>", _on_build_select)
+
+        # Left pane buttons
+        def _add_build() -> None:
+            nb = bc.normalize_build({
+                "id": f"custom_{_uuid.uuid4().hex[:6]}",
+                "name": "New Custom Build",
+                "player": "",
+                "center_x": 0.0, "center_y": 75.0, "center_z": 0.0,
+                "radius": 65.0, "cam_azimuth_deg": 45.0, "cam_dist": 55.0, "cam_height": 35.0,
+                "era_label": "Custom", "notes": "Custom build fixed camera.",
+            })
+            builds.append(nb)
+            _persist()
+            _refresh_build_tree(len(builds) - 1)
+
+        def _dup_build() -> None:
+            if not builds:
+                return
+            nb = _copy.deepcopy(_cur_build())
+            nb["id"] = f"custom_{_uuid.uuid4().hex[:6]}"
+            nb["name"] = nb["name"] + " (Alt Angle)"
+            builds.insert(state["idx"] + 1, nb)
+            _persist()
+            _refresh_build_tree(state["idx"] + 1)
+
+        def _del_build() -> None:
+            if len(builds) <= 1:
+                messagebox.showinfo(APP_NAME, "Keep at least one build preset.", parent=win)
+                return
+            b = _cur_build()
+            if not messagebox.askyesno(APP_NAME, f"Remove '{b['name']}' from the build camera list?", parent=win):
+                return
+            builds.pop(state["idx"])
+            _persist()
+            _refresh_build_tree(max(0, state["idx"] - 1))
+
+        def _reset_defaults() -> None:
+            if not messagebox.askyesno(
+                APP_NAME,
+                "Reset the build camera list back to all 11 pre-configured player homes & big builds?",
+                parent=win,
+            ):
+                return
+            builds[:] = [bc.normalize_build(_copy.deepcopy(x)) for x in bc.DEFAULT_BUILDS]
+            _persist()
+            _refresh_build_tree(0)
+
+        ttk.Button(lbtns, text="+ Add Build", command=_add_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Duplicate", command=_dup_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Delete", command=_del_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Reset 11 Defaults", command=_reset_defaults).pack(side="right")
+
+        # Camera action buttons
+        def _save_cam() -> None:
+            _sync_from_controls()
+            _persist()
+            b = _cur_build()
+            cx, cy, cz, yaw, pitch = bc.compute_camera_pose(b)
+            messagebox.showinfo(
+                APP_NAME,
+                f"Saved fixed camera for '{b['name']}'!\n\n"
+                f"Camera: ({cx:.1f}, {cy:.1f}, {cz:.1f}) · Yaw {yaw:.1f}° · Pitch {pitch:.1f}°\n"
+                f"File: {bc.catalog_path(world_dir) if world_dir else '(session only)'}",
+                parent=win,
+            )
+
+        def _grab_live_cam() -> None:
+            res = bc.grab_live_minecraft_camera()
+            if not res.get("ok"):
+                messagebox.showwarning(
+                    APP_NAME,
+                    f"Could not grab live Minecraft camera:\n\n{res.get('error')}\n\n"
+                    "Tip: Click '👁 Test Angle in Flashback' first, fly to your ideal framing spot in Minecraft, "
+                    "then click '🎯 Grab Live Camera from Minecraft'!",
+                    parent=win,
+                )
+                return
+            b = _cur_build()
+            state["loading"] = True
+            v_exact.set(True)
+            v_ex_x.set(f"{float(res['x']):.2f}")
+            v_ex_y.set(f"{float(res['y']):.2f}")
+            v_ex_z.set(f"{float(res['z']):.2f}")
+            v_ex_yaw.set(f"{float(res['yaw']):.1f}")
+            v_ex_pitch.set(f"{float(res['pitch']):.1f}")
+            # Also update compass & dist sliders to match visually
+            dx = float(res["x"]) - float(b["center_x"])
+            dz = float(res["z"]) - float(b["center_z"])
+            v_az.set(round(_math.degrees(_math.atan2(dx, dz)) % 360.0, 1))
+            v_dist.set(round(max(15.0, min(125.0, _math.hypot(dx, dz))), 1))
+            v_height.set(round(max(6.0, min(90.0, float(res["y"]) - float(b["center_y"]))), 1))
+            state["loading"] = False
+            _sync_from_controls()
+            _persist()
+            messagebox.showinfo(
+                APP_NAME,
+                f"Captured & saved exact live camera from {res.get('instance')}!\n\n"
+                f"Position: ({res['x']:.2f}, {res['y']:.2f}, {res['z']:.2f})\n"
+                f"Yaw: {res['yaw']:.1f}°  ·  Pitch: {res['pitch']:.1f}°\n\n"
+                "Every future timelapse for this build will lock to this exact angle!",
+                parent=win,
+            )
+
+        def _test_angle_flashback() -> None:
+            _sync_from_controls()
+            _persist()
+            recs = state["cur_recs"]
+            if not recs:
+                messagebox.showinfo(
+                    APP_NAME,
+                    "No recordings available for this build yet.\n"
+                    "Make sure your library world is loaded at the top of MCSM, or uncheck 'Builder only'.",
+                    parent=win,
+                )
+                return
+            # Pick the latest checked recording (so the build is visible!), or the latest recording in the era
+            idxs = sorted(state["checked"])
+            rec = recs[idxs[-1]] if idxs else recs[-1]
+            b_snap = _copy.deepcopy(_cur_build())
+
+            def job(_data):
+                return bc.prepare_and_open_camera_preview(b_snap, rec, launch=True)
+
+            def done(res):
+                self._vid_refresh_panels()
+                msg = (res.get("open") or {}).get("message") or f"Opened in {res.get('instance')}!"
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Camera Preview ready!\n\n{msg}\n\n"
+                    f"Look around in Flashback — if a tree or hill is in the way, fly to a better spot and click "
+                    f"'🎯 Grab Live Camera from Minecraft' to lock in your new angle!",
+                    parent=win,
+                )
+
+            self._run(f"Opening fixed-camera preview for {b_snap['name']}…", job, done)
+
+        ttk.Button(cact, text="🎯 Grab Live Camera from Minecraft", command=_grab_live_cam).pack(side="left", padx=(0, 5))
+        ttk.Button(cact, text="👁 Test Angle in Flashback", command=_test_angle_flashback).pack(side="left", padx=(0, 5))
+        ttk.Button(cact, text="💾 Save Camera", command=_save_cam).pack(side="right")
+
+        # Bottom build button
+        def _build_timelapse() -> None:
+            _sync_from_controls()
+            _persist()
+            recs = state["cur_recs"]
+            picked = [recs[i] for i in sorted(state["checked"]) if 0 <= i < len(recs)]
+            if not picked:
+                messagebox.showinfo(
+                    APP_NAME,
+                    "No recordings checked yet! Click '⚡ Pick 5 Key Milestones' to select 5 evenly spaced sessions.",
+                    parent=win,
+                )
+                return
+            try:
+                out_s = float(v_out_sec.get().strip()) if v_out_sec.get().strip() else 45.0
+                gap_s = max(2.0, float(v_gap_sec.get().strip() or "12"))
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Enter valid numbers for Target Output (s) and Skip break > (s).", parent=win)
+                return
+            b_snap = _copy.deepcopy(_cur_build())
+            soft = bool(v_soft.get())
+            builder_only = bool(v_builder_only.get())
+            open_after = bool(v_open_after.get())
+
+            def job(_data):
+                return bc.build_fixed_camera_timelapse(
+                    b_snap, picked,
+                    target_output_sec=out_s,
+                    min_gap_sec=gap_s,
+                    soft_ramp=soft,
+                    filter_to_builder=builder_only,
+                    open_after=open_after,
+                    say=print,
+                )
+
+            def done(res):
+                self._vid_refresh_panels()
+                open_msg = (res.get("open") or {}).get("message") or ""
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Fixed-Camera Build Timelapse created!\n\n"
+                    f"Replay: {res['name']}\n"
+                    f"Active recordings merged: {res['recordings_used']} (skipped {res['recordings_skipped']} away)\n"
+                    f"Build windows: {res['active_windows']}  ·  Away breaks cut: {res['breaks_cut']}\n"
+                    f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n"
+                    + (f"\n{open_msg}" if open_msg else ""),
+                    parent=win,
+                )
+
+            self._run(f"Building fixed-camera timelapse for {b_snap['name']} ({len(picked)} rec)…", job, done)
+
+        ttk.Button(bbar, text="🎬 Build Fixed-Camera Timelapse & Open in Flashback", command=_build_timelapse).pack(side="right")
+
+        self._style_toplevel(win)
+        _refresh_build_tree(0)
 
     def _vid_convert_mcpr_dialog(self) -> None:
         """Convert (and optionally trim or split) any 1.21.5 ReplayMod .mcpr into native Flashback 1.21.5 Safe Copies."""
@@ -11924,6 +12697,7 @@ class App(ttk.Frame):
         ttk.Button(acts, text="▶ Watch in Flashback", command=self._fm_watch_flashback).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="📍 Check Proximity", command=self._fm_check_proximity).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="⊞ Split-Screen (Multi-POV)…", command=self._open_split_screen_studio).pack(side="left", padx=(0, 5))
+        ttk.Button(acts, text="🏰 Base Cameras…", command=self._open_build_cameras_studio).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="🎬 Re-create…", command=self._fm_recreate_moment).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="Suggest Music…", command=self._fm_suggest_music).pack(side="left", padx=(0, 5))
         ttk.Button(acts, text="Keep", command=lambda: self._fm_set_triage("keep")).pack(side="left", padx=(0, 3))
