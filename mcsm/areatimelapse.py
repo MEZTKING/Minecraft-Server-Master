@@ -21,11 +21,68 @@ from typing import Callable
 from . import fbpanel, flashback as fbm, mcpr_to_flashback as m2f, progress as prog_mod
 
 _U32 = struct.Struct(">I").unpack_from
+_I64 = struct.Struct(">q").unpack_from
 _HDR = struct.Struct(">ii").unpack
 _ADD_XYZ = struct.Struct(">dddbbb").unpack_from
 _SYNC_XYZ = struct.Struct(">ddd").unpack_from
 _MOVE_POS = struct.Struct(">hhh").unpack_from
 _FB_MOVE = struct.Struct(">dddfff?").unpack_from
+
+# Clientbound SectionBlocksUpdate packet IDs across MC 1.21.5 – 26.3
+_SECTION_UPDATE_PIDS = frozenset({0x4D, 0x52, 0x55, 0x56})
+
+
+def _decode_block_pos(val: int) -> tuple[int, int, int]:
+    """Unpack Minecraft's 64-bit packed BlockPos ``(x, y, z)``."""
+    x = val >> 38
+    if x >= (1 << 25):
+        x -= (1 << 26)
+    z = (val >> 12) & 0x3FFFFFF
+    if z >= (1 << 25):
+        z -= (1 << 26)
+    y = val & 0xFFF
+    if y >= (1 << 11):
+        y -= (1 << 12)
+    return x, y, z
+
+
+def _decode_section_pos(val: int) -> tuple[int, int, int]:
+    """Unpack Minecraft's 64-bit packed SectionPos -> center ``(x, y, z)`` in block coords."""
+    sx = val >> 42
+    if sx >= (1 << 21):
+        sx -= (1 << 22)
+    sz = (val >> 20) & 0x3FFFFF
+    if sz >= (1 << 21):
+        sz -= (1 << 22)
+    sy = val & 0xFFFFF
+    if sy >= (1 << 19):
+        sy -= (1 << 20)
+    return sx * 16 + 8, sy * 16 + 8, sz * 16 + 8
+
+
+def _near_tracked_player(
+    bx: float,
+    bz: float,
+    positions: dict[str, list[float]],
+    local_pos: list[float] | None,
+    pl_filter: set[str] | None,
+    max_dist: float,
+) -> bool:
+    """Return True if any tracked (matching) player is within *max_dist* blocks horizontally of ``(bx, bz)``."""
+    d2 = max_dist * max_dist
+    for nm, pos in positions.items():
+        if pl_filter is not None and nm.lower() not in pl_filter:
+            continue
+        dx = pos[0] - bx
+        dz = pos[2] - bz
+        if dx * dx + dz * dz <= d2:
+            return True
+    if local_pos is not None and pl_filter is None:
+        dx = local_pos[0] - bx
+        dz = local_pos[2] - bz
+        if dx * dx + dz * dz <= d2:
+            return True
+    return False
 
 
 def _rv(buf: bytes | memoryview, pos: int) -> tuple[int, int]:
@@ -59,12 +116,19 @@ def _sample_flashback_positions(
     zip_path: str,
     *,
     sample_every_ticks: int = 20,
+    area_box: tuple[float, float, float] | None = None,
+    pl_filter: set[str] | None = None,
 ) -> dict:
-    """Fast 1 Hz player position sampler for a Flashback ``.zip`` replay.
+    """Fast 1 Hz player position (+ optional base block-placement) sampler for a Flashback ``.zip`` replay.
 
-    Returns ``{"total_ticks": int, "samples": {sec: [(player_name, x, y, z), ...]}}``.
+    Returns ``{"total_ticks": int, "samples": {sec: [(player_name, x, y, z), ...]}, "block_secs": {sec: count}}``.
     """
     samples: dict[int, list[tuple[str, float, float, float]]] = {}
+    block_secs: dict[int, int] = {}
+    area_cx = area_box[0] if area_box else 0.0
+    area_cz = area_box[1] if area_box else 0.0
+    area_r2 = (area_box[2] * area_box[2]) if area_box else 0.0
+    area_sr2 = ((area_box[2] + 16.0) * (area_box[2] + 16.0)) if area_box else 0.0
     total_ticks = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         meta = json.loads(zf.read("metadata.json"))
@@ -77,7 +141,19 @@ def _sample_flashback_positions(
         player_eids: dict[int, str] = {}  # entity_id -> name
         positions: dict[str, list[float]] = {}  # name -> [x, y, z]
         local_pos: list[float] | None = None
-        local_name = str(meta.get("mcsm_source_player") or "LocalPlayer")
+        local_name = str(meta.get("mcsm_source_player") or (meta.get("arcade") or {}).get("name") or "")
+        if not local_name and "arcade_replay_meta.json" in zf.namelist():
+            try:
+                am = json.loads(zf.read("arcade_replay_meta.json"))
+                local_name = str(am.get("name") or "")
+            except Exception:
+                pass
+        if not local_name:
+            m_dir = re.search(r"Recordings for_\s*([A-Za-z0-9_]+)", os.path.basename(os.path.dirname(zip_path)))
+            if m_dir:
+                local_name = m_dir.group(1)
+        if not local_name:
+            local_name = "LocalPlayer"
 
         tick = 0
         next_sample_tick = 0
@@ -177,7 +253,7 @@ def _sample_flashback_positions(
                                     nm = player_eids.get(eid) or f"Player_{eid}"
                                     player_eids[eid] = nm
                                     positions[nm] = [x, y, z]
-                            elif pid in (0x3E, 0x3F, 0x40, 0x44) and q + 20 <= aend:
+                            elif 0x3E <= pid <= 0x4A and q + 20 <= aend:
                                 mask = raw[q]
                                 if mask & 0x01:
                                     r = q + 1
@@ -190,6 +266,34 @@ def _sample_flashback_positions(
                                             nm = bytes(raw[r:r + nl]).decode("utf-8", "replace")
                                             if all(32 <= ord(ch) < 127 for ch in nm):
                                                 pnames[u] = nm
+                            elif area_box is not None and not is_snap and pid == 0x08 and 9 <= (aend - q) <= 13:
+                                # ClientboundBlockUpdatePacket (0x08 across MC 1.21.5 – 26.3)
+                                bval = _I64(raw, q)[0]
+                                st_id, q2 = _rv(raw, q + 8)
+                                if q2 == aend and 0 < st_id <= 40000:
+                                    bx, by, bz = _decode_block_pos(bval)
+                                    if -64 <= by <= 320:
+                                        dx = bx - area_cx
+                                        dz = bz - area_cz
+                                        if dx * dx + dz * dz <= area_r2 and _near_tracked_player(
+                                            bx, bz, positions, local_pos, pl_filter, 14.0
+                                        ):
+                                            s_now = tick // 20
+                                            block_secs[s_now] = block_secs.get(s_now, 0) + 1
+                            elif area_box is not None and not is_snap and pid in _SECTION_UPDATE_PIDS and (aend - q) >= 10:
+                                # ClientboundSectionBlocksUpdatePacket (beds, doors, double chests, fast building)
+                                sval = _I64(raw, q)[0]
+                                cnt, _q2 = _rv(raw, q + 8)
+                                if 1 <= cnt <= 256:
+                                    sx, sy, sz = _decode_section_pos(sval)
+                                    if -64 <= sy <= 320:
+                                        dx = sx - area_cx
+                                        dz = sz - area_cz
+                                        if dx * dx + dz * dz <= area_sr2 and _near_tracked_player(
+                                            sx, sz, positions, local_pos, pl_filter, 22.0
+                                        ):
+                                            s_now = tick // 20
+                                            block_secs[s_now] = block_secs.get(s_now, 0) + min(cnt, 4)
                         except (struct.error, IndexError):
                             pass
                     p = aend
@@ -197,22 +301,24 @@ def _sample_flashback_positions(
             _scan_slice(pos, snap_end, True)
             _scan_slice(snap_end, n, False)
         total_ticks = max(tick, int(meta.get("total_ticks") or 0))
-    return {"total_ticks": total_ticks, "samples": samples}
+    return {"total_ticks": total_ticks, "samples": samples, "block_secs": block_secs}
 
 
 def _sample_mcpr_positions(
     mcpr_path: str,
     *,
     sample_every_ticks: int = 20,
+    area_box: tuple[float, float, float] | None = None,
+    pl_filter: set[str] | None = None,
 ) -> dict:
-    """Fast 1 Hz player position sampler for a ReplayMod ``.mcpr`` recording."""
+    """Fast 1 Hz player position (+ optional base block-placement) sampler for a ReplayMod ``.mcpr`` recording."""
     ok, _why, mcpr_meta = m2f.can_convert_mcpr(mcpr_path)
     if not ok:
-        return {"total_ticks": 0, "samples": {}}
+        return {"total_ticks": 0, "samples": {}, "block_secs": {}}
     proto = int(mcpr_meta.get("protocol") or 770)
     spec = m2f.PROTOCOL_SPECS.get(proto)
     if not spec:
-        return {"total_ticks": 0, "samples": {}}
+        return {"total_ticks": 0, "samples": {}, "block_secs": {}}
 
     login_ok = spec["login_success_pid"]
     finish_cfg = spec["finish_config_pid"]
@@ -225,6 +331,11 @@ def _sample_mcpr_positions(
     rem_pid = spec["remove_entities_pid"]
 
     samples: dict[int, list[tuple[str, float, float, float]]] = {}
+    block_secs: dict[int, int] = {}
+    area_cx = area_box[0] if area_box else 0.0
+    area_cz = area_box[1] if area_box else 0.0
+    area_r2 = (area_box[2] * area_box[2]) if area_box else 0.0
+    area_sr2 = ((area_box[2] + 16.0) * (area_box[2] + 16.0)) if area_box else 0.0
     pnames: dict[bytes, str] = {}
     player_eids: dict[int, str] = {}
     positions: dict[str, list[float]] = {}
@@ -337,8 +448,40 @@ def _sample_mcpr_positions(
                             player_eids.pop(eid, None)
                     except IndexError:
                         pass
+                elif area_box is not None and pid == 0x08 and 9 <= (plen - q) <= 13:
+                    try:
+                        bval = _I64(pkt, q)[0]
+                        st_id, q2 = _rv(pkt, q + 8)
+                        if q2 == plen and 0 < st_id <= 40000:
+                            bx, by, bz = _decode_block_pos(bval)
+                            if -64 <= by <= 320:
+                                dx = bx - area_cx
+                                dz = bz - area_cz
+                                if dx * dx + dz * dz <= area_r2 and _near_tracked_player(
+                                    bx, bz, positions, None, pl_filter, 14.0
+                                ):
+                                    s_now = tick // 20
+                                    block_secs[s_now] = block_secs.get(s_now, 0) + 1
+                    except (struct.error, IndexError):
+                        pass
+                elif area_box is not None and pid == 0x4D and (plen - q) >= 10:
+                    try:
+                        sval = _I64(pkt, q)[0]
+                        cnt, _q2 = _rv(pkt, q + 8)
+                        if 1 <= cnt <= 256:
+                            sx, sy, sz = _decode_section_pos(sval)
+                            if -64 <= sy <= 320:
+                                dx = sx - area_cx
+                                dz = sz - area_cz
+                                if dx * dx + dz * dz <= area_sr2 and _near_tracked_player(
+                                    sx, sz, positions, None, pl_filter, 22.0
+                                ):
+                                    s_now = tick // 20
+                                    block_secs[s_now] = block_secs.get(s_now, 0) + min(cnt, 4)
+                    except (struct.error, IndexError):
+                        pass
     total_ticks = max(last_tick, int(round((mcpr_meta.get("duration") or 0) / 50.0)))
-    return {"total_ticks": total_ticks, "samples": samples}
+    return {"total_ticks": total_ticks, "samples": samples, "block_secs": block_secs}
 
 
 def scan_recording_area_presence(
@@ -350,16 +493,26 @@ def scan_recording_area_presence(
     players: set[str] | None = None,
     min_gap_sec: float = 10.0,
     pad_sec: float = 2.0,
+    detect_blocks: bool = False,
+    build_gap_sec: float = 5.5,
+    build_pad_sec: float = 2.5,
 ) -> dict:
-    """Scan a ``.zip`` (Flashback) or ``.mcpr`` (ReplayMod) recording for active windows inside an area."""
+    """Scan a ``.zip`` (Flashback) or ``.mcpr`` (ReplayMod) recording for active windows inside an area.
+
+    When *detect_blocks* is True, also detects every second where a player actively places blocks
+    inside ``(center_x, center_z, radius)`` so the timelapse can slow down for physical building
+    and speed up whenever the player is idle / walking around without building!
+    """
+    pl_filter = {p.lower() for p in players} if players else None
+    abox = (float(center_x), float(center_z), float(radius)) if detect_blocks else None
     if path.lower().endswith(".mcpr"):
-        sampled = _sample_mcpr_positions(path)
+        sampled = _sample_mcpr_positions(path, area_box=abox, pl_filter=pl_filter)
     else:
-        sampled = _sample_flashback_positions(path)
+        sampled = _sample_flashback_positions(path, area_box=abox, pl_filter=pl_filter)
     total_ticks = int(sampled.get("total_ticks") or 0)
     samples: dict[int, list[tuple[str, float, float, float]]] = sampled.get("samples") or {}
+    block_secs: dict[int, int] = sampled.get("block_secs") or {}
     r2 = float(radius) * float(radius)
-    pl_filter = {p.lower() for p in players} if players else None
 
     active_secs: list[int] = []
     players_seen: set[str] = set()
@@ -398,6 +551,25 @@ def scan_recording_area_presence(
             active_ranges.append((int(round(a_c * 20)), int(round(b_c * 20))))
             active_total += (b_c - a_c)
 
+    # Smooth block-placement seconds into building spans [start_tick, end_tick]
+    build_spans_sec: list[list[float]] = []
+    for s in sorted(block_secs.keys()):
+        a = max(0.0, s - build_pad_sec)
+        b = s + 1.0 + build_pad_sec
+        if not build_spans_sec or a > build_spans_sec[-1][1] + build_gap_sec:
+            build_spans_sec.append([a, b])
+        else:
+            build_spans_sec[-1][1] = max(build_spans_sec[-1][1], b)
+
+    build_ranges: list[tuple[int, int]] = []
+    build_total = 0.0
+    for a, b in build_spans_sec:
+        a_c = max(0.0, min(max_sec, a))
+        b_c = max(a_c, min(max_sec, b))
+        if b_c - a_c >= 1.5:
+            build_ranges.append((int(round(a_c * 20)), int(round(b_c * 20))))
+            build_total += (b_c - a_c)
+
     median_y = sorted(ys)[len(ys) // 2] if ys else 70.0
     return {
         "path": path,
@@ -406,6 +578,9 @@ def scan_recording_area_presence(
         "active_ranges": active_ranges,
         "active_sec": round(active_total, 1),
         "away_sec": round(max(0.0, max_sec - active_total), 1),
+        "build_ranges": build_ranges,
+        "build_sec": round(build_total, 1),
+        "blocks_placed": int(sum(block_secs.values())),
         "players_seen": sorted(players_seen),
         "median_y": round(median_y, 1),
     }
@@ -473,6 +648,9 @@ def build_multi_recording_area_timelapse(
     cam_azimuth_deg: float = 45.0,
     pan_arc_deg: float = 35.0,
     exact_cam: tuple[float, float, float, float, float] | None = None,
+    adaptive_build_speed: bool = False,
+    build_speed: float = 4.0,
+    idle_speed: float = 30.0,
     soft_ramp: bool = True,
     say: Callable[[str], None] = print,
 ) -> dict:
@@ -496,10 +674,12 @@ def build_multi_recording_area_timelapse(
         info = scan_recording_area_presence(
             p, center_x, center_z, radius,
             players=players, min_gap_sec=min_gap_sec,
+            detect_blocks=bool(adaptive_build_speed),
         )
+        blk_txt = f", {info['blocks_placed']} blocks placed ({info['build_sec'] / 60:.1f}m building)" if adaptive_build_speed else ""
         say(f"  [{idx + 1}/{len(source_paths)}] {os.path.basename(p)}: "
             f"{info['active_sec'] / 60:.1f}m active ({len(info['active_ranges'])} window(s)), "
-            f"{info['away_sec'] / 60:.1f}m away")
+            f"{info['away_sec'] / 60:.1f}m away{blk_txt}")
         if info["active_ranges"]:
             scans.append(info)
 
@@ -533,10 +713,13 @@ def build_multi_recording_area_timelapse(
     total_ticks = int(mres["total_ticks"])
     part_offsets = mres.get("part_start_ticks") or [0]
 
-    # Map every active window into the unified timeline
+    # Map every active window (and block-placement building windows) into the unified timeline
     unified_active: list[tuple[int, int]] = []
+    unified_build: list[tuple[int, int]] = []
+    total_blocks_placed = 0
     for idx, sc in enumerate(scans):
         off = int(part_offsets[idx]) if idx < len(part_offsets) else 0
+        total_blocks_placed += int(sc.get("blocks_placed") or 0)
         for a, b in sc["active_ranges"]:
             ua = max(0, min(total_ticks, off + a))
             ub = max(ua, min(total_ticks, off + b))
@@ -545,6 +728,14 @@ def build_multi_recording_area_timelapse(
                     unified_active[-1] = (unified_active[-1][0], max(unified_active[-1][1], ub))
                 else:
                     unified_active.append((ua, ub))
+        for a, b in sc.get("build_ranges") or []:
+            ua = max(0, min(total_ticks, off + a))
+            ub = max(ua, min(total_ticks, off + b))
+            if ub - ua >= 20:
+                if unified_build and ua <= unified_build[-1][1] + 120:  # merge <= 6s build gaps
+                    unified_build[-1] = (unified_build[-1][0], max(unified_build[-1][1], ub))
+                else:
+                    unified_build.append((ua, ub))
 
     # Build True Cut List for every away break between/around active windows!
     cuts_list: list[dict] = []
@@ -577,24 +768,124 @@ def build_multi_recording_area_timelapse(
     tl_spans: list[dict] = []
     markers: list[dict] = []
     est_final_sec = 0.0
-    for idx, (ua, ub) in enumerate(unified_active, 1):
-        span_sec = max(1.0, (ub - ua) / 20.0)
-        out_sec = max(1.0, round(span_sec / eff_speed, 2))
-        est_final_sec += out_sec
-        tl_spans.append({
-            "start_tick": ua,
-            "end_tick": ub,
-            "output_sec": out_sec,
-            "soft_sec": 1.2 if (soft_ramp and out_sec >= 5.0) else 0.0,
-        })
-        markers.append({
-            "id": uuid_mod.uuid4().hex[:8],
-            "tick": ua,
-            "title": f"Build Window #{idx} ({int(span_sec // 60)}m {int(span_sec % 60):02d}s -> {out_sec:.0f}s)",
-            "category": "Build",
-            "colour": "#33CCFF",
-            "note": f"Area ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
-        })
+    build_raw_sec = 0.0
+    idle_raw_sec = 0.0
+    b_spd = max(1.0, float(build_speed or 4.0))
+    i_spd = max(b_spd, float(idle_speed or 30.0))
+
+    if adaptive_build_speed:
+        # Split every active window into Slow Physical-Building (block placement) vs Fast Idle sub-segments!
+        prev_end = -10
+        seg_num = 0
+        for ua, ub in unified_active:
+            # Find building intervals inside [ua, ub]
+            in_builds: list[tuple[int, int]] = []
+            for ba, bb in unified_build:
+                ca = max(ua, ba)
+                cb = min(ub, bb)
+                if cb - ca >= 20:
+                    if in_builds and ca - in_builds[-1][1] <= 120:  # absorb <= 6s idle flicker
+                        in_builds[-1] = (in_builds[-1][0], max(in_builds[-1][1], cb))
+                    else:
+                        in_builds.append((ca, cb))
+            # Partition [ua, ub] into alternating ("idle" | "build") segments
+            raw_segs: list[tuple[int, int, str]] = []
+            pos_t = ua
+            for ba, bb in in_builds:
+                if ba - pos_t >= 40:  # >= 2s idle gap -> fast speed
+                    raw_segs.append((pos_t, ba, "idle"))
+                else:
+                    ba = pos_t
+                raw_segs.append((ba, bb, "build"))
+                pos_t = bb
+            if ub - pos_t >= 40:
+                raw_segs.append((pos_t, ub, "idle"))
+            elif raw_segs:
+                raw_segs[-1] = (raw_segs[-1][0], ub, raw_segs[-1][2])
+            else:
+                raw_segs.append((ua, ub, "idle"))
+
+            for sa, sb, kind in raw_segs:
+                # Leave a 2-tick safety gap between adjacent Flashback timelapse spans so they never overlap!
+                sa_g = max(sa, prev_end + 2)
+                if sb - sa_g < 20:
+                    continue
+                seg_sec = (sb - sa_g) / 20.0
+                spd = b_spd if kind == "build" else i_spd
+                if kind == "build":
+                    build_raw_sec += seg_sec
+                else:
+                    idle_raw_sec += seg_sec
+                seg_num += 1
+                if spd <= 1.05:
+                    # Pure 1.0x real-time for physical building — no timelapse span needed!
+                    est_final_sec += seg_sec
+                    markers.append({
+                        "id": uuid_mod.uuid4().hex[:8],
+                        "tick": sa_g,
+                        "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s @ 1x real-time)",
+                        "category": "Build",
+                        "colour": "#22C55E",
+                        "note": f"Active block placement inside ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
+                    })
+                    prev_end = sb
+                    continue
+                out_sec = max(1.0, round(seg_sec / spd, 2))
+                est_final_sec += out_sec
+                soft_s = round(min(0.8, out_sec * 0.25), 2) if (soft_ramp and out_sec >= 3.5) else 0.0
+                tl_spans.append({
+                    "start_tick": sa_g,
+                    "end_tick": sb,
+                    "output_sec": out_sec,
+                    "soft_sec": soft_s,
+                })
+                prev_end = sb
+                if kind == "build":
+                    markers.append({
+                        "id": uuid_mod.uuid4().hex[:8],
+                        "tick": sa_g,
+                        "title": f"Building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {spd:.0f}x)",
+                        "category": "Build",
+                        "colour": "#22C55E",
+                        "note": "Slow speed while placing blocks",
+                    })
+                else:
+                    markers.append({
+                        "id": uuid_mod.uuid4().hex[:8],
+                        "tick": sa_g,
+                        "title": f"Not building #{seg_num} ({int(seg_sec // 60)}m {int(seg_sec % 60):02d}s -> {out_sec:.0f}s @ {spd:.0f}x)",
+                        "category": "Build",
+                        "colour": "#F59E0B",
+                        "note": "Fast speed while idle / not placing blocks",
+                    })
+        # Ensure at least one marker-span anchor exists if all building segments were 1x real-time
+        if not tl_spans and unified_active:
+            tl_spans.append({
+                "start_tick": unified_active[0][0],
+                "end_tick": min(unified_active[0][0] + 5, unified_active[-1][1]),
+                "output_sec": 1.0,
+                "soft_sec": 0.0,
+            })
+        eff_speed = round(max(1.0, total_active_sec / max(1.0, est_final_sec)), 1)
+    else:
+        for idx, (ua, ub) in enumerate(unified_active, 1):
+            span_sec = max(1.0, (ub - ua) / 20.0)
+            out_sec = max(1.0, round(span_sec / eff_speed, 2))
+            est_final_sec += out_sec
+            tl_spans.append({
+                "start_tick": ua,
+                "end_tick": ub,
+                "output_sec": out_sec,
+                "soft_sec": 1.2 if (soft_ramp and out_sec >= 5.0) else 0.0,
+            })
+            markers.append({
+                "id": uuid_mod.uuid4().hex[:8],
+                "tick": ua,
+                "title": f"Build Window #{idx} ({int(span_sec // 60)}m {int(span_sec % 60):02d}s -> {out_sec:.0f}s)",
+                "category": "Build",
+                "colour": "#33CCFF",
+                "note": f"Area ({center_x:.0f}, {center_z:.0f}) r={radius:.0f}",
+            })
 
     # Write MCSM sidecar with True Cut List + auto-applied Timelapse & Camera plan!
     doc = fbpanel.read_panel(flashback_dir, uid)
@@ -642,6 +933,12 @@ def build_multi_recording_area_timelapse(
         "active_windows": len(tl_spans),
         "breaks_cut": len(cuts_list),
         "active_sec": round(total_active_sec, 1),
+        "build_sec": round(build_raw_sec, 1),
+        "idle_sec": round(idle_raw_sec, 1),
+        "blocks_placed": total_blocks_placed,
+        "adaptive_build_speed": bool(adaptive_build_speed),
+        "build_speed": b_spd,
+        "idle_speed": i_spd,
         "est_output_sec": round(est_final_sec, 1),
         "effective_speed": round(eff_speed, 1),
         "total_ticks": total_ticks,

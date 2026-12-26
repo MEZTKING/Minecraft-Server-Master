@@ -7250,9 +7250,23 @@ class App(ttk.Frame):
         ttk.Entry(cfg_f, textvariable=name_var).grid(row=4, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=2)
         ttk.Checkbutton(cfg_f, text="Soft start/end ramp", variable=soft_var).grid(row=4, column=4, columnspan=2, sticky="w")
 
-        ttk.Label(cfg_f, text="Target Instance:").grid(row=5, column=0, sticky="w", padx=(0, 4), pady=2)
+        adapt_var = tk.BooleanVar(value=False)
+        bspd_var = tk.StringVar(value="4")
+        ispd_var = tk.StringVar(value="30")
+        adapt_row = ttk.Frame(cfg_f)
+        adapt_row.grid(row=5, column=0, columnspan=6, sticky="ew", pady=(2, 2))
+        ttk.Checkbutton(
+            adapt_row, text="🧱 Slow while placing blocks, speed up when not building:",
+            variable=adapt_var,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Label(adapt_row, text="Building (1x=real-time):").pack(side="left", padx=(0, 2))
+        ttk.Entry(adapt_row, textvariable=bspd_var, width=5).pack(side="left", padx=(0, 6))
+        ttk.Label(adapt_row, text="Not building:").pack(side="left", padx=(0, 2))
+        ttk.Entry(adapt_row, textvariable=ispd_var, width=5).pack(side="left")
+
+        ttk.Label(cfg_f, text="Target Instance:").grid(row=6, column=0, sticky="w", padx=(0, 4), pady=2)
         ttk.Combobox(cfg_f, textvariable=inst_var, values=inst_labels, state="readonly", width=36).grid(
-            row=5, column=1, columnspan=5, sticky="w", pady=2)
+            row=6, column=1, columnspan=5, sticky="w", pady=2)
 
         def _build():
             if not items:
@@ -7270,6 +7284,8 @@ class App(ttk.Frame):
                 gap = max(2.0, float(gap_var.get().strip()))
                 spd = max(1.0, float(spd_var.get().strip().rstrip("xX") or "15"))
                 out_s = float(outlen_var.get().strip()) if outlen_var.get().strip() else None
+                b_spd = max(1.0, float(bspd_var.get().strip().rstrip("xX") or "4"))
+                i_spd = max(b_spd, float(ispd_var.get().strip().rstrip("xX") or "30"))
             except ValueError:
                 messagebox.showerror(APP_NAME, "Please enter valid numbers for X, Y, Z, Radius, Break Gap, and Speed.", parent=win)
                 return
@@ -7279,6 +7295,7 @@ class App(ttk.Frame):
             target_fb = fb_folders[idx_fb]["path"]
             paths = [x["path"] for x in items]
             disp = name_var.get().strip() or f"Area Timelapse ({int(round(cx))}, {int(round(cz))})"
+            use_adapt = bool(adapt_var.get())
             win.destroy()
 
             def job(_data):
@@ -7286,22 +7303,32 @@ class App(ttk.Frame):
                     paths, target_fb, cx, cy, cz, rad,
                     display_name=disp,
                     target_speed=spd,
-                    target_output_sec=out_s,
+                    target_output_sec=None if use_adapt else out_s,
                     players=pl_set,
                     min_gap_sec=gap,
                     cam_mode=cam_var.get(),
+                    adaptive_build_speed=use_adapt,
+                    build_speed=b_spd,
+                    idle_speed=i_spd,
                     soft_ramp=soft_var.get(),
                     say=print,
                 )
 
             def done(res):
                 self._vid_refresh_panels()
+                adapt_line = (
+                    f"🧱 Adaptive speed: {res.get('blocks_placed', 0)} blocks placed · "
+                    f"{res.get('build_sec', 0) / 60:.1f}m building @ {res.get('build_speed', 4):.0f}x · "
+                    f"{res.get('idle_sec', 0) / 60:.1f}m not building @ {res.get('idle_speed', 30):.0f}x\n"
+                    if res.get("adaptive_build_speed") else ""
+                )
                 messagebox.showinfo(
                     APP_NAME,
                     f"Smart Area Timelapse created!\n\n"
                     f"Replay: {res['name']}\n"
                     f"Active recordings used: {res['recordings_used']} (skipped {res['recordings_skipped']} empty)\n"
-                    f"Active build windows: {res['active_windows']}  ·  Away breaks auto-cut: {res['breaks_cut']}\n"
+                    f"Timelapse spans: {res['active_windows']}  ·  Away breaks auto-cut: {res['breaks_cut']}\n"
+                    f"{adapt_line}"
                     f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n\n"
                     f"Open it in Flashback Studio — mcsm-link will automatically apply the timelapses, cuts & overhead camera!",
                 )
@@ -7627,20 +7654,51 @@ class App(ttk.Frame):
         ttk.Label(rec_lf, textvariable=rec_summary_var, foreground="#475569", font=("Segoe UI", 8)).grid(
             row=4, column=0, sticky="w", pady=(4, 4))
 
-        # Bottom Build Controls
-        bbar = ttk.Frame(rec_lf)
-        bbar.grid(row=5, column=0, sticky="ew")
+        # Adaptive Block-Placement Speed Row (Slow while placing blocks, fast when not building)
+        abar = ttk.Frame(rec_lf)
+        abar.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        v_adaptive = tk.BooleanVar(value=True)
+        v_build_spd = tk.StringVar(value="4")
+        v_idle_spd = tk.StringVar(value="30")
         v_out_sec = tk.StringVar(value="45")
         v_gap_sec = tk.StringVar(value="12")
         v_soft = tk.BooleanVar(value=True)
         v_open_after = tk.BooleanVar(value=True)
 
+        ttk.Checkbutton(
+            abar,
+            text="🧱 Slow down while placing blocks, speed up when not building",
+            variable=v_adaptive,
+            command=lambda: _sync_speed_mode(),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Label(abar, text="Building (1x=real-time):").pack(side="left", padx=(0, 3))
+        ent_bspd = ttk.Entry(abar, textvariable=v_build_spd, width=5)
+        ent_bspd.pack(side="left", padx=(0, 2))
+        ttk.Label(abar, text="x").pack(side="left", padx=(0, 8))
+        ttk.Label(abar, text="Not building:").pack(side="left", padx=(0, 3))
+        ent_ispd = ttk.Entry(abar, textvariable=v_idle_spd, width=5)
+        ent_ispd.pack(side="left", padx=(0, 2))
+        ttk.Label(abar, text="x").pack(side="left")
+
+        # Bottom Build Controls
+        bbar = ttk.Frame(rec_lf)
+        bbar.grid(row=6, column=0, sticky="ew")
+
         ttk.Label(bbar, text="Target Output (s):").pack(side="left", padx=(0, 3))
-        ttk.Entry(bbar, textvariable=v_out_sec, width=6).pack(side="left", padx=(0, 8))
+        ent_out = ttk.Entry(bbar, textvariable=v_out_sec, width=6)
+        ent_out.pack(side="left", padx=(0, 8))
         ttk.Label(bbar, text="Skip break > (s):").pack(side="left", padx=(0, 3))
         ttk.Entry(bbar, textvariable=v_gap_sec, width=5).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(bbar, text="Soft ramp", variable=v_soft).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(bbar, text="Open in Flashback", variable=v_open_after).pack(side="left", padx=(0, 8))
+
+        def _sync_speed_mode() -> None:
+            on = bool(v_adaptive.get())
+            ent_bspd.configure(state="normal" if on else "disabled")
+            ent_ispd.configure(state="normal" if on else "disabled")
+            ent_out.configure(state="disabled" if on else "normal")
+
+        _sync_speed_mode()
 
         # ── Helpers for syncing state, blueprint canvas, recordings ──────
         def _cur_build() -> dict:
@@ -8358,11 +8416,14 @@ class App(ttk.Frame):
             try:
                 out_s = float(v_out_sec.get().strip()) if v_out_sec.get().strip() else 45.0
                 gap_s = max(2.0, float(v_gap_sec.get().strip() or "12"))
+                b_spd = max(1.0, float(v_build_spd.get().strip().rstrip("xX") or "4"))
+                i_spd = max(b_spd, float(v_idle_spd.get().strip().rstrip("xX") or "30"))
             except ValueError:
-                messagebox.showerror(APP_NAME, "Enter valid numbers for Target Output (s) and Skip break > (s).", parent=win)
+                messagebox.showerror(APP_NAME, "Enter valid numbers for speeds, Target Output (s), and Skip break > (s).", parent=win)
                 return
             b_snap = _copy.deepcopy(_cur_build())
             soft = bool(v_soft.get())
+            use_adapt = bool(v_adaptive.get())
             builder_only = bool(v_builder_only.get())
             open_after = bool(v_open_after.get())
 
@@ -8372,6 +8433,9 @@ class App(ttk.Frame):
                     target_output_sec=out_s,
                     min_gap_sec=gap_s,
                     soft_ramp=soft,
+                    adaptive_build_speed=use_adapt,
+                    build_speed=b_spd,
+                    idle_speed=i_spd,
                     filter_to_builder=builder_only,
                     open_after=open_after,
                     say=print,
@@ -8380,12 +8444,19 @@ class App(ttk.Frame):
             def done(res):
                 self._vid_refresh_panels()
                 open_msg = (res.get("open") or {}).get("message") or ""
+                adapt_line = (
+                    f"🧱 Adaptive speed: {res.get('blocks_placed', 0)} blocks placed · "
+                    f"{res.get('build_sec', 0) / 60:.1f}m placing blocks @ {res.get('build_speed', 4):.0f}x · "
+                    f"{res.get('idle_sec', 0) / 60:.1f}m not building @ {res.get('idle_speed', 30):.0f}x\n"
+                    if res.get("adaptive_build_speed") else ""
+                )
                 messagebox.showinfo(
                     APP_NAME,
                     f"Fixed-Camera Build Timelapse created!\n\n"
                     f"Replay: {res['name']}\n"
                     f"Active recordings merged: {res['recordings_used']} (skipped {res['recordings_skipped']} away)\n"
-                    f"Build windows: {res['active_windows']}  ·  Away breaks cut: {res['breaks_cut']}\n"
+                    f"Timelapse spans: {res['active_windows']}  ·  Away breaks cut: {res['breaks_cut']}\n"
+                    f"{adapt_line}"
                     f"Active build time: {res['active_sec'] / 60:.1f}m -> ~{res['est_output_sec']:.0f}s @ {res['effective_speed']:.1f}x\n"
                     + (f"\n{open_msg}" if open_msg else ""),
                     parent=win,
