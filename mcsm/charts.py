@@ -188,30 +188,59 @@ def render_camera_radar(
     # Camera position
     px = mx + dx * scale
     py = my + dz * scale
+    cam_mode = str(build.get("cam_mode") or "fixed").lower()
+    base_az = math.atan2(dx, dz)
 
-    # Slow-pan orbit arc if pan mode
-    if str(build.get("cam_mode")) == "pan":
-        base_az = math.atan2(dx, dz)
-        arc_rad = math.radians(float(build.get("pan_arc_deg", 35.0)))
+    # Style-specific trajectory overlay on the Camera Radar
+    if cam_mode in ("pan", "orbit"):
+        default_arc = 180.0 if cam_mode == "orbit" else 35.0
+        raw_arc = float(build.get("pan_arc_deg", default_arc))
+        arc_rad = math.radians(raw_arc if raw_arc != 0.0 else default_arc)
+        n_steps = max(24, min(72, int(abs(math.degrees(arc_rad)) / 5.0) + 1))
         pts = [
-            (mx + math.sin(base_az + arc_rad * (i / 24.0)) * dist * scale,
-             my + math.cos(base_az + arc_rad * (i / 24.0)) * dist * scale)
-            for i in range(25)
+            (mx + math.sin(base_az + arc_rad * (i / float(n_steps))) * dist * scale,
+             my + math.cos(base_az + arc_rad * (i / float(n_steps))) * dist * scale)
+            for i in range(n_steps + 1)
         ]
-        draw.line(pts, fill=_hex_rgba("#c084fc", 220), width=3 * S)
+        draw.line(pts, fill=_hex_rgba("#c084fc", 230), width=3 * S)
         ex, ey = pts[-1]
         draw.ellipse((ex - 4 * S, ey - 4 * S, ex + 4 * S, ey + 4 * S), fill=_hex_rgba("#c084fc"))
+    elif cam_mode == "zoom_in":
+        sx = mx + math.sin(base_az) * min(max_world * 0.96, dist * 1.45) * scale
+        sy = my + math.cos(base_az) * min(max_world * 0.96, dist * 1.45) * scale
+        draw.line((sx, sy, px, py), fill=_hex_rgba("#4ade80", 230), width=3 * S)
+        draw.ellipse((sx - 4 * S, sy - 4 * S, sx + 4 * S, sy + 4 * S), fill=_hex_rgba("#4ade80"))
+    elif cam_mode == "pull_back":
+        sx = mx + math.sin(base_az) * max(12.0, dist * 0.55) * scale
+        sy = my + math.cos(base_az) * max(12.0, dist * 0.55) * scale
+        ex = mx + math.sin(base_az) * min(max_world * 0.96, dist * 1.42) * scale
+        ey = my + math.cos(base_az) * min(max_world * 0.96, dist * 1.42) * scale
+        draw.line((sx, sy, ex, ey), fill=_hex_rgba("#c084fc", 230), width=3 * S)
+        draw.ellipse((sx - 4 * S, sy - 4 * S, sx + 4 * S, sy + 4 * S), fill=_hex_rgba("#4ade80"))
+        draw.ellipse((ex - 4 * S, ey - 4 * S, ex + 4 * S, ey + 4 * S), fill=_hex_rgba("#c084fc"))
+    elif cam_mode == "crane_rise":
+        sx = mx + math.sin(base_az) * max(12.0, dist * 0.80) * scale
+        sy = my + math.cos(base_az) * max(12.0, dist * 0.80) * scale
+        ex = mx + math.sin(base_az) * min(max_world * 0.95, dist * 1.12) * scale
+        ey = my + math.cos(base_az) * min(max_world * 0.95, dist * 1.12) * scale
+        draw.line((sx, sy, ex, ey), fill=_hex_rgba("#fbbf24", 235), width=3 * S)
+        draw.ellipse((ex - 4.5 * S, ey - 4.5 * S, ex + 4.5 * S, ey + 4.5 * S), fill=_hex_rgba("#fbbf24"))
+    elif cam_mode == "top_down":
+        draw.ellipse((mx - 16 * S, my - 16 * S, mx + 16 * S, my + 16 * S),
+                     outline=_hex_rgba("#38bdf8", 230), width=2 * S)
+        draw.text((mx, my - 22 * S), "TOP-DOWN", fill=_hex_rgba("#38bdf8"), font=_font(8 * S, bold=True), anchor="mm")
 
     # Translucent camera FOV beam pointing at build center
-    ang = math.atan2(my - py, mx - px)
-    beam_len = max(36 * S, min(min(W, H) * 0.45, math.hypot(mx - px, my - py) * 0.82))
-    fov_half = 0.36
-    c1 = (px + math.cos(ang - fov_half) * beam_len, py + math.sin(ang - fov_half) * beam_len)
-    c2 = (px + math.cos(ang + fov_half) * beam_len, py + math.sin(ang + fov_half) * beam_len)
-    draw.polygon([(px, py), c1, c2], fill=_hex_rgba("#38bdf8", 52))
-    draw.line((px, py, c1[0], c1[1]), fill=_hex_rgba("#38bdf8", 120), width=S)
-    draw.line((px, py, c2[0], c2[1]), fill=_hex_rgba("#38bdf8", 120), width=S)
-    draw.line((px, py, mx, my), fill=_hex_rgba("#7dd3fc", 170), width=S)
+    if cam_mode != "top_down":
+        ang = math.atan2(my - py, mx - px)
+        beam_len = max(36 * S, min(min(W, H) * 0.45, math.hypot(mx - px, my - py) * 0.82))
+        fov_half = 0.36
+        c1 = (px + math.cos(ang - fov_half) * beam_len, py + math.sin(ang - fov_half) * beam_len)
+        c2 = (px + math.cos(ang + fov_half) * beam_len, py + math.sin(ang + fov_half) * beam_len)
+        draw.polygon([(px, py), c1, c2], fill=_hex_rgba("#38bdf8", 52))
+        draw.line((px, py, c1[0], c1[1]), fill=_hex_rgba("#38bdf8", 120), width=S)
+        draw.line((px, py, c2[0], c2[1]), fill=_hex_rgba("#38bdf8", 120), width=S)
+        draw.line((px, py, mx, my), fill=_hex_rgba("#7dd3fc", 170), width=S)
 
     # Glowing camera marker
     draw.ellipse((px - 13 * S, py - 13 * S, px + 13 * S, py + 13 * S), fill=_hex_rgba("#38bdf8", 55))

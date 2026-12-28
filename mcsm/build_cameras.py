@@ -46,6 +46,18 @@ COMPASS_PRESETS: list[tuple[str, float]] = [
     ("NW", 225.0),
 ]
 
+CAMERA_STYLES: list[tuple[str, str]] = [
+    ("fixed", "🔒 Locked Fixed Camera (best for multi-month joins)"),
+    ("pan", "🎥 Gentle Slow Pan (smooth horizontal arc)"),
+    ("orbit", "🌀 Orbit Sweep (circular 90° / 180° / 360°)"),
+    ("zoom_in", "🔍 Slow Zoom-In (wide → close)"),
+    ("pull_back", "🚀 Cinematic Pull-Back Reveal (close → wide)"),
+    ("crane_rise", "🏗 Crane Rise (low ground → aerial overlook)"),
+    ("top_down", "🛰 Top-Down Bird's-Eye (straight overhead)"),
+    ("none", "✋ Manual Camera (no auto camera keys)"),
+]
+VALID_CAM_MODES = {k for k, _ in CAMERA_STYLES}
+
 DEFAULT_BUILDS: list[dict[str, Any]] = [
     {
         "id": "d_humancrafter_main",
@@ -341,6 +353,12 @@ def compute_camera_pose(build: dict[str, Any]) -> tuple[float, float, float, flo
     az = math.radians(float(build.get("cam_azimuth_deg", 45.0)))
     dist = max(12.0, float(build.get("cam_dist", 55.0)))
     height = max(5.0, float(build.get("cam_height", 35.0)))
+    if str(build.get("cam_mode") or "fixed").lower() == "top_down":
+        x = cx + math.sin(az) * 2.5
+        y = cy + max(38.0, height * 1.45)
+        z = cz + math.cos(az) * 2.5
+        yaw, pitch = look_at_yaw_pitch(x, y, z, cx, cy + 1.0, cz)
+        return round(x, 2), round(y, 2), round(z, 2), yaw, pitch
     x = cx + math.sin(az) * dist
     y = cy + height
     z = cz + math.cos(az) * dist
@@ -374,7 +392,7 @@ def normalize_build(raw: dict[str, Any]) -> dict[str, Any]:
     b["cam_dist"] = max(12.0, round(float(b.get("cam_dist", 55.0)), 1))
     b["cam_height"] = max(5.0, round(float(b.get("cam_height", 35.0)), 1))
     b["cam_mode"] = str(b.get("cam_mode") or "fixed").lower()
-    if b["cam_mode"] not in ("fixed", "pan", "none"):
+    if b["cam_mode"] not in VALID_CAM_MODES:
         b["cam_mode"] = "fixed"
     b["pan_arc_deg"] = round(float(b.get("pan_arc_deg", 35.0)), 1)
     b["use_exact_cam"] = bool(b.get("use_exact_cam", False))
@@ -1763,3 +1781,591 @@ def discover_untouched_to_built_sites(
             "dimension": dim_key,
         })
     return out
+
+
+# ── Interactive World Map Area Picker & Chronological Full-Year / Per-Month Engine ──
+
+_REGION_TILE_CACHE: dict[tuple[str, int], Any] = {}
+_REGION_TILE_CACHE_MAX = 180
+
+
+def _get_cached_region_surface(mca_path: str, step: int):
+    key = (mca_path, int(step))
+    tile = _REGION_TILE_CACHE.get(key)
+    if tile is not None:
+        return tile
+    tile = terr_mod.read_region_surface(mca_path, step=int(step))
+    if tile is not None:
+        if len(_REGION_TILE_CACHE) >= _REGION_TILE_CACHE_MAX:
+            # Drop oldest quarter
+            for old_k in list(_REGION_TILE_CACHE.keys())[:45]:
+                _REGION_TILE_CACHE.pop(old_k, None)
+        _REGION_TILE_CACHE[key] = tile
+    return tile
+
+
+def list_world_backups(world_dir: str | None, dim_key: str = "overworld") -> list[tuple[str, str]]:
+    """Return deduplicated chronological ``[(backup_name, region_dir), ...]`` (oldest -> newest)."""
+    if not world_dir or not os.path.isdir(world_dir):
+        return []
+    all_rdirs = _find_region_dirs_for_dimension(world_dir, dim_key)
+    by_bname: dict[str, str] = {}
+    for bname, rdir in all_rdirs:
+        if bname not in by_bname:
+            by_bname[bname] = rdir
+    return sorted(by_bname.items(), key=lambda kv: kv[0])
+
+
+def sample_surface_y(
+    world_dir: str | None,
+    dim_key: str,
+    wx: float,
+    wz: float,
+    *,
+    backup_name: str | None = None,
+    default_y: float = 72.0,
+) -> float:
+    """Fast (<1ms) single-block surface elevation lookup from the world's ``.mca`` region file."""
+    backups = list_world_backups(world_dir, dim_key)
+    if not backups:
+        return round(float(default_y), 1)
+    rdir = None
+    if backup_name:
+        for bn, rd in backups:
+            if bn == backup_name:
+                rdir = rd
+                break
+    if not rdir:
+        rdir = backups[-1][1]
+    bx, bz = int(round(wx)), int(round(wz))
+    chx, chz = bx >> 4, bz >> 4
+    mca = os.path.join(rdir, f"r.{chx >> 5}.{chz >> 5}.mca")
+    if not os.path.isfile(mca):
+        return round(float(default_y), 1)
+    raw = _read_single_chunk_raw(mca, chx & 31, chz & 31)
+    if not raw:
+        return round(float(default_y), 1)
+    try:
+        sections, min_y, hm = terr_mod._fast_sections(raw)
+        if not sections:
+            return round(float(default_y), 1)
+        lx, lz = bx & 15, bz & 15
+        if dim_key == "nether":
+            for yy in range(118, 28, -2):
+                bn = terr_mod._block_at(sections, lx, yy, lz)
+                if bn and not bn.endswith("air"):
+                    return float(yy)
+            return round(float(default_y), 1)
+        motion = hm.get("MOTION_BLOCKING") or hm.get("WORLD_SURFACE")
+        if not motion:
+            return round(float(default_y), 1)
+        bits = next((bt for bt in range(1, 17) if math.ceil(256 / (64 // bt)) == len(motion)), 9)
+        top = terr_mod._unpack(motion, bits, lz * 16 + lx) + min_y - 1
+        if top >= min_y:
+            return float(top)
+    except Exception:
+        pass
+    return round(float(default_y), 1)
+
+
+def render_world_overview_map(
+    world_dir: str | None,
+    *,
+    dim_key: str = "overworld",
+    backup_name: str | None = None,
+    center_x: float = 0.0,
+    center_z: float = 0.0,
+    half_span: float = 1024.0,
+    out_size: int = 620,
+) -> tuple[Image.Image | None, dict[str, Any]]:
+    """Render an interactive hill-shaded Minecraft map viewport around ``(center_x, center_z)``.
+
+    Uses fast cached ``read_region_surface`` tiles so panning & zooming anywhere across the server
+    map (or toggling **Oldest 2025 Untouched** vs **Latest Built** backup!) feels instant.
+    """
+    backups = list_world_backups(world_dir, dim_key)
+    if not backups:
+        return None, {"error": "No world backups found for this dimension."}
+
+    chosen_bn, chosen_rd = backups[-1]
+    if backup_name:
+        for bn, rd in backups:
+            if bn == backup_name:
+                chosen_bn, chosen_rd = bn, rd
+                break
+
+    cx = float(center_x)
+    cz = float(center_z)
+    span = max(96.0, min(8192.0, float(half_span)))
+    min_bx = cx - span
+    max_bx = cx + span
+    min_bz = cz - span
+    max_bz = cz + span
+
+    # Adaptive block sampling stride for snappy pan/zoom at any zoom level
+    if span <= 180:
+        step = 1
+    elif span <= 420:
+        step = 2
+    elif span <= 1150:
+        step = 4
+    elif span <= 2600:
+        step = 8
+    else:
+        step = 16
+
+    # Discover world bounds quickly from region filenames
+    w_min_rx, w_max_rx, w_min_rz, w_max_rz = 999999, -999999, 999999, -999999
+    try:
+        for fn in os.listdir(chosen_rd):
+            m = re.fullmatch(r"r\.(-?\d+)\.(-?\d+)\.mca", fn)
+            if m:
+                rx0, rz0 = int(m.group(1)), int(m.group(2))
+                w_min_rx = min(w_min_rx, rx0)
+                w_max_rx = max(w_max_rx, rx0)
+                w_min_rz = min(w_min_rz, rz0)
+                w_max_rz = max(w_max_rz, rz0)
+    except OSError:
+        pass
+
+    # For tight close-up zoom (step == 1), use direct high-detail patch renderer!
+    if step == 1:
+        im = _render_region_patch_image(
+            chosen_rd, int(round(cx)), int(round(cz)), int(round(span)),
+            dim_key=dim_key, out_size=out_size,
+        )
+        meta = {
+            "backup": chosen_bn,
+            "dim": dim_key,
+            "center_x": cx,
+            "center_z": cz,
+            "half_span": span,
+            "step": step,
+            "world_bounds": (w_min_rx * 512, (w_max_rx + 1) * 512, w_min_rz * 512, (w_max_rz + 1) * 512)
+            if w_min_rx <= w_max_rx else (-2048, 2048, -2048, 2048),
+        }
+        return im, meta
+
+    grid_w = max(64, int(math.ceil((span * 2.0) / step)))
+    rgb = bytearray(grid_w * grid_w * 3)
+    for i in range(0, len(rgb), 3):
+        rgb[i], rgb[i + 1], rgb[i + 2] = 12, 19, 34
+    heights = [-32768] * (grid_w * grid_w)
+    nodata = terr_mod.Tile.NO_DATA
+
+    rx_min = math.floor(min_bx / 512.0)
+    rx_max = math.floor(max_bx / 512.0)
+    rz_min = math.floor(min_bz / 512.0)
+    rz_max = math.floor(max_bz / 512.0)
+    regions_loaded = 0
+
+    for rx in range(rx_min, rx_max + 1):
+        for rz in range(rz_min, rz_max + 1):
+            mca = os.path.join(chosen_rd, f"r.{rx}.{rz}.mca")
+            if not os.path.isfile(mca):
+                continue
+            tile = _get_cached_region_surface(mca, step)
+            if tile is None:
+                continue
+            regions_loaded += 1
+            sz = tile.size
+            base_x = rx * 512
+            base_z = rz * 512
+            th = tile.heights
+            tc = tile.colours
+            iz0 = max(0, int(math.floor((min_bz - base_z) / step)))
+            iz1 = min(sz, int(math.ceil((max_bz - base_z) / step)))
+            ix0 = max(0, int(math.floor((min_bx - base_x) / step)))
+            ix1 = min(sz, int(math.ceil((max_bx - base_x) / step)))
+            for iz in range(iz0, iz1):
+                wz = base_z + iz * step
+                pz = int((wz - min_bz) / step)
+                if pz < 0 or pz >= grid_w:
+                    continue
+                trow = iz * sz
+                drow = pz * grid_w
+                for ix in range(ix0, ix1):
+                    wx = base_x + ix * step
+                    px = int((wx - min_bx) / step)
+                    if px < 0 or px >= grid_w:
+                        continue
+                    ti = trow + ix
+                    h = th[ti]
+                    if h == nodata:
+                        continue
+                    heights[drow + px] = h
+                    s3 = ti * 3
+                    d3 = (drow + px) * 3
+                    rgb[d3] = tc[s3]
+                    rgb[d3 + 1] = tc[s3 + 1]
+                    rgb[d3 + 2] = tc[s3 + 2]
+
+    # Hill-shading so structures, cliffs, roads & rivers jump off the map!
+    for pz in range(grid_w):
+        row = pz * grid_w
+        prow = max(0, pz - 1) * grid_w
+        for px in range(grid_w):
+            h = heights[row + px]
+            if h == -32768:
+                continue
+            hn = heights[prow + px]
+            hw = heights[row + max(0, px - 1)]
+            dh = (0.65 * (h - hn) if hn != -32768 else 0.0) + (0.35 * (h - hw) if hw != -32768 else 0.0)
+            sh = max(0.65, min(1.25, 1.0 + dh * 0.045))
+            o3 = (row + px) * 3
+            rgb[o3] = min(255, int(rgb[o3] * sh))
+            rgb[o3 + 1] = min(255, int(rgb[o3 + 1] * sh))
+            rgb[o3 + 2] = min(255, int(rgb[o3 + 2] * sh))
+
+    raw_im = Image.frombytes("RGB", (grid_w, grid_w), bytes(rgb)).convert("RGBA")
+    out_im = raw_im.resize((out_size, out_size), Image.Resampling.BILINEAR)
+    meta = {
+        "backup": chosen_bn,
+        "dim": dim_key,
+        "center_x": cx,
+        "center_z": cz,
+        "half_span": span,
+        "step": step,
+        "regions_loaded": regions_loaded,
+        "world_bounds": (w_min_rx * 512, (w_max_rx + 1) * 512, w_min_rz * 512, (w_max_rz + 1) * 512)
+        if w_min_rx <= w_max_rx else (-2048, 2048, -2048, 2048),
+    }
+    return out_im, meta
+
+
+PERIOD_MODES: list[tuple[str, str]] = [
+    ("2025_full", "📅 Full 2025 — Beginning → End (Apr–Dec 2025)"),
+    ("per_month_2025", "📆 2025 Per Month (1 Replay per Active Month)"),
+    ("single_month", "🗓 Single Month (Pick Exact Month YYYY-MM)"),
+    ("2026_full", "📅 Full 2026 — Beginning → End (Jan–Dec 2026)"),
+    ("per_month_2026", "📆 2026 Per Month (1 Replay per Active Month)"),
+    ("all_time", "🌍 All-Time — Very Beginning (2025) → Latest (2026)"),
+    ("per_month_all", "📆 All-Time Per Month (1 Replay per Month)"),
+    ("custom", "✂ Custom Date Range (From YYYY-MM-DD → To YYYY-MM-DD)"),
+]
+
+
+def list_available_months(data) -> list[str]:
+    """Return sorted ``YYYY-MM`` months with valid recordings across the whole world."""
+    months: set[str] = set()
+    if data is None or not getattr(data, "replays", None):
+        return []
+    for r in data.replays:
+        st = getattr(r, "start", None)
+        if st:
+            months.add(st.strftime("%Y-%m"))
+    return sorted(months)
+
+
+def collect_recordings_for_period(
+    data,
+    build: dict[str, Any],
+    *,
+    period_mode: str = "2025_full",
+    single_month: str = "",
+    custom_start: str = "",
+    custom_end: str = "",
+    include_other_players: bool = True,
+) -> list[dict[str, Any]]:
+    """Collect ALL valid recordings across ALL MC versions in *period_mode*, strictly oldest -> newest!"""
+    groups = find_recordings_for_build(data, build, include_other_players=include_other_players)
+    flat: list[dict[str, Any]] = []
+    for rs in groups.values():
+        flat.extend(rs)
+    flat.sort(key=lambda r: (float(r.get("start_ts") or 0), str(r.get("filename") or "")))
+
+    pm = str(period_mode or "2025_full").strip().lower()
+    out: list[dict[str, Any]] = []
+    for r in flat:
+        yr = int(r.get("year") or 0)
+        mo = int(r.get("month") or 0)
+        ym = f"{yr:04d}-{mo:02d}" if (yr > 0 and mo > 0) else ""
+        d_str = str(r.get("date") or "")[:10]
+        if pm in ("2025_full", "per_month_2025"):
+            if yr != 2025:
+                continue
+        elif pm in ("2026_full", "per_month_2026"):
+            if yr != 2026:
+                continue
+        elif pm == "single_month":
+            if single_month and ym != single_month.strip():
+                continue
+        elif pm == "custom":
+            if custom_start and d_str and d_str < custom_start.strip():
+                continue
+            if custom_end and d_str and d_str > custom_end.strip():
+                continue
+        r2 = dict(r)
+        r2["ym"] = ym
+        out.append(r2)
+    return out
+
+
+def plan_chronological_area_timelapse(
+    data,
+    build: dict[str, Any],
+    *,
+    period_mode: str = "2025_full",
+    single_month: str = "",
+    custom_start: str = "",
+    custom_end: str = "",
+    per_month_cap: int = 3,
+    include_other_players: bool = True,
+) -> dict[str, Any]:
+    """Scan ALL recordings in the chosen period (including early 2025 1.21.5 .mcpr!) from the VERY BEGINNING!
+
+    - Always anchors the EARLIEST recording where anyone enters ``(center_x, center_z, radius)``.
+    - Picks up to *per_month_cap* evenly spaced sessions per month (or ALL when ``per_month_cap <= 0``).
+    - Groups into chronological MC-version-safe chapters (or 1 chapter per month in ``per_month_*`` modes),
+      every chapter locked to the EXACT same camera pose & style!
+    """
+    from . import progress as prog_mod
+
+    b = normalize_build(build)
+    cx, cz, rad = b["center_x"], b["center_z"], b["radius"]
+    players = {b["player"]} if (not include_other_players and b.get("player")) else None
+
+    cands = collect_recordings_for_period(
+        data, b,
+        period_mode=period_mode,
+        single_month=single_month,
+        custom_start=custom_start,
+        custom_end=custom_end,
+        include_other_players=include_other_players,
+    )
+    if not cands:
+        return {
+            "ok": False,
+            "error": "No recordings exist in that date range. Try 'All-Time' or unchecking 'Builder only'.",
+            "scanned": 0,
+            "matching": [],
+            "chapters": [],
+        }
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    matching_idx: list[int] = []
+    closest_dist: float | None = None
+    n = len(cands)
+    done_cnt = 0
+
+    def _check_one(idx: int) -> tuple[int, dict]:
+        r = cands[idx]
+        return idx, areatimelapse.quick_check_recording_at_base(r["path"], cx, cz, rad, players=players)
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(_check_one, i) for i in range(n)]
+        for fut in as_completed(futs):
+            prog_mod.check()
+            idx, q = fut.result()
+            done_cnt += 1
+            if done_cnt == 1 or done_cnt % 15 == 0 or done_cnt == n:
+                r_cur = cands[idx]
+                prog_mod.report(
+                    done_cnt, max(1, n),
+                    f"Scanning from beginning ({done_cnt}/{n}) · {r_cur.get('date', '')[:10]} · MC {r_cur.get('mc_version', '')}…",
+                )
+            d = q.get("min_dist")
+            if d is not None and (closest_dist is None or d < closest_dist):
+                closest_dist = d
+            if q.get("at_base"):
+                matching_idx.append(idx)
+
+    matching_idx.sort()
+    matching: list[dict[str, Any]] = [cands[i] for i in matching_idx]
+
+    prog_mod.report(n, max(1, n), f"Matched {len(matching)} recording(s) across {period_mode}")
+
+    if not matching:
+        hint = (
+            f" Closest player came was {closest_dist:.0f} blocks away — try raising Radius to "
+            f"{int(round(closest_dist / 10.0) * 10 + 25)} or unchecking 'Builder only'."
+            if closest_dist is not None else ""
+        )
+        return {
+            "ok": False,
+            "error": f"No player visited within {rad:.0f}b of ({cx:.0f}, {cz:.0f}) during that period.{hint}",
+            "scanned": n,
+            "matching": [],
+            "chapters": [],
+            "closest_dist": closest_dist,
+        }
+
+    # Select chronologically per month, ALWAYS anchoring the very first matching recording!
+    by_ym: dict[str, list[dict[str, Any]]] = {}
+    for r in matching:
+        by_ym.setdefault(r.get("ym") or "unknown", []).append(r)
+
+    selected: list[dict[str, Any]] = []
+    first_global_path = matching[0]["path"]
+    for ym in sorted(by_ym.keys()):
+        mrecs = by_ym[ym]
+        if per_month_cap <= 0 or len(mrecs) <= per_month_cap:
+            chosen = list(mrecs)
+        else:
+            # Prefer >= 10 min sessions for substantial building progress, ALWAYS keeping the earliest anchor!
+            long_m = [r for r in mrecs if float(r.get("duration_sec") or 0) >= 600.0]
+            pool = long_m if len(long_m) >= min(per_month_cap, len(mrecs)) else mrecs
+            if mrecs[0]["path"] == first_global_path and all(r["path"] != first_global_path for r in pool):
+                pool = [mrecs[0]] + pool
+            k = max(1, min(int(per_month_cap), len(pool)))
+            chosen = []
+            seen_p: set[str] = set()
+            if k == 1:
+                chosen = [pool[0]]
+            else:
+                for j in range(k):
+                    idx = int(round(j * (len(pool) - 1) / float(k - 1)))
+                    rr = pool[idx]
+                    if rr["path"] not in seen_p:
+                        chosen.append(rr)
+                        seen_p.add(rr["path"])
+        selected.extend(chosen)
+
+    selected.sort(key=lambda r: (float(r.get("start_ts") or 0), str(r.get("filename") or "")))
+
+    # Group into MC-version-safe chronological chapters (or 1 chapter per month for per_month_* modes!)
+    split_monthly = str(period_mode or "").startswith("per_month")
+    chapters: list[dict[str, Any]] = []
+    for r in selected:
+        mv = str(r.get("mc_version") or "unknown")
+        ym = str(r.get("ym") or "")
+        if chapters and chapters[-1]["mc_version"] == mv and (not split_monthly or chapters[-1]["ym"] == ym):
+            chapters[-1]["recs"].append(r)
+        else:
+            chapters.append({
+                "mc_version": mv,
+                "ym": ym,
+                "recs": [r],
+            })
+
+    total_ch = len(chapters)
+    for ci, ch in enumerate(chapters, 1):
+        rs = ch["recs"]
+        d0 = str(rs[0].get("date") or "")[:10]
+        d1 = str(rs[-1].get("date") or "")[:10]
+        ym0 = str(rs[0].get("ym") or d0[:7])
+        ym1 = str(rs[-1].get("ym") or d1[:7])
+        span_lbl = ym0 if ym0 == ym1 else f"{ym0}→{ym1}"
+        ch["index"] = ci
+        ch["total"] = total_ch
+        ch["first_date"] = d0
+        ch["last_date"] = d1
+        ch["span_label"] = span_lbl
+        ch["duration_hrs"] = round(sum(float(x.get("duration_sec") or 0) for x in rs) / 3600.0, 2)
+        ch["display_name"] = (
+            f"Timelapse - {b['name']} [{span_lbl} · {ch['mc_version']}]"
+            if total_ch == 1
+            else f"Timelapse - {b['name']} [Part {ci}/{total_ch} · {span_lbl} · {ch['mc_version']}]"
+        )
+
+    return {
+        "ok": True,
+        "scanned": n,
+        "matching": matching,
+        "selected": selected,
+        "chapters": chapters,
+        "first_date": str(selected[0].get("date") or "")[:10],
+        "last_date": str(selected[-1].get("date") or "")[:10],
+        "months_covered": sorted({str(r.get("ym") or "") for r in selected if r.get("ym")}),
+        "closest_dist": closest_dist,
+    }
+
+
+def build_chronological_timelapse_chapters(
+    build: dict[str, Any],
+    chapters: list[dict[str, Any]],
+    *,
+    target_output_sec: float | None = 45.0,
+    target_speed: float = 20.0,
+    min_gap_sec: float = 12.0,
+    soft_ramp: bool = True,
+    adaptive_build_speed: bool = True,
+    build_speed: float = 4.0,
+    idle_speed: float = 30.0,
+    away_mode: str = "fast_forward",
+    filter_to_builder: bool = False,
+    open_first: bool = True,
+    say=print,
+) -> dict[str, Any]:
+    """Build 1 or more locked-camera chronological Flashback timelapse chapters (e.g. Full 2025 or Per-Month)!
+
+    Every chapter shares the EXACT same fixed camera / style so exporting & joining them in
+    Master Plan produces one seamless Beginning → End timelapse across months & MC versions!
+    """
+    from . import progress as prog_mod
+    if not chapters:
+        raise ValueError("No chapters to build.")
+    b = normalize_build(build)
+    cam_pose = compute_camera_pose(b)
+    players = {b["player"]} if (filter_to_builder and b.get("player")) else None
+
+    built: list[dict[str, Any]] = []
+    errors: list[str] = []
+    total_ch = len(chapters)
+
+    for ci, ch in enumerate(chapters, 1):
+        prog_mod.check()
+        mv = str(ch.get("mc_version") or "1.21.11")
+        rs = ch.get("recs") or []
+        if not rs:
+            continue
+        prog_mod.report(
+            ci - 1, total_ch,
+            f"Building chapter {ci}/{total_ch}: {ch.get('span_label', '')} ({mv}, {len(rs)} rec)…",
+        )
+        try:
+            fb_dir, inst_name = resolve_flashback_dir_for_version(mv)
+            paths = [r["path"] for r in rs]
+            disp = str(ch.get("display_name") or f"Timelapse - {b['name']} ({mv})")
+            res = areatimelapse.build_multi_recording_area_timelapse(
+                paths,
+                fb_dir,
+                b["center_x"],
+                b["center_y"],
+                b["center_z"],
+                b["radius"],
+                display_name=disp,
+                target_speed=target_speed,
+                target_output_sec=None if adaptive_build_speed else target_output_sec,
+                players=players,
+                min_gap_sec=min_gap_sec,
+                cam_height=b["cam_height"],
+                cam_dist=b["cam_dist"],
+                cam_mode=b["cam_mode"],
+                cam_azimuth_deg=b["cam_azimuth_deg"],
+                pan_arc_deg=b["pan_arc_deg"],
+                exact_cam=cam_pose if b["use_exact_cam"] else None,
+                adaptive_build_speed=adaptive_build_speed,
+                build_speed=build_speed,
+                idle_speed=idle_speed,
+                away_mode=away_mode,
+                soft_ramp=soft_ramp,
+                say=say,
+            )
+            res["instance"] = inst_name
+            res["mc_version"] = mv
+            res["span_label"] = ch.get("span_label", "")
+            res["chapter_index"] = ci
+            res["flashback_dir"] = fb_dir
+            built.append(res)
+        except Exception as exc:
+            errors.append(f"Part {ci} ({ch.get('span_label', '')} · {mv}): {exc}")
+
+    prog_mod.report(total_ch, total_ch, f"Built {len(built)}/{total_ch} chronological timelapse chapter(s)!")
+
+    if not built:
+        raise RuntimeError("Could not build any chapters:\n" + "\n".join(errors))
+
+    opened = None
+    if open_first and built:
+        first = built[0]
+        opened = fbpanel.open_in_flashback(first["flashback_dir"], first["file"], instance_name=first["instance"])
+
+    return {
+        "chapters_built": built,
+        "errors": errors,
+        "opened": opened,
+        "cam_pose": cam_pose,
+        "build_name": b["name"],
+    }

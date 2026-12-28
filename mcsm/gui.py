@@ -7669,19 +7669,21 @@ class App(ttk.Frame):
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(1, weight=1)
 
-        # Top 3-step guide banner + Fullscreen toggle
+        # Top 3-step guide banner + Visual Map Picker + Fullscreen toggle
         guide = ttk.Frame(outer)
         guide.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ttk.Label(
             guide,
-            text="1. Pick any player's home or big build on the left   →   "
-                 "2. Drag the camera radar or Grab Live Camera from Minecraft   →   "
-                 "3. Click any year/date on the activity graph & Build!",
+            text="1. Pick a build or click '🗺 Pick Area on World Map…'   →   "
+                 "2. Choose camera angle & style   →   "
+                 "3. Build Full 2025, Per Month, or any dates from the very beginning!",
             font=("Segoe UI", 9, "bold"),
             foreground="#38bdf8" if getattr(self, "dark_mode", False) else "#1f4e79",
         ).pack(side="left", fill="x", expand=True)
+        bc_map_top_btn = ttk.Button(guide, text="🗺 Pick Area on World Map…")
+        bc_map_top_btn.pack(side="right", padx=(8, 4))
         bc_fs_btn = ttk.Button(guide, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(win))
-        bc_fs_btn.pack(side="right", padx=(8, 0))
+        bc_fs_btn.pack(side="right", padx=(4, 0))
         win._mcsm_fs_btn = bc_fs_btn
 
         paned = ttk.Panedwindow(outer, orient="horizontal")
@@ -7888,17 +7890,34 @@ class App(ttk.Frame):
                   command=lambda _v: _on_slider()).pack(side="left", padx=(0, 8), fill="x", expand=True)
         ttk.Label(dh_f, textvariable=v_dh_txt, font=("Consolas", 8), width=23).pack(side="left")
 
-        # Camera Mode & Pan Arc
+        # Camera Style (7 cinematic styles!) & Arc
+        cam_style_lbl_by_key = dict(bc.CAMERA_STYLES)
+        cam_style_key_by_lbl = {lbl: k for k, lbl in bc.CAMERA_STYLES}
+        v_mode_lbl = tk.StringVar(value=cam_style_lbl_by_key["fixed"])
+
+        def _on_mode_combo(_e=None) -> None:
+            mk = cam_style_key_by_lbl.get(v_mode_lbl.get(), "fixed")
+            v_mode.set(mk)
+            if mk == "orbit" and v_pan.get().strip() in ("", "35", "35.0"):
+                v_pan.set("180")
+            elif mk == "pan" and v_pan.get().strip() in ("180", "360"):
+                v_pan.set("35")
+            _sync_from_controls()
+
         mode_f = ttk.Frame(ctrl)
         mode_f.grid(row=4, column=0, columnspan=8, sticky="ew", pady=2)
         ttk.Label(mode_f, text="Camera Style:").pack(side="left", padx=(0, 4))
-        ttk.Radiobutton(mode_f, text="Locked Fixed Camera", variable=v_mode, value="fixed",
-                        command=lambda: _sync_from_controls()).pack(side="left", padx=(0, 8))
-        ttk.Radiobutton(mode_f, text="Gentle Slow Pan", variable=v_mode, value="pan",
-                        command=lambda: _sync_from_controls()).pack(side="left", padx=(0, 6))
-        ttk.Label(mode_f, text="Pan Arc (°):").pack(side="left", padx=(4, 3))
-        ttk.Entry(mode_f, textvariable=v_pan, width=5).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(mode_f, text="Use Exact Manual X/Y/Z/Yaw/Pitch", variable=v_exact,
+        mode_cb = ttk.Combobox(
+            mode_f, textvariable=v_mode_lbl, state="readonly", width=36,
+            values=[lbl for _, lbl in bc.CAMERA_STYLES],
+        )
+        mode_cb.pack(side="left", padx=(0, 6))
+        mode_cb.bind("<<ComboboxSelected>>", _on_mode_combo)
+        ttk.Label(mode_f, text="Arc (°):").pack(side="left", padx=(2, 3))
+        e_pan = ttk.Entry(mode_f, textvariable=v_pan, width=5)
+        e_pan.pack(side="left", padx=(0, 8))
+        e_pan.bind("<FocusOut>", lambda _e: _sync_from_controls())
+        ttk.Checkbutton(mode_f, text="Exact X/Y/Z/Yaw/Pitch", variable=v_exact,
                         command=lambda: _sync_from_controls()).pack(side="left")
 
         # Exact camera pose row
@@ -7915,18 +7934,71 @@ class App(ttk.Frame):
         cact = ttk.Frame(ctrl)
         cact.grid(row=6, column=0, columnspan=8, sticky="ew", pady=(6, 0))
 
-        # ── RIGHT BOTTOM: Year-Separated Visual Timeline & Recording Picker ─
+        # ── RIGHT BOTTOM: Chronological Period Builder & Year-Separated Timeline ─
         rec_lf = ttk.LabelFrame(
             right,
-            text="Year-Separated Build Timeline & Guided 'Where to Start' Recordings",
+            text="Chronological Full-Year / Per-Month Timelapse & Year-Separated Recordings",
             padding=8,
         )
         rec_lf.grid(row=1, column=0, sticky="nsew")
         rec_lf.columnconfigure(0, weight=1)
-        rec_lf.rowconfigure(3, weight=1)
+        rec_lf.rowconfigure(4, weight=1)
+
+        # Row 0: Full-Year / Per-Month / Single-Month / Custom Date Range Chronological Builder
+        pbar = ttk.Frame(rec_lf)
+        pbar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+
+        period_lbl_by_key = dict(bc.PERIOD_MODES)
+        period_key_by_lbl = {lbl: k for k, lbl in bc.PERIOD_MODES}
+        avail_months = bc.list_available_months(self.data) or ["2025-04", "2025-05", "2025-11", "2026-03", "2026-04"]
+
+        v_period_lbl = tk.StringVar(value=period_lbl_by_key["2025_full"])
+        v_single_mo = tk.StringVar(value=avail_months[0])
+        v_cust_from = tk.StringVar(value="2025-04-01")
+        v_cust_to = tk.StringVar(value="2025-12-31")
+        v_per_mo_cap = tk.StringVar(value="3 / mo")
+
+        ttk.Label(pbar, text="Period:", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 3))
+        period_cb = ttk.Combobox(
+            pbar, textvariable=v_period_lbl, state="readonly", width=36,
+            values=[lbl for _, lbl in bc.PERIOD_MODES],
+        )
+        period_cb.pack(side="left", padx=(0, 5))
+
+        mo_wrap = ttk.Frame(pbar)
+        ttk.Label(mo_wrap, text="Month:").pack(side="left", padx=(0, 2))
+        mo_cb = ttk.Combobox(mo_wrap, textvariable=v_single_mo, state="readonly", width=9, values=avail_months)
+        mo_cb.pack(side="left", padx=(0, 4))
+
+        cust_wrap = ttk.Frame(pbar)
+        ttk.Label(cust_wrap, text="From:").pack(side="left", padx=(0, 2))
+        ttk.Entry(cust_wrap, textvariable=v_cust_from, width=10).pack(side="left", padx=(0, 4))
+        ttk.Label(cust_wrap, text="To:").pack(side="left", padx=(0, 2))
+        ttk.Entry(cust_wrap, textvariable=v_cust_to, width=10).pack(side="left", padx=(0, 4))
+
+        def _sync_period_widgets(_e=None) -> None:
+            pk = period_key_by_lbl.get(v_period_lbl.get(), "2025_full")
+            mo_wrap.pack_forget()
+            cust_wrap.pack_forget()
+            if pk == "single_month":
+                mo_wrap.pack(side="left", before=pm_cap_lbl)
+            elif pk == "custom":
+                cust_wrap.pack(side="left", before=pm_cap_lbl)
+
+        period_cb.bind("<<ComboboxSelected>>", _sync_period_widgets)
+
+        pm_cap_lbl = ttk.Label(pbar, text="Density:")
+        pm_cap_lbl.pack(side="left", padx=(2, 3))
+        ttk.Combobox(
+            pbar, textvariable=v_per_mo_cap, state="readonly", width=8,
+            values=["1 / mo", "2 / mo", "3 / mo", "5 / mo", "8 / mo", "All"],
+        ).pack(side="left", padx=(0, 6))
+
+        btn_build_period = ttk.Button(pbar, text="📅 Scan & Build Period / Monthly…")
+        btn_build_period.pack(side="right")
 
         rbar = ttk.Frame(rec_lf)
-        rbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        rbar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
 
         v_year_flt = tk.StringVar(value="All Years")
         v_mc_era = tk.StringVar(value="")
@@ -8007,18 +8079,18 @@ class App(ttk.Frame):
 
         # Interactive Year-Separated Activity Area Graph (2x supersampled anti-aliased)
         tl_cv = tk.Canvas(
-            rec_lf, height=156, bg="#0d1117",
+            rec_lf, height=144, bg="#0d1117",
             highlightthickness=1, highlightbackground="#334155", cursor="hand2",
         )
-        tl_cv.grid(row=1, column=0, sticky="ew", pady=(0, 2))
+        tl_cv.grid(row=2, column=0, sticky="ew", pady=(0, 2))
         tl_hover_var = tk.StringVar(
             value="Activity Graph: Click a session bar to toggle ☑ · Drag across dates to select range · Click Year badge (2025 / 2026) to filter"
         )
         ttk.Label(rec_lf, textvariable=tl_hover_var, font=("Segoe UI", 8)).grid(
-            row=2, column=0, sticky="w", pady=(0, 4))
+            row=3, column=0, sticky="w", pady=(0, 4))
 
         rt_wrap = ttk.Frame(rec_lf)
-        rt_wrap.grid(row=3, column=0, sticky="nsew")
+        rt_wrap.grid(row=4, column=0, sticky="nsew")
         rt_wrap.columnconfigure(0, weight=1)
         rt_wrap.rowconfigure(0, weight=1)
 
@@ -8026,7 +8098,7 @@ class App(ttk.Frame):
             rt_wrap,
             columns=("use", "year", "date", "dur", "mc", "player", "file"),
             show="headings",
-            height=7,
+            height=6,
         )
         for cid, hdr, w, st in (
             ("use", "Use", 40, False),
@@ -8062,11 +8134,11 @@ class App(ttk.Frame):
 
         rec_summary_var = tk.StringVar(value="Select a build on the left to see its recordings.")
         ttk.Label(rec_lf, textvariable=rec_summary_var, foreground="#475569", font=("Segoe UI", 8)).grid(
-            row=4, column=0, sticky="w", pady=(4, 4))
+            row=5, column=0, sticky="w", pady=(4, 4))
 
         # Adaptive Block-Placement Speed Row (Slow while placing blocks, fast when not building)
         abar = ttk.Frame(rec_lf)
-        abar.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        abar.grid(row=6, column=0, sticky="ew", pady=(0, 4))
         v_adaptive = tk.BooleanVar(value=True)
         v_build_spd = tk.StringVar(value="4")
         v_idle_spd = tk.StringVar(value="30")
@@ -8092,7 +8164,7 @@ class App(ttk.Frame):
 
         # Bottom Build Controls
         bbar = ttk.Frame(rec_lf)
-        bbar.grid(row=6, column=0, sticky="ew")
+        bbar.grid(row=7, column=0, sticky="ew")
 
         bc_away_opts = [
             ("🚀 Fast-forward away (no cuts — best for music)", "fast_forward"),
@@ -8662,8 +8734,8 @@ class App(ttk.Frame):
 
             def _v_sort_key(mv: str):
                 recs = filtered[mv]
-                is_fb = any(r.get("format") == "Flashback" for r in recs)
-                return (0 if is_fb else 1, -len(recs), mv)
+                earliest = min((float(r.get("start_ts") or 0) for r in recs), default=0.0)
+                return (earliest, mv)
 
             vkeys = sorted(filtered.keys(), key=_v_sort_key)
             state["ver_keys"] = vkeys
@@ -8672,7 +8744,10 @@ class App(ttk.Frame):
                 rs = filtered[mv]
                 hrs = sum(float(r.get("duration_sec") or 0) for r in rs) / 3600.0
                 fmt_tag = "RM" if all(r.get("format") == "RM .mcpr" for r in rs) else "FB"
-                labels.append(f"MC {mv} ({len(rs)} · {hrs:.1f}h · {fmt_tag})")
+                d0 = str(rs[0].get("date") or "")[:7]
+                d1 = str(rs[-1].get("date") or "")[:7]
+                dspan = d0 if d0 == d1 else f"{d0}..{d1[-2:]}"
+                labels.append(f"{dspan} · MC {mv} ({len(rs)} · {hrs:.0f}h · {fmt_tag})")
             mc_cb.configure(values=labels)
             if labels:
                 idx = vkeys.index(prefer_mv) if (prefer_mv and prefer_mv in vkeys) else 0
@@ -8753,6 +8828,7 @@ class App(ttk.Frame):
             v_dist.set(float(b["cam_dist"]))
             v_height.set(float(b["cam_height"]))
             v_mode.set(b["cam_mode"])
+            v_mode_lbl.set(cam_style_lbl_by_key.get(b["cam_mode"], cam_style_lbl_by_key["fixed"]))
             v_pan.set(f"{b['pan_arc_deg']:.0f}")
             v_exact.set(bool(b["use_exact_cam"]))
             cx, cy, cz, yaw, pitch = bc.compute_camera_pose(b)
@@ -9173,6 +9249,774 @@ class App(ttk.Frame):
             self._run(f"Building fixed-camera timelapse for {b_snap['name']} ({len(picked)} rec)…", job, done)
 
         ttk.Button(bbar, text="🎬 Build Fixed-Camera Timelapse & Open in Flashback", command=_build_timelapse).pack(side="right")
+
+        # ── Chronological Full-Year / Per-Month / Custom Period Builder ──
+        def _parse_pm_cap(txt: str) -> int:
+            s = str(txt or "").strip().lower()
+            if not s or s.startswith("all"):
+                return 0
+            m_n = re.search(r"(\d+)", s)
+            return max(1, int(m_n.group(1))) if m_n else 3
+
+        def _run_chronological_period_builder(
+            b_override: dict | None = None,
+            *,
+            period_key: str | None = None,
+            single_mo: str | None = None,
+            cust_from: str | None = None,
+            cust_to: str | None = None,
+            pm_cap: int | None = None,
+            include_all_players: bool | None = None,
+            parent_win=None,
+        ) -> None:
+            _sync_from_controls()
+            _persist()
+            b_snap = _copy.deepcopy(b_override if b_override is not None else _cur_build())
+            pk = period_key or period_key_by_lbl.get(v_period_lbl.get(), "2025_full")
+            smo = single_mo if single_mo is not None else v_single_mo.get().strip()
+            c_from = cust_from if cust_from is not None else v_cust_from.get().strip()
+            c_to = cust_to if cust_to is not None else v_cust_to.get().strip()
+            cap = pm_cap if pm_cap is not None else _parse_pm_cap(v_per_mo_cap.get())
+            inc_all = (
+                bool(include_all_players)
+                if include_all_players is not None
+                else (not bool(v_builder_only.get()) or not bool(str(b_snap.get("player") or "").strip()))
+            )
+            p_win = parent_win or win
+            if not self.data or not getattr(self.data, "replays", None):
+                messagebox.showinfo(APP_NAME, "Load Main_world at the top of MCSM first so MCSM can scan your recordings.", parent=p_win)
+                return
+
+            def scan_job(_data):
+                return bc.plan_chronological_area_timelapse(
+                    self.data, b_snap,
+                    period_mode=pk,
+                    single_month=smo,
+                    custom_start=c_from,
+                    custom_end=c_to,
+                    per_month_cap=cap,
+                    include_other_players=inc_all,
+                )
+
+            def scan_done(plan):
+                if not win.winfo_exists():
+                    return
+                if not plan.get("ok"):
+                    messagebox.showinfo(APP_NAME, plan.get("error") or "No matching recordings found in that period.", parent=p_win)
+                    return
+
+                chapters = plan.get("chapters") or []
+                pw = tk.Toplevel(win)
+                pw.withdraw()
+                pw.title(f"📅 Chronological Timelapse Plan — {b_snap['name']}")
+                pw.geometry("860x520")
+                pw.transient(win)
+                pf = ttk.Frame(pw, padding=10)
+                pf.pack(fill="both", expand=True)
+                pf.columnconfigure(0, weight=1)
+                pf.rowconfigure(2, weight=1)
+
+                style_txt = cam_style_lbl_by_key.get(b_snap.get("cam_mode", "fixed"), b_snap.get("cam_mode", "fixed"))
+                cx_p, cy_p, cz_p, yaw_p, pitch_p = bc.compute_camera_pose(b_snap)
+                months_s = ", ".join(plan.get("months_covered") or [])
+                ttk.Label(
+                    pf,
+                    text=(
+                        f"Found {len(plan.get('matching') or [])} session(s) visiting ({b_snap['center_x']:.0f}, {b_snap['center_z']:.0f}) r={b_snap['radius']:.0f}b  "
+                        f"(out of {plan.get('scanned', 0)} scanned)"
+                    ),
+                    font=("Segoe UI", 10, "bold"),
+                ).grid(row=0, column=0, sticky="w")
+                ttk.Label(
+                    pf,
+                    text=(
+                        f"Chronological Span: {plan.get('first_date')} → {plan.get('last_date')}  ·  Months: {months_s}\n"
+                        f"Camera: {style_txt}  @ ({cx_p:.0f}, {cy_p:.0f}, {cz_p:.0f}) Yaw {yaw_p:.0f}° Pitch {pitch_p:.0f}°\n"
+                        f"Every chapter below shares this EXACT locked camera — click any row to toggle ☑, then Build!"
+                    ),
+                    font=("Segoe UI", 8.5),
+                    justify="left",
+                ).grid(row=1, column=0, sticky="w", pady=(3, 8))
+
+                ct_wrap = ttk.Frame(pf)
+                ct_wrap.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+                ct_wrap.columnconfigure(0, weight=1)
+                ct_wrap.rowconfigure(0, weight=1)
+
+                ctree = ttk.Treeview(
+                    ct_wrap,
+                    columns=("use", "part", "span", "mc", "recs", "hrs", "first", "last"),
+                    show="headings",
+                    height=10,
+                )
+                for cid, hdr, w in (
+                    ("use", "Build", 46), ("part", "Chapter", 66), ("span", "Month / Span", 122),
+                    ("mc", "MC Ver", 70), ("recs", "Sessions", 68), ("hrs", "Raw Time", 72),
+                    ("first", "First Recording", 108), ("last", "Last Recording", 108),
+                ):
+                    ctree.heading(cid, text=hdr)
+                    ctree.column(cid, width=w, anchor="center")
+                ctree.grid(row=0, column=0, sticky="nsew")
+                csb = ttk.Scrollbar(ct_wrap, orient="vertical", command=ctree.yview)
+                csb.grid(row=0, column=1, sticky="ns")
+                ctree.configure(yscrollcommand=csb.set)
+
+                ch_checked = set(range(len(chapters)))
+
+                def _render_ch() -> None:
+                    ctree.delete(*ctree.get_children())
+                    for ci, ch in enumerate(chapters):
+                        ctree.insert("", "end", iid=str(ci), values=(
+                            "☑" if ci in ch_checked else "☐",
+                            f"Part {ch['index']}/{ch['total']}",
+                            ch.get("span_label") or "",
+                            ch.get("mc_version") or "",
+                            str(len(ch.get("recs") or [])),
+                            f"{float(ch.get('duration_hrs') or 0):.1f}h",
+                            ch.get("first_date") or "",
+                            ch.get("last_date") or "",
+                        ))
+
+                def _toggle_ch(ev) -> None:
+                    iid = ctree.identify_row(ev.y)
+                    if not iid:
+                        return
+                    ii = int(iid)
+                    if ii in ch_checked:
+                        ch_checked.remove(ii)
+                    else:
+                        ch_checked.add(ii)
+                    _render_ch()
+
+                ctree.bind("<Button-1>", _toggle_ch)
+                _render_ch()
+
+                pbtns = ttk.Frame(pf)
+                pbtns.grid(row=3, column=0, sticky="ew")
+
+                def _do_build_chapters() -> None:
+                    sel_ch = [chapters[i] for i in sorted(ch_checked)]
+                    if not sel_ch:
+                        messagebox.showinfo(APP_NAME, "Check at least one chapter to build.", parent=pw)
+                        return
+                    try:
+                        out_s = float(v_out_sec.get().strip()) if v_out_sec.get().strip() else 45.0
+                        gap_s = max(2.0, float(v_gap_sec.get().strip() or "12"))
+                        b_spd = max(1.0, float(v_build_spd.get().strip().rstrip("xX") or "4"))
+                        i_spd = max(b_spd, float(v_idle_spd.get().strip().rstrip("xX") or "30"))
+                    except ValueError:
+                        out_s, gap_s, b_spd, i_spd = 45.0, 12.0, 4.0, 30.0
+                    soft = bool(v_soft.get())
+                    use_adapt = bool(v_adaptive.get())
+                    amode = dict(bc_away_opts).get(v_away_mode.get(), "fast_forward")
+                    open_first = bool(v_open_after.get())
+                    pw.destroy()
+
+                    def bjob(_data):
+                        return bc.build_chronological_timelapse_chapters(
+                            b_snap, sel_ch,
+                            target_output_sec=out_s,
+                            min_gap_sec=gap_s,
+                            soft_ramp=soft,
+                            adaptive_build_speed=use_adapt,
+                            build_speed=b_spd,
+                            idle_speed=i_spd,
+                            away_mode=amode,
+                            filter_to_builder=not inc_all,
+                            open_first=open_first,
+                            say=print,
+                        )
+
+                    def bdone(bres):
+                        self._vid_refresh_panels()
+                        built_l = bres.get("chapters_built") or []
+                        errs_l = bres.get("errors") or []
+                        lines = [
+                            f"  • {r['name']}  ({r['recordings_used']} rec · ~{r['est_output_sec']:.0f}s · {r['instance']})"
+                            for r in built_l
+                        ]
+                        err_txt = ("\n\nSkipped:\n" + "\n".join(errs_l)) if errs_l else ""
+                        open_txt = ""
+                        if isinstance(bres.get("opened"), dict) and bres["opened"].get("message"):
+                            open_txt = f"\n\n{bres['opened']['message']}"
+                        messagebox.showinfo(
+                            APP_NAME,
+                            f"Built {len(built_l)} locked-camera chronological timelapse chapter(s)!\n\n"
+                            + "\n".join(lines)
+                            + err_txt
+                            + "\n\nTip: Export each part in Flashback and join them in Master Plan / Video Joiner — "
+                              "every part uses the exact same camera angle!"
+                            + open_txt,
+                            parent=win,
+                        )
+
+                    self._run(f"Building {len(sel_ch)} chronological timelapse chapter(s) for {b_snap['name']}…", bjob, bdone)
+
+                ttk.Button(pbtns, text="Select All", command=lambda: (ch_checked.update(range(len(chapters))), _render_ch())).pack(side="left", padx=(0, 4))
+                ttk.Button(pbtns, text="Select None", command=lambda: (ch_checked.clear(), _render_ch())).pack(side="left")
+                ttk.Button(pbtns, text="Cancel", command=pw.destroy).pack(side="right", padx=(6, 0))
+                ttk.Button(
+                    pbtns,
+                    text=f"🎬 Build {len(chapters)} Chronological Chapter(s) Now",
+                    command=_do_build_chapters,
+                ).pack(side="right")
+                self._style_toplevel(pw)
+                pw.deiconify()
+
+            self._run(f"Scanning all recordings from beginning for {b_snap['name']} ({pk})…", scan_job, scan_done)
+
+        btn_build_period.configure(command=lambda: _run_chronological_period_builder())
+
+        # ── Interactive Visual World Map Area & Camera Picker ────────────
+        def _open_visual_map_picker() -> None:
+            from PIL import ImageTk
+            if not world_dir or not os.path.isdir(world_dir):
+                messagebox.showinfo(APP_NAME, "Load Main_world at the top of MCSM first so MCSM can render your world map!", parent=win)
+                return
+            _sync_from_controls()
+            cur_b = _copy.deepcopy(_cur_build())
+
+            mw = tk.Toplevel(win)
+            mw.withdraw()
+            mw.title("🗺 Visual World Map — Pick Any Area, Camera Angle, Style & Period")
+            mw.geometry("1160x760")
+            mw.minsize(980, 660)
+            mw.transient(win)
+
+            m_outer = ttk.Frame(mw, padding=8)
+            m_outer.pack(fill="both", expand=True)
+            m_outer.columnconfigure(0, weight=1)
+            m_outer.rowconfigure(1, weight=1)
+
+            # Top toolbar: Backup Era Toggle (Untouched 2025 vs Latest Built!) + Jump + Zoom + Fullscreen
+            m_top = ttk.Frame(m_outer)
+            m_top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+
+            mv_dim = tk.StringVar(value={"overworld": "Overworld", "nether": "Nether", "end": "End"}.get(
+                bc.normalize_dimension(cur_b.get("dimension"))[0], "Overworld"
+            ))
+            mv_backup = tk.StringVar(value="")
+            mv_jump = tk.StringVar(value="(Jump to Base / Spawn)")
+
+            mstate = {
+                "view_cx": float(cur_b["center_x"]),
+                "view_cz": float(cur_b["center_z"]),
+                "half_span": 520.0,
+                "area_x": float(cur_b["center_x"]),
+                "area_y": float(cur_b["center_y"]),
+                "area_z": float(cur_b["center_z"]),
+                "radius": float(cur_b["radius"]),
+                "az": float(cur_b["cam_azimuth_deg"]),
+                "dist": float(cur_b["cam_dist"]),
+                "height": float(cur_b["cam_height"]),
+                "mode": str(cur_b.get("cam_mode") or "fixed"),
+                "pan_arc": float(cur_b.get("pan_arc_deg", 35.0)),
+                "backups": [],
+                "base_img": None,
+                "tk_img": None,
+                "world_bounds": (-2048, 2048, -2048, 2048),
+                "drag_kind": None,
+                "pan_start": None,
+                "render_seq": 0,
+                "canvas_size": 600,
+            }
+
+            ttk.Label(m_top, text="Dim:").pack(side="left", padx=(0, 2))
+            m_dim_cb = ttk.Combobox(m_top, textvariable=mv_dim, values=["Overworld", "Nether", "End"], state="readonly", width=10)
+            m_dim_cb.pack(side="left", padx=(0, 6))
+
+            ttk.Label(m_top, text="Map Era:").pack(side="left", padx=(0, 2))
+            m_bk_cb = ttk.Combobox(m_top, textvariable=mv_backup, state="readonly", width=18)
+            m_bk_cb.pack(side="left", padx=(0, 4))
+            btn_oldest_bk = ttk.Button(m_top, text="🌱 Oldest (Untouched)")
+            btn_oldest_bk.pack(side="left", padx=(0, 2))
+            btn_latest_bk = ttk.Button(m_top, text="🏰 Latest (Built)")
+            btn_latest_bk.pack(side="left", padx=(0, 8))
+
+            jump_items = [("Spawn (0, 0)", 0.0, 0.0, 72.0)] + [
+                (f"{b['player'] + ': ' if b.get('player') else ''}{b['name'][:28]}", b["center_x"], b["center_z"], b["center_y"])
+                for b in builds
+            ]
+            m_jump_cb = ttk.Combobox(m_top, textvariable=mv_jump, state="readonly", width=26,
+                                     values=[it[0] for it in jump_items])
+            m_jump_cb.pack(side="left", padx=(0, 6))
+
+            btn_zin = ttk.Button(m_top, text="＋", width=3)
+            btn_zin.pack(side="left", padx=1)
+            btn_zout = ttk.Button(m_top, text="－", width=3)
+            btn_zout.pack(side="left", padx=1)
+            btn_zfit = ttk.Button(m_top, text="Fit World")
+            btn_zfit.pack(side="left", padx=(2, 6))
+
+            m_fs_btn = ttk.Button(m_top, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(mw))
+            m_fs_btn.pack(side="right")
+            mw._mcsm_fs_btn = m_fs_btn
+
+            # Left: Interactive World Map Canvas
+            map_frame = ttk.Frame(m_outer)
+            map_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+            map_frame.columnconfigure(0, weight=1)
+            map_frame.rowconfigure(0, weight=1)
+
+            m_cv = tk.Canvas(map_frame, width=620, height=620, bg="#0c1322",
+                             highlightthickness=1, highlightbackground="#334155", cursor="crosshair")
+            m_cv.grid(row=0, column=0, sticky="nsew")
+
+            m_hud = tk.StringVar(
+                value="Left-click terrain = move Area  ·  Drag cyan dot = aim Camera  ·  Right-drag = Pan  ·  Scroll = Zoom"
+            )
+            ttk.Label(map_frame, textvariable=m_hud, font=("Segoe UI", 8.5)).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+            # Right: Area + Camera + Style + Period Panel
+            rpanel = ttk.Frame(m_outer, width=370)
+            rpanel.grid(row=1, column=1, sticky="nsew")
+            rpanel.columnconfigure(0, weight=1)
+
+            # 1. Area Settings
+            af = ttk.LabelFrame(rpanel, text="1. Visually Picked Area", padding=7)
+            af.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+            af.columnconfigure(1, weight=1)
+
+            mv_name = tk.StringVar(value=f"Map Area ({int(round(mstate['area_x']))}, {int(round(mstate['area_z']))})")
+            mv_player = tk.StringVar(value="")
+            mv_rad = tk.DoubleVar(value=mstate["radius"])
+            mv_xyz_lbl = tk.StringVar(value="")
+
+            ttk.Label(af, text="Area Name:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Entry(af, textvariable=mv_name).grid(row=0, column=1, sticky="ew", pady=2)
+            ttk.Label(af, text="Player (blank=All):").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Entry(af, textvariable=mv_player).grid(row=1, column=1, sticky="ew", pady=2)
+            ttk.Label(af, text="Radius (blocks):").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=2)
+            m_rad_row = ttk.Frame(af)
+            m_rad_row.grid(row=2, column=1, sticky="ew", pady=2)
+            mv_rad_txt = tk.StringVar(value=f"{mstate['radius']:.0f}b")
+            ttk.Scale(m_rad_row, from_=20, to=200, variable=mv_rad, orient="horizontal",
+                      command=lambda _v: _on_map_ctrl()).pack(side="left", fill="x", expand=True)
+            ttk.Label(m_rad_row, textvariable=mv_rad_txt, width=5, font=("Consolas", 8)).pack(side="left", padx=(4, 0))
+            ttk.Label(af, textvariable=mv_xyz_lbl, font=("Consolas", 8), foreground="#38bdf8").grid(
+                row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+            # 2. Camera Angle & Style
+            cf = ttk.LabelFrame(rpanel, text="2. Camera Angle & Style", padding=7)
+            cf.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+            cf.columnconfigure(1, weight=1)
+
+            mv_az = tk.DoubleVar(value=mstate["az"])
+            mv_dist = tk.DoubleVar(value=mstate["dist"])
+            mv_h = tk.DoubleVar(value=mstate["height"])
+            mv_style = tk.StringVar(value=cam_style_lbl_by_key.get(mstate["mode"], cam_style_lbl_by_key["fixed"]))
+            mv_arc = tk.StringVar(value=f"{mstate['pan_arc']:.0f}")
+            mv_cam_txt = tk.StringVar(value="")
+
+            mcomp = ttk.Frame(cf)
+            mcomp.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+            for lbl, deg in bc.COMPASS_PRESETS:
+                ttk.Button(mcomp, text=lbl, width=3, command=lambda d=deg: (mv_az.set(d), _on_map_ctrl())).pack(side="left", padx=1)
+
+            ttk.Label(cf, text="Distance:").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(cf, from_=15, to=150, variable=mv_dist, orient="horizontal",
+                      command=lambda _v: _on_map_ctrl()).grid(row=1, column=1, sticky="ew", pady=2)
+            ttk.Label(cf, text="Height +Y:").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(cf, from_=6, to=110, variable=mv_h, orient="horizontal",
+                      command=lambda _v: _on_map_ctrl()).grid(row=2, column=1, sticky="ew", pady=2)
+            ttk.Label(cf, text="Style:").grid(row=3, column=0, sticky="w", padx=(0, 4), pady=2)
+            m_st_cb = ttk.Combobox(cf, textvariable=mv_style, state="readonly", values=[lbl for _, lbl in bc.CAMERA_STYLES])
+            m_st_cb.grid(row=3, column=1, sticky="ew", pady=2)
+            ttk.Label(cf, text="Pan / Orbit Arc (°):").grid(row=4, column=0, sticky="w", padx=(0, 4), pady=2)
+            m_arc_ent = ttk.Entry(cf, textvariable=mv_arc, width=8)
+            m_arc_ent.grid(row=4, column=1, sticky="w", pady=2)
+            m_arc_ent.bind("<FocusOut>", lambda _e: _on_map_ctrl())
+            ttk.Label(cf, textvariable=mv_cam_txt, font=("Consolas", 8)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(3, 0))
+
+            def _on_m_style(_e=None) -> None:
+                mk = cam_style_key_by_lbl.get(mv_style.get(), "fixed")
+                if mk == "orbit" and mv_arc.get().strip() in ("", "35", "35.0"):
+                    mv_arc.set("180")
+                elif mk == "pan" and mv_arc.get().strip() in ("180", "360"):
+                    mv_arc.set("35")
+                _on_map_ctrl()
+
+            m_st_cb.bind("<<ComboboxSelected>>", _on_m_style)
+
+            # 3. Time Period (Beginning of 2025 -> End of 2025, Per Month, Single Month, 2026, Custom!)
+            tf = ttk.LabelFrame(rpanel, text="3. Time Period (From Very Beginning)", padding=7)
+            tf.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+            tf.columnconfigure(1, weight=1)
+
+            mv_period = tk.StringVar(value=period_lbl_by_key["2025_full"])
+            mv_smo = tk.StringVar(value=avail_months[0])
+            mv_cfrom = tk.StringVar(value="2025-04-01")
+            mv_cto = tk.StringVar(value="2025-12-31")
+            mv_cap = tk.StringVar(value="3 / mo")
+            mv_allpl = tk.BooleanVar(value=True)
+
+            ttk.Label(tf, text="Period:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+            m_per_cb = ttk.Combobox(tf, textvariable=mv_period, state="readonly", values=[lbl for _, lbl in bc.PERIOD_MODES])
+            m_per_cb.grid(row=0, column=1, sticky="ew", pady=2)
+
+            m_sub_row = ttk.Frame(tf)
+            m_sub_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
+            m_smo_lbl = ttk.Label(m_sub_row, text="Month:")
+            m_smo_cb = ttk.Combobox(m_sub_row, textvariable=mv_smo, state="readonly", width=10, values=avail_months)
+            m_cf_lbl = ttk.Label(m_sub_row, text="From:")
+            m_cf_ent = ttk.Entry(m_sub_row, textvariable=mv_cfrom, width=10)
+            m_ct_lbl = ttk.Label(m_sub_row, text="To:")
+            m_ct_ent = ttk.Entry(m_sub_row, textvariable=mv_cto, width=10)
+
+            def _sync_m_period(_e=None) -> None:
+                for w_i in (m_smo_lbl, m_smo_cb, m_cf_lbl, m_cf_ent, m_ct_lbl, m_ct_ent):
+                    w_i.pack_forget()
+                pk = period_key_by_lbl.get(mv_period.get(), "2025_full")
+                if pk == "single_month":
+                    m_smo_lbl.pack(side="left", padx=(0, 3))
+                    m_smo_cb.pack(side="left")
+                elif pk == "custom":
+                    m_cf_lbl.pack(side="left", padx=(0, 2))
+                    m_cf_ent.pack(side="left", padx=(0, 6))
+                    m_ct_lbl.pack(side="left", padx=(0, 2))
+                    m_ct_ent.pack(side="left")
+
+            m_per_cb.bind("<<ComboboxSelected>>", _sync_m_period)
+            _sync_m_period()
+
+            ttk.Label(tf, text="Sessions / Month:").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Combobox(tf, textvariable=mv_cap, state="readonly", width=10,
+                         values=["1 / mo", "2 / mo", "3 / mo", "5 / mo", "8 / mo", "All"]).grid(row=2, column=1, sticky="w", pady=2)
+            ttk.Checkbutton(tf, text="Include ALL players visiting this area (recommended)", variable=mv_allpl).grid(
+                row=3, column=0, columnspan=2, sticky="w", pady=(3, 0))
+
+            # 4. Action Buttons
+            macts = ttk.Frame(rpanel)
+            macts.grid(row=3, column=0, sticky="ew")
+            macts.columnconfigure(0, weight=1)
+
+            def _make_map_build_dict(as_new: bool) -> dict:
+                dk = bc.normalize_dimension(mv_dim.get())[0]
+                try:
+                    arc_v = float(mv_arc.get().strip() or "35")
+                except ValueError:
+                    arc_v = 35.0
+                return bc.normalize_build({
+                    "id": f"map_{_uuid.uuid4().hex[:6]}" if as_new else cur_b["id"],
+                    "name": mv_name.get().strip() or f"Map Area ({int(round(mstate['area_x']))}, {int(round(mstate['area_z']))})",
+                    "player": mv_player.get().strip(),
+                    "dimension": dk,
+                    "center_x": mstate["area_x"],
+                    "center_y": mstate["area_y"],
+                    "center_z": mstate["area_z"],
+                    "radius": float(mv_rad.get()),
+                    "cam_azimuth_deg": float(mv_az.get()),
+                    "cam_dist": float(mv_dist.get()),
+                    "cam_height": float(mv_h.get()),
+                    "cam_mode": cam_style_key_by_lbl.get(mv_style.get(), "fixed"),
+                    "pan_arc_deg": arc_v,
+                    "use_exact_cam": False,
+                    "era_label": mv_period.get().split("—")[0].strip(),
+                    "notes": f"Picked visually on {mv_dim.get()} map @ ({mstate['area_x']:.0f}, {mstate['area_y']:.0f}, {mstate['area_z']:.0f})",
+                })
+
+            def _w2s(wx: float, wz: float) -> tuple[float, float]:
+                sz = float(mstate["canvas_size"])
+                sc = sz / (mstate["half_span"] * 2.0)
+                return (wx - (mstate["view_cx"] - mstate["half_span"])) * sc, (wz - (mstate["view_cz"] - mstate["half_span"])) * sc
+
+            def _s2w(sx: float, sy: float) -> tuple[float, float]:
+                sz = float(mstate["canvas_size"])
+                sc = (mstate["half_span"] * 2.0) / max(1.0, sz)
+                return (mstate["view_cx"] - mstate["half_span"]) + sx * sc, (mstate["view_cz"] - mstate["half_span"]) + sy * sc
+
+            def _draw_map_overlay() -> None:
+                m_cv.delete("all")
+                sz = mstate["canvas_size"]
+                if mstate["tk_img"] is not None:
+                    m_cv.create_image(0, 0, anchor="nw", image=mstate["tk_img"])
+                else:
+                    m_cv.create_text(sz / 2, sz / 2, text="Rendering Minecraft World Map…", fill="#94a3b8", font=("Segoe UI", 11))
+
+                # Spawn marker
+                spx, spy = _w2s(0.0, 0.0)
+                if -20 <= spx <= sz + 20 and -20 <= spy <= sz + 20:
+                    m_cv.create_oval(spx - 5, spy - 5, spx + 5, spy + 5, fill="#22c55e", outline="#ffffff", width=1.5)
+                    m_cv.create_text(spx + 8, spy, text="Spawn", fill="#bbf7d0", anchor="w", font=("Segoe UI", 8, "bold"))
+
+                # Known builds pins
+                dk_cur = bc.normalize_dimension(mv_dim.get())[0]
+                for b_ex in builds:
+                    if bc.normalize_dimension(b_ex.get("dimension"))[0] != dk_cur:
+                        continue
+                    bx, by = _w2s(b_ex["center_x"], b_ex["center_z"])
+                    if -15 <= bx <= sz + 15 and -15 <= by <= sz + 15:
+                        m_cv.create_oval(bx - 4, by - 4, bx + 4, by + 4, fill="#a855f7", outline="#f8fafc", width=1)
+                        lbl_s = (b_ex.get("player") or b_ex["name"])[:16]
+                        m_cv.create_text(bx + 7, by - 1, text=lbl_s, fill="#e2e8f0", anchor="w", font=("Segoe UI", 7.5))
+
+                # Target area circle & center pin
+                ax, ay = _w2s(mstate["area_x"], mstate["area_z"])
+                rad = float(mv_rad.get())
+                px_per_blk = float(sz) / (mstate["half_span"] * 2.0)
+                r_px = max(8.0, rad * px_per_blk)
+                m_cv.create_oval(ax - r_px, ay - r_px, ax + r_px, ay + r_px,
+                                 outline="#f59e0b", width=2.5, dash=(6, 3))
+                m_cv.create_oval(ax - 5, ay - 5, ax + 5, ay + 5, fill="#fbbf24", outline="#ffffff", width=1.5)
+
+                # Camera marker + FOV beam + style path!
+                az_rad = _math.radians(float(mv_az.get()))
+                dist = float(mv_dist.get())
+                mode_k = cam_style_key_by_lbl.get(mv_style.get(), "fixed")
+                cam_wx = mstate["area_x"] + (_math.sin(az_rad) * (2.5 if mode_k == "top_down" else dist))
+                cam_wz = mstate["area_z"] + (_math.cos(az_rad) * (2.5 if mode_k == "top_down" else dist))
+                cx_s, cy_s = _w2s(cam_wx, cam_wz)
+
+                if mode_k in ("pan", "orbit"):
+                    try:
+                        arc_d = float(mv_arc.get().strip() or ("180" if mode_k == "orbit" else "35"))
+                    except ValueError:
+                        arc_d = 180.0 if mode_k == "orbit" else 35.0
+                    pts = []
+                    for i in range(29):
+                        a_i = az_rad + _math.radians(arc_d * (i / 28.0))
+                        px_i, py_i = _w2s(mstate["area_x"] + _math.sin(a_i) * dist, mstate["area_z"] + _math.cos(a_i) * dist)
+                        pts.extend((px_i, py_i))
+                    m_cv.create_line(*pts, fill="#c084fc", width=2.5, smooth=True)
+                elif mode_k == "zoom_in":
+                    sx_i, sy_i = _w2s(mstate["area_x"] + _math.sin(az_rad) * dist * 1.6, mstate["area_z"] + _math.cos(az_rad) * dist * 1.6)
+                    m_cv.create_line(sx_i, sy_i, cx_s, cy_s, fill="#4ade80", width=2.5, arrow="last")
+                elif mode_k == "pull_back":
+                    sx_i, sy_i = _w2s(mstate["area_x"] + _math.sin(az_rad) * dist * 0.55, mstate["area_z"] + _math.cos(az_rad) * dist * 0.55)
+                    ex_i, ey_i = _w2s(mstate["area_x"] + _math.sin(az_rad) * dist * 1.45, mstate["area_z"] + _math.cos(az_rad) * dist * 1.45)
+                    m_cv.create_line(sx_i, sy_i, ex_i, ey_i, fill="#c084fc", width=2.5, arrow="last")
+                elif mode_k == "crane_rise":
+                    ex_i, ey_i = _w2s(mstate["area_x"] + _math.sin(az_rad) * dist * 1.15, mstate["area_z"] + _math.cos(az_rad) * dist * 1.15)
+                    m_cv.create_line(cx_s, cy_s, ex_i, ey_i, fill="#fbbf24", width=2.5, arrow="last")
+
+                if mode_k != "top_down":
+                    ang = _math.atan2(ay - cy_s, ax - cx_s)
+                    blen = max(28.0, min(140.0, _math.hypot(ax - cx_s, ay - cy_s) * 0.9))
+                    m_cv.create_polygon(
+                        cx_s, cy_s,
+                        cx_s + _math.cos(ang - 0.34) * blen, cy_s + _math.sin(ang - 0.34) * blen,
+                        cx_s + _math.cos(ang + 0.34) * blen, cy_s + _math.sin(ang + 0.34) * blen,
+                        fill="#38bdf8", stipple="gray25", outline="#38bdf8",
+                    )
+                    m_cv.create_line(cx_s, cy_s, ax, ay, fill="#7dd3fc", width=1.5)
+
+                m_cv.create_oval(cx_s - 8, cy_s - 8, cx_s + 8, cy_s + 8, fill="#0ea5e9", outline="#ffffff", width=2)
+                m_cv.create_text(cx_s, cy_s - 14, text="CAM", fill="#7dd3fc", font=("Segoe UI", 7.5, "bold"))
+
+                mv_rad_txt.set(f"{rad:.0f}b")
+                mv_xyz_lbl.set(f"Center: ({mstate['area_x']:.0f}, {mstate['area_y']:.0f}, {mstate['area_z']:.0f}) · {rad * 2:.0f}×{rad * 2:.0f}b")
+                comp_s = bc.azimuth_to_compass(float(mv_az.get()))
+                mv_cam_txt.set(f"Cam {comp_s} {float(mv_az.get()):.0f}° · Dist {dist:.0f}b · +{float(mv_h.get()):.0f}Y")
+
+            def _on_map_ctrl() -> None:
+                mstate["radius"] = float(mv_rad.get())
+                mstate["az"] = float(mv_az.get())
+                mstate["dist"] = float(mv_dist.get())
+                mstate["height"] = float(mv_h.get())
+                _draw_map_overlay()
+
+            def _render_map_async() -> None:
+                mstate["render_seq"] += 1
+                seq = mstate["render_seq"]
+                dk = bc.normalize_dimension(mv_dim.get())[0]
+                bk = mv_backup.get().strip() or None
+                vcx, vcz, span = mstate["view_cx"], mstate["view_cz"], mstate["half_span"]
+                sz = max(480, min(720, m_cv.winfo_width() or 600))
+                mstate["canvas_size"] = sz
+
+                def _wk():
+                    im, meta = bc.render_world_overview_map(
+                        world_dir, dim_key=dk, backup_name=bk,
+                        center_x=vcx, center_z=vcz, half_span=span, out_size=sz,
+                    )
+
+                    def _apply():
+                        if not mw.winfo_exists() or seq != mstate["render_seq"]:
+                            return
+                        if im is not None:
+                            mstate["base_img"] = im
+                            mstate["tk_img"] = ImageTk.PhotoImage(im)
+                        if meta.get("world_bounds"):
+                            mstate["world_bounds"] = meta["world_bounds"]
+                        _draw_map_overlay()
+                        m_hud.set(
+                            f"Map: {str(meta.get('backup') or '')[:10]} ({mv_dim.get()}) · Zoom ±{span:.0f}b  |  "
+                            f"Left-click = set Area · Drag CAM = aim angle · Right-drag = Pan · Scroll = Zoom"
+                        )
+
+                    mw.after(0, _apply)
+
+                threading.Thread(target=_wk, daemon=True).start()
+
+            def _reload_backups_for_dim(_e=None) -> None:
+                dk = bc.normalize_dimension(mv_dim.get())[0]
+                bks = bc.list_world_backups(world_dir, dk)
+                mstate["backups"] = [bn for bn, _ in bks]
+                m_bk_cb.configure(values=mstate["backups"])
+                if mstate["backups"]:
+                    if mv_backup.get() not in mstate["backups"]:
+                        mv_backup.set(mstate["backups"][-1])
+                else:
+                    mv_backup.set("")
+                _render_map_async()
+
+            m_dim_cb.bind("<<ComboboxSelected>>", _reload_backups_for_dim)
+            m_bk_cb.bind("<<ComboboxSelected>>", lambda _e: _render_map_async())
+            btn_oldest_bk.configure(command=lambda: (mv_backup.set(mstate["backups"][0]) if mstate["backups"] else None, _render_map_async()))
+            btn_latest_bk.configure(command=lambda: (mv_backup.set(mstate["backups"][-1]) if mstate["backups"] else None, _render_map_async()))
+
+            def _on_jump(_e=None) -> None:
+                idx_j = m_jump_cb.current()
+                if 0 <= idx_j < len(jump_items):
+                    nm_j, jx, jz, jy = jump_items[idx_j]
+                    mstate["view_cx"], mstate["view_cz"] = jx, jz
+                    mstate["half_span"] = 360.0
+                    mstate["area_x"], mstate["area_y"], mstate["area_z"] = jx, jy, jz
+                    mv_name.set(f"{nm_j} Area" if idx_j == 0 else nm_j)
+                    _render_map_async()
+
+            m_jump_cb.bind("<<ComboboxSelected>>", _on_jump)
+
+            def _zoom(factor: float) -> None:
+                mstate["half_span"] = max(120.0, min(6000.0, mstate["half_span"] * factor))
+                _render_map_async()
+
+            def _fit_world() -> None:
+                x0, x1, z0, z1 = mstate["world_bounds"]
+                mstate["view_cx"] = (x0 + x1) * 0.5
+                mstate["view_cz"] = (z0 + z1) * 0.5
+                mstate["half_span"] = max(320.0, min(6000.0, max(x1 - x0, z1 - z0) * 0.52))
+                _render_map_async()
+
+            btn_zin.configure(command=lambda: _zoom(0.62))
+            btn_zout.configure(command=lambda: _zoom(1.55))
+            btn_zfit.configure(command=_fit_world)
+
+            # Map Mouse Interactions
+            def _m_left_down(ev) -> None:
+                az_rad = _math.radians(float(mv_az.get()))
+                dist = float(mv_dist.get())
+                cam_wx = mstate["area_x"] + _math.sin(az_rad) * dist
+                cam_wz = mstate["area_z"] + _math.cos(az_rad) * dist
+                cx_s, cy_s = _w2s(cam_wx, cam_wz)
+                if _math.hypot(ev.x - cx_s, ev.y - cy_s) <= 22.0:
+                    mstate["drag_kind"] = "cam"
+                    return
+                wx, wz = _s2w(ev.x, ev.y)
+                mstate["drag_kind"] = "area"
+                mstate["area_x"] = round(wx, 1)
+                mstate["area_z"] = round(wz, 1)
+                dk = bc.normalize_dimension(mv_dim.get())[0]
+                mstate["area_y"] = bc.sample_surface_y(world_dir, dk, wx, wz, backup_name=mv_backup.get().strip() or None, default_y=mstate["area_y"])
+                if mv_name.get().startswith("Map Area ("):
+                    mv_name.set(f"Map Area ({int(round(wx))}, {int(round(wz))})")
+                _draw_map_overlay()
+
+            def _m_left_drag(ev) -> None:
+                wx, wz = _s2w(ev.x, ev.y)
+                if mstate["drag_kind"] == "cam":
+                    dx = wx - mstate["area_x"]
+                    dz = wz - mstate["area_z"]
+                    mv_az.set(round(_math.degrees(_math.atan2(dx, dz)) % 360.0, 1))
+                    mv_dist.set(round(max(15.0, min(150.0, _math.hypot(dx, dz))), 1))
+                    _on_map_ctrl()
+                elif mstate["drag_kind"] == "area":
+                    mstate["area_x"] = round(wx, 1)
+                    mstate["area_z"] = round(wz, 1)
+                    _draw_map_overlay()
+
+            def _m_left_up(ev) -> None:
+                if mstate["drag_kind"] == "area":
+                    dk = bc.normalize_dimension(mv_dim.get())[0]
+                    mstate["area_y"] = bc.sample_surface_y(world_dir, dk, mstate["area_x"], mstate["area_z"],
+                                                           backup_name=mv_backup.get().strip() or None, default_y=mstate["area_y"])
+                    _draw_map_overlay()
+                mstate["drag_kind"] = None
+
+            def _m_pan_down(ev) -> None:
+                mstate["pan_start"] = (ev.x, ev.y, mstate["view_cx"], mstate["view_cz"])
+
+            def _m_pan_drag(ev) -> None:
+                ps = mstate["pan_start"]
+                if not ps:
+                    return
+                sx0, sy0, vcx0, vcz0 = ps
+                sc = (mstate["half_span"] * 2.0) / max(1.0, float(mstate["canvas_size"]))
+                mstate["view_cx"] = vcx0 - (ev.x - sx0) * sc
+                mstate["view_cz"] = vcz0 - (ev.y - sy0) * sc
+                _draw_map_overlay()
+
+            def _m_pan_up(_ev) -> None:
+                if mstate["pan_start"]:
+                    mstate["pan_start"] = None
+                    _render_map_async()
+
+            def _m_wheel(ev) -> None:
+                _zoom(0.72 if ev.delta > 0 else 1.38)
+
+            def _m_hover(ev) -> None:
+                wx, wz = _s2w(ev.x, ev.y)
+                m_hud.set(
+                    f"Cursor ({wx:.0f}, {wz:.0f})  ·  Area ({mstate['area_x']:.0f}, {mstate['area_y']:.0f}, {mstate['area_z']:.0f}) r={float(mv_rad.get()):.0f}b  ·  "
+                    f"Left-click = Set Area · Drag CAM = Aim · Right-drag = Pan · Scroll = Zoom"
+                )
+
+            m_cv.bind("<ButtonPress-1>", _m_left_down)
+            m_cv.bind("<B1-Motion>", _m_left_drag)
+            m_cv.bind("<ButtonRelease-1>", _m_left_up)
+            m_cv.bind("<ButtonPress-3>", _m_pan_down)
+            m_cv.bind("<B3-Motion>", _m_pan_drag)
+            m_cv.bind("<ButtonRelease-3>", _m_pan_up)
+            m_cv.bind("<ButtonPress-2>", _m_pan_down)
+            m_cv.bind("<B2-Motion>", _m_pan_drag)
+            m_cv.bind("<ButtonRelease-2>", _m_pan_up)
+            m_cv.bind("<MouseWheel>", _m_wheel)
+            m_cv.bind("<Motion>", _m_hover)
+
+            def _save_map_area(as_new: bool, build_now: bool) -> None:
+                nb = _make_map_build_dict(as_new=as_new)
+                if as_new:
+                    builds.append(nb)
+                    new_idx = len(builds) - 1
+                else:
+                    builds[state["idx"]] = nb
+                    new_idx = state["idx"]
+                _persist()
+                _refresh_build_tree(new_idx)
+                pk = period_key_by_lbl.get(mv_period.get(), "2025_full")
+                v_period_lbl.set(mv_period.get())
+                v_single_mo.set(mv_smo.get())
+                v_cust_from.set(mv_cfrom.get())
+                v_cust_to.set(mv_cto.get())
+                v_per_mo_cap.set(mv_cap.get())
+                _sync_period_widgets()
+                mw.destroy()
+                if build_now:
+                    _run_chronological_period_builder(
+                        nb,
+                        period_key=pk,
+                        single_mo=mv_smo.get().strip(),
+                        cust_from=mv_cfrom.get().strip(),
+                        cust_to=mv_cto.get().strip(),
+                        pm_cap=_parse_pm_cap(mv_cap.get()),
+                        include_all_players=bool(mv_allpl.get()),
+                    )
+
+            ttk.Button(
+                macts, text="🎬 Save Area & Build From Beginning Now!",
+                command=lambda: _save_map_area(True, True),
+            ).grid(row=0, column=0, sticky="ew", pady=(0, 4))
+            m_save_row = ttk.Frame(macts)
+            m_save_row.grid(row=1, column=0, sticky="ew")
+            ttk.Button(m_save_row, text="💾 Save as New Area", command=lambda: _save_map_area(True, False)).pack(side="left", fill="x", expand=True, padx=(0, 3))
+            ttk.Button(m_save_row, text="Update Current", command=lambda: _save_map_area(False, False)).pack(side="left", fill="x", expand=True, padx=(0, 3))
+            ttk.Button(m_save_row, text="Close", command=mw.destroy).pack(side="right")
+
+            self._style_toplevel(mw)
+            mw.deiconify()
+            mw.after(40, _reload_backups_for_dim)
+
+        bc_map_top_btn.configure(command=_open_visual_map_picker)
 
         self._style_toplevel(win)
         _refresh_build_tree(0)
