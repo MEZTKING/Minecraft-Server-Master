@@ -7693,8 +7693,20 @@ class App(ttk.Frame):
         left.rowconfigure(1, weight=1)
         paned.add(left, weight=2)
 
-        ttk.Label(left, text="Server Big Builds & Player Homes (Fixed Cameras Pre-Configured):",
-                  font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        # Header + Player Filter & Sort Bar (sorted by Player by default!)
+        lhdr = ttk.Frame(left)
+        lhdr.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Label(lhdr, text="Builds by Player:", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
+        v_pl_flt = tk.StringVar(value="All Players")
+        pl_flt_cb = ttk.Combobox(lhdr, textvariable=v_pl_flt, state="readonly", width=15)
+        pl_flt_cb.pack(side="left", padx=(0, 6))
+        v_b_sort = tk.StringVar(value="Player A–Z")
+        b_sort_cb = ttk.Combobox(
+            lhdr, textvariable=v_b_sort, state="readonly", width=12,
+            values=["Player A–Z", "Most Hours", "Build Name", "Dimension"],
+        )
+        b_sort_cb.pack(side="right")
+        ttk.Label(lhdr, text="Sort:").pack(side="right", padx=(0, 3))
 
         bt_wrap = ttk.Frame(left)
         bt_wrap.grid(row=1, column=0, sticky="nsew")
@@ -7703,16 +7715,16 @@ class App(ttk.Frame):
 
         btree = ttk.Treeview(
             bt_wrap,
-            columns=("name", "player", "dim", "coords", "hours"),
+            columns=("player", "name", "dim", "coords", "hours"),
             show="headings",
             selectmode="browse",
         )
         for cid, hdr, w, st in (
-            ("name", "Build / Home", 185, True),
-            ("player", "Builder", 86, False),
-            ("dim", "Dim", 56, False),
-            ("coords", "X, Y, Z", 104, False),
-            ("hours", "Time", 76, False),
+            ("player", "Player", 96, False),
+            ("name", "Build / Home", 180, True),
+            ("dim", "Dim", 54, False),
+            ("coords", "X, Y, Z", 102, False),
+            ("hours", "Time", 74, False),
         ):
             btree.heading(cid, text=hdr)
             btree.column(cid, width=w, stretch=st, anchor="center" if cid == "dim" else "w")
@@ -8447,7 +8459,8 @@ class App(ttk.Frame):
             iid = str(state["idx"])
             if btree.exists(iid):
                 btree.item(iid, values=(
-                    b["name"], b["player"],
+                    b["player"] or "(Unassigned)",
+                    b["name"],
                     bc.normalize_dimension(b.get("dimension"))[2],
                     f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
                     b.get("hours_label") or "",
@@ -8762,20 +8775,59 @@ class App(ttk.Frame):
             _draw_blueprint(b)
             _request_map_thumb(b, force=False)
 
-        def _refresh_build_tree(select_idx: int = 0) -> None:
+        def _parse_hrs(lbl: str) -> float:
+            m = re.search(r"(\d+(?:\.\d+)?)\s*h", str(lbl or ""), re.I)
+            return float(m.group(1)) if m else 0.0
+
+        def _refresh_build_tree(select_idx: int | None = None) -> None:
+            # Refresh player filter list cleanly
+            players_uniq = sorted({str(b.get("player") or "").strip() for b in builds if str(b.get("player") or "").strip()}, key=str.lower)
+            pl_vals = ["All Players"] + players_uniq
+            pl_flt_cb.configure(values=pl_vals)
+            if v_pl_flt.get() not in pl_vals:
+                v_pl_flt.set("All Players")
+
+            pf = v_pl_flt.get()
+            smode = v_b_sort.get()
+            indexed = [
+                (i, b) for i, b in enumerate(builds)
+                if pf == "All Players" or str(b.get("player") or "").strip().lower() == pf.lower()
+            ]
+            if smode == "Most Hours":
+                indexed.sort(key=lambda ib: (-_parse_hrs(ib[1].get("hours_label") or ""), str(ib[1].get("player") or "zzz").lower(), str(ib[1].get("name") or "").lower()))
+            elif smode == "Build Name":
+                indexed.sort(key=lambda ib: str(ib[1].get("name") or "").lower())
+            elif smode == "Dimension":
+                indexed.sort(key=lambda ib: (bc.normalize_dimension(ib[1].get("dimension"))[0], str(ib[1].get("player") or "zzz").lower(), str(ib[1].get("name") or "").lower()))
+            else:
+                # Default: Player A–Z, then highest hours / build name per player!
+                indexed.sort(key=lambda ib: (
+                    0 if str(ib[1].get("player") or "").strip() else 1,
+                    str(ib[1].get("player") or "zzz").lower(),
+                    -_parse_hrs(ib[1].get("hours_label") or ""),
+                    str(ib[1].get("name") or "").lower(),
+                ))
+
             btree.delete(*btree.get_children())
-            for i, b in enumerate(builds):
+            for i, b in indexed:
                 btree.insert("", "end", iid=str(i), values=(
-                    b["name"], b["player"],
+                    b["player"] or "(Unassigned)",
+                    b["name"],
                     bc.normalize_dimension(b.get("dimension"))[2],
                     f"{int(round(b['center_x']))}, {int(round(b['center_y']))}, {int(round(b['center_z']))}",
                     b.get("hours_label") or "",
                 ))
-            if builds:
-                si = max(0, min(len(builds) - 1, select_idx))
+            if indexed:
+                visible_ids = [i for i, _b in indexed]
+                si = select_idx if (select_idx is not None and select_idx in visible_ids) else visible_ids[0]
                 btree.selection_set(str(si))
                 btree.see(str(si))
                 _load_selected_build(si)
+
+        pl_flt_cb.bind("<<ComboboxSelected>>", lambda _e: _refresh_build_tree(state["idx"]))
+        b_sort_cb.bind("<<ComboboxSelected>>", lambda _e: _refresh_build_tree(state["idx"]))
+        for _cid, _sm in (("player", "Player A–Z"), ("name", "Build Name"), ("dim", "Dimension"), ("hours", "Most Hours")):
+            btree.heading(_cid, command=lambda m=_sm: (v_b_sort.set(m), _refresh_build_tree(state["idx"])))
 
         def _on_build_select(_e=None) -> None:
             sel = btree.selection()
@@ -8850,49 +8902,89 @@ class App(ttk.Frame):
                     return
                 dw = tk.Toplevel(win)
                 dw.withdraw()
-                dw.title("🗺 Discovered Untouched → Built Areas Across Entire World")
-                dw.geometry("760x480")
+                dw.title("🗺 Discovered Untouched → Built Areas (Sorted by Player)")
+                dw.geometry("820x500")
                 dw.transient(win)
                 df = ttk.Frame(dw, padding=10)
                 df.pack(fill="both", expand=True)
                 df.columnconfigure(0, weight=1)
                 df.rowconfigure(1, weight=1)
-                ttk.Label(
-                    df,
-                    text="Every major area in the Overworld that started untouched in earlier backups and was heavily built upon (ranked by blocks changed):",
-                    font=("Segoe UI", 9, "bold"), wraplength=720,
-                ).grid(row=0, column=0, sticky="w", pady=(0, 6))
-                dt = ttk.Treeview(df, columns=("rank", "coords", "blks", "span", "near"), show="headings", height=12)
-                for cid, hdr, w in (("rank", "#", 36), ("coords", "Center (X, Y, Z)", 150),
-                                    ("blks", "Blocks Built", 110), ("span", "Untouched → Final", 170),
-                                    ("near", "Matches Known Build?", 210)):
-                    dt.heading(cid, text=hdr)
-                    dt.column(cid, width=w, anchor="center" if cid in ("rank", "blks", "span") else "w")
-                dt.grid(row=1, column=0, sticky="nsew")
-                for idx_s, s in enumerate(sites):
-                    # Check if close to an already saved build
-                    near_nm = "✨ NEW (not in list yet!)"
+
+                # Attribute each discovered site to its nearest known player base & sort by Player!
+                enriched: list[dict] = []
+                for s in sites:
+                    best_pl = ""
+                    best_b = None
+                    best_d = 999999.0
                     for b_ex in builds:
-                        if _math.hypot(b_ex["center_x"] - s["center_x"], b_ex["center_z"] - s["center_z"]) <= 160.0:
-                            near_nm = f"Near: {b_ex['name'][:26]}"
-                            break
-                    dt.insert("", "end", iid=str(idx_s), values=(
-                        f"#{s['rank']}",
-                        f"({s['center_x']:.0f}, {s['center_y']:.0f}, {s['center_z']:.0f})",
-                        f"+{s['blocks_changed']:,}",
-                        f"{s['untouched_date']} → {s['final_date']}",
-                        near_nm,
-                    ))
+                        dd = _math.hypot(b_ex["center_x"] - s["center_x"], b_ex["center_z"] - s["center_z"])
+                        if dd < best_d:
+                            best_d = dd
+                            best_b = b_ex
+                    if best_b is not None and best_d <= 350.0:
+                        best_pl = str(best_b.get("player") or "").strip()
+                        near_nm = f"Near: {best_b['name'][:26]} ({best_d:.0f}b)"
+                    else:
+                        near_nm = "✨ NEW (not in list yet!)"
+                    enriched.append({**s, "player": best_pl, "near_label": near_nm})
+
+                d_top = ttk.Frame(df)
+                d_top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+                ttk.Label(
+                    d_top,
+                    text="Discovered Untouched → Built areas across the Overworld (sorted by Player):",
+                    font=("Segoe UI", 9, "bold"),
+                ).pack(side="left", fill="x", expand=True)
+                d_sort_v = tk.StringVar(value="Player A–Z")
+                d_sort_cb = ttk.Combobox(d_top, textvariable=d_sort_v, state="readonly", width=14,
+                                         values=["Player A–Z", "Most Blocks"])
+                d_sort_cb.pack(side="right")
+                ttk.Label(d_top, text="Sort:").pack(side="right", padx=(0, 4))
+
+                dt = ttk.Treeview(df, columns=("player", "coords", "blks", "span", "near"), show="headings", height=13)
+                for cid, hdr, w in (("player", "Player", 118), ("coords", "Center (X, Y, Z)", 145),
+                                    ("blks", "Blocks Built", 105), ("span", "Untouched → Final", 160),
+                                    ("near", "Known Build Match", 220)):
+                    dt.heading(cid, text=hdr)
+                    dt.column(cid, width=w, anchor="center" if cid in ("blks", "span") else "w")
+                dt.grid(row=1, column=0, sticky="nsew")
+
+                shown_sites: list[dict] = []
+
+                def _render_disc(_e=None) -> None:
+                    dt.delete(*dt.get_children())
+                    shown_sites.clear()
+                    if d_sort_v.get() == "Most Blocks":
+                        ordered_s = sorted(enriched, key=lambda x: -x["blocks_changed"])
+                    else:
+                        ordered_s = sorted(enriched, key=lambda x: (
+                            0 if x["player"] else 1,
+                            (x["player"] or "zzz").lower(),
+                            -x["blocks_changed"],
+                        ))
+                    shown_sites.extend(ordered_s)
+                    for idx_s, s in enumerate(shown_sites):
+                        dt.insert("", "end", iid=str(idx_s), values=(
+                            s["player"] or "(Unassigned)",
+                            f"({s['center_x']:.0f}, {s['center_y']:.0f}, {s['center_z']:.0f})",
+                            f"+{s['blocks_changed']:,}",
+                            f"{s['untouched_date']} → {s['final_date']}",
+                            s["near_label"],
+                        ))
+
+                d_sort_cb.bind("<<ComboboxSelected>>", _render_disc)
+                _render_disc()
 
                 def _add_discovered(_e=None) -> None:
                     sel = dt.selection()
                     if not sel:
                         return
-                    s = sites[int(sel[0])]
+                    s = shown_sites[int(sel[0])]
+                    pl_tag = f"{s['player']} — " if s.get("player") else ""
                     nb = bc.normalize_build({
                         "id": f"disc_{_uuid.uuid4().hex[:6]}",
-                        "name": f"Discovered Build #{s['rank']} ({int(round(s['center_x']))}, {int(round(s['center_z']))})",
-                        "player": "",
+                        "name": f"{pl_tag}Discovered Build ({int(round(s['center_x']))}, {int(round(s['center_z']))})",
+                        "player": s.get("player") or "",
                         "dimension": s["dimension"],
                         "center_x": s["center_x"], "center_y": s["center_y"], "center_z": s["center_z"],
                         "radius": 80.0, "cam_azimuth_deg": 45.0, "cam_dist": 60.0, "cam_height": 38.0,
