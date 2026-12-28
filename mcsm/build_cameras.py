@@ -1230,3 +1230,536 @@ def load_cached_3d_thumbnail(world_dir: str | None, build: dict[str, Any]) -> Im
         return Image.open(dst).convert("RGBA")
     except Exception:
         return None
+
+
+# ── Untouched -> Built World-Backup Evolution & Auto-Discovery Engine ──────
+
+def _sample_surface_grid(
+    rdir: str,
+    cx: int,
+    cz: int,
+    rad: int,
+    *,
+    dim_key: str = "overworld",
+    step: int = 2,
+) -> dict[tuple[int, int], tuple[int, str]]:
+    """Fast surface ``(height, block_name)`` grid around ``(cx, cz, rad)`` for backup diffing."""
+    grid: dict[tuple[int, int], tuple[int, str]] = {}
+    min_bx, max_bx = cx - rad, cx + rad
+    min_bz, max_bz = cz - rad, cz + rad
+    for chx in range(min_bx >> 4, (max_bx >> 4) + 1):
+        for chz in range(min_bz >> 4, (max_bz >> 4) + 1):
+            mca = os.path.join(rdir, f"r.{chx >> 5}.{chz >> 5}.mca")
+            if not os.path.isfile(mca):
+                continue
+            raw = _read_single_chunk_raw(mca, chx & 31, chz & 31)
+            if not raw:
+                continue
+            try:
+                sections, min_y, hm = terr_mod._fast_sections(raw)
+            except Exception:
+                continue
+            if not sections:
+                continue
+            motion = hm.get("MOTION_BLOCKING") or hm.get("WORLD_SURFACE")
+            bits = 9
+            if motion:
+                bits = next((bt for bt in range(1, 17) if math.ceil(256 / (64 // bt)) == len(motion)), 9)
+            bx0, bz0 = chx * 16, chz * 16
+            for lz in range(0, 16, step):
+                wz = bz0 + lz
+                if wz < min_bz or wz > max_bz:
+                    continue
+                for lx in range(0, 16, step):
+                    wx = bx0 + lx
+                    if wx < min_bx or wx > max_bx:
+                        continue
+                    if dim_key == "nether":
+                        top, bn = -32768, None
+                        for yy in range(118, 28, -3):
+                            b0 = terr_mod._block_at(sections, lx, yy, lz)
+                            if b0 and not b0.endswith("air"):
+                                top, bn = yy, b0
+                                break
+                        if bn:
+                            grid[(wx, wz)] = (top, bn)
+                    else:
+                        if not motion:
+                            continue
+                        top = terr_mod._unpack(motion, bits, lz * 16 + lx) + min_y - 1
+                        if top < min_y:
+                            continue
+                        bn = terr_mod._block_at(sections, lx, top, lz)
+                        if bn:
+                            grid[(wx, wz)] = (top, bn)
+    return grid
+
+
+def _render_region_patch_image(
+    rdir: str,
+    cx: int,
+    cz: int,
+    span: int,
+    *,
+    dim_key: str = "overworld",
+    out_size: int = 160,
+) -> Image.Image | None:
+    """Render one aerial Minecraft map snapshot from a specific backup's region directory."""
+    size = span * 2
+    min_bx, min_bz = cx - span, cz - span
+    max_bx, max_bz = min_bx + size - 1, min_bz + size - 1
+    heights = [-32768] * (size * size)
+    rgb = bytearray(size * size * 3)
+    for i in range(0, len(rgb), 3):
+        rgb[i], rgb[i + 1], rgb[i + 2] = 15, 23, 42
+    cc: dict[str, tuple[int, int, int]] = {}
+    chunks_ok = 0
+    for chx in range(min_bx >> 4, (max_bx >> 4) + 1):
+        for chz in range(min_bz >> 4, (max_bz >> 4) + 1):
+            mca = os.path.join(rdir, f"r.{chx >> 5}.{chz >> 5}.mca")
+            if not os.path.isfile(mca):
+                continue
+            raw = _read_single_chunk_raw(mca, chx & 31, chz & 31)
+            if not raw:
+                continue
+            try:
+                sections, min_y, hm = terr_mod._fast_sections(raw)
+            except Exception:
+                continue
+            if not sections:
+                continue
+            chunks_ok += 1
+            motion = hm.get("MOTION_BLOCKING") or hm.get("WORLD_SURFACE")
+            bits = next((bt for bt in range(1, 17) if math.ceil(256 / (64 // bt)) == len(motion)), 9) if motion else 9
+            bx0, bz0 = chx * 16, chz * 16
+            for lz in range(max(0, min_bz - bz0), min(16, max_bz - bz0 + 1)):
+                pz = (bz0 + lz) - min_bz
+                roff = pz * size
+                for lx in range(max(0, min_bx - bx0), min(16, max_bx - bx0 + 1)):
+                    px = (bx0 + lx) - min_bx
+                    if dim_key == "nether":
+                        top, bn = -32768, None
+                        for yy in range(118, 28, -2):
+                            b0 = terr_mod._block_at(sections, lx, yy, lz)
+                            if b0 and not b0.endswith("air"):
+                                top, bn = yy, b0
+                                break
+                        if not bn:
+                            continue
+                    else:
+                        if not motion:
+                            continue
+                        top = terr_mod._unpack(motion, bits, lz * 16 + lx) + min_y - 1
+                        if top < min_y:
+                            continue
+                        bn = terr_mod._block_at(sections, lx, top, lz)
+                        if not bn:
+                            continue
+                    heights[roff + px] = top
+                    col = cc.get(bn)
+                    if col is None:
+                        col = terr_mod.block_colour(bn)
+                        cc[bn] = col
+                    o3 = (roff + px) * 3
+                    rgb[o3], rgb[o3 + 1], rgb[o3 + 2] = col
+    if chunks_ok == 0:
+        return None
+    for pz in range(size):
+        row = pz * size
+        prow = max(0, pz - 1) * size
+        for px in range(size):
+            h = heights[row + px]
+            if h == -32768:
+                continue
+            hn = heights[prow + px]
+            hw = heights[row + max(0, px - 1)]
+            dh = (0.65 * (h - hn) if hn != -32768 else 0.0) + (0.35 * (h - hw) if hw != -32768 else 0.0)
+            sh = max(0.62, min(1.28, 1.0 + dh * 0.055))
+            o3 = (row + px) * 3
+            rgb[o3] = min(255, int(rgb[o3] * sh))
+            rgb[o3 + 1] = min(255, int(rgb[o3 + 1] * sh))
+            rgb[o3 + 2] = min(255, int(rgb[o3 + 2] * sh))
+    return Image.frombytes("RGB", (size, size), bytes(rgb)).convert("RGBA").resize((out_size, out_size), Image.Resampling.LANCZOS)
+
+
+def _backup_date_to_ts(bname: str) -> float:
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})(?:[\s_T](\d{2})-(\d{2}))?", bname or "")
+    if not m:
+        return 0.0
+    yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    hr, mn = int(m.group(4) or 0), int(m.group(5) or 0)
+    try:
+        return _dt.datetime(yr, mo, dy, hr, mn, tzinfo=_dt.timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def load_cached_evolution(world_dir: str | None, build: dict[str, Any]) -> dict[str, Any] | None:
+    if not world_dir or not os.path.isdir(world_dir):
+        return None
+    b = normalize_build(build)
+    p = os.path.join(world_dir, "build_thumbs", f"{_safe_build_id(b)}_evo.json")
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            evo = json.load(fh)
+        if (evo.get("cx") == int(round(b["center_x"])) and evo.get("cz") == int(round(b["center_z"]))
+                and evo.get("dim") == normalize_dimension(b.get("dimension"))[0]
+                and abs(int(evo.get("radius", 0)) - int(round(b["radius"]))) <= 10):
+            return evo
+    except Exception:
+        pass
+    return None
+
+
+def analyze_build_evolution(
+    world_dir: str | None,
+    build: dict[str, Any],
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Diff *build*'s area across ALL chronological world backups to find exact Untouched -> Built windows!
+
+    Also renders & caches Before (Untouched), Mid-Build, and Final aerial thumbnails so you can
+    visually confirm the build started from untouched terrain and jump straight to the real construction dates!
+    """
+    from . import progress as prog_mod
+    b = normalize_build(build)
+    if not world_dir or not os.path.isdir(world_dir):
+        return {"ok": False, "error": "Load a library world with backups first."}
+
+    if not force:
+        cached = load_cached_evolution(world_dir, b)
+        if cached:
+            return cached
+
+    cx = int(round(b["center_x"]))
+    cz = int(round(b["center_z"]))
+    rad = int(round(b["radius"]))
+    dim_key, _dl, _ds = normalize_dimension(b.get("dimension"))
+
+    # Deduplicate by backup name in priority order (modern dimensions/minecraft/<dim>/region FIRST!), then sort oldest -> newest!
+    all_rdirs = _find_region_dirs_for_dimension(world_dir, dim_key)
+    target_mca = f"r.{(cx >> 4) >> 5}.{(cz >> 4) >> 5}.mca"
+    by_bname: dict[str, str] = {}
+    for bname, rdir in all_rdirs:
+        if bname not in by_bname and os.path.isfile(os.path.join(rdir, target_mca)):
+            by_bname[bname] = rdir
+    ordered_backups = sorted(by_bname.items(), key=lambda kv: kv[0])
+    if len(ordered_backups) < 2:
+        return {"ok": False, "error": f"Need at least 2 backups containing {target_mca} to detect Untouched -> Built changes."}
+
+    prev_grid: dict | None = None
+    prev_bname = ""
+    prev_rdir = ""
+    windows: list[dict[str, Any]] = []
+    loaded_backups: list[tuple[str, str]] = []
+    all_chg_x: list[int] = []
+    all_chg_z: list[int] = []
+    all_chg_y: list[int] = []
+
+    for idx, (bname, rdir) in enumerate(ordered_backups):
+        prog_mod.check()
+        prog_mod.report(idx, len(ordered_backups) + 1, f"Scanning backup {bname[:10]} ({idx + 1}/{len(ordered_backups)})…")
+        g = _sample_surface_grid(rdir, cx, cz, rad, dim_key=dim_key, step=2)
+        if not g:
+            continue
+        loaded_backups.append((bname, rdir))
+        if prev_grid is not None:
+            chg = 0
+            xs: list[int] = []
+            zs: list[int] = []
+            ys: list[int] = []
+            for k, v in g.items():
+                pv = prev_grid.get(k)
+                if pv is not None and (pv[1] != v[1] or abs(pv[0] - v[0]) >= 1):
+                    chg += 1
+                    xs.append(k[0])
+                    zs.append(k[1])
+                    ys.append(v[0])
+            est_blocks = chg * 4
+            if est_blocks >= 40:
+                c_x = int(round(sum(xs) / len(xs)))
+                c_z = int(round(sum(zs) / len(zs)))
+                c_y = int(round(sum(ys) / len(ys)))
+                all_chg_x.extend(xs)
+                all_chg_z.extend(zs)
+                all_chg_y.extend(ys)
+                s_ts = _backup_date_to_ts(prev_bname)
+                e_ts = _backup_date_to_ts(bname)
+                s_dt = _dt.datetime.fromtimestamp(s_ts, tz=_dt.timezone.utc) if s_ts else None
+                e_dt = _dt.datetime.fromtimestamp(e_ts, tz=_dt.timezone.utc) if e_ts else None
+                windows.append({
+                    "from_backup": prev_bname,
+                    "to_backup": bname,
+                    "from_date": prev_bname[:10],
+                    "to_date": bname[:10],
+                    "start_ts": s_ts,
+                    "end_ts": e_ts,
+                    "start_year": s_dt.year if s_dt else 0,
+                    "end_year": e_dt.year if e_dt else 0,
+                    "start_doy": s_dt.timetuple().tm_yday if s_dt else 1,
+                    "end_doy": e_dt.timetuple().tm_yday if e_dt else 365,
+                    "blocks_changed": est_blocks,
+                    "centroid": [c_x, c_y, c_z],
+                })
+        prev_grid = g
+        prev_bname = bname
+        prev_rdir = rdir
+
+    total_changed = sum(w["blocks_changed"] for w in windows)
+    # Identify the exact "Untouched Before" backup (just before first major construction >= 150 blocks, or oldest loaded)
+    major = [w for w in windows if w["blocks_changed"] >= 150] or windows
+    untouched_bname = major[0]["from_backup"] if major else (loaded_backups[0][0] if loaded_backups else "")
+    first_built_bname = major[0]["to_backup"] if major else (loaded_backups[-1][0] if loaded_backups else "")
+    final_bname = loaded_backups[-1][0] if loaded_backups else ""
+    mid_bname = major[len(major) // 2]["to_backup"] if len(major) >= 2 else first_built_bname
+
+    # Render Before (Untouched) / Mid-Build / Final thumbnails!
+    tdir = _thumbs_dir(world_dir)
+    sid = _safe_build_id(b)
+    span = max(84, min(140, int(round(rad * 1.25))))
+    snap_paths: dict[str, str] = {}
+    prog_mod.report(len(ordered_backups), len(ordered_backups) + 1, "Rendering Before / Mid / Final thumbnails…")
+    for tag, bnm in (("before", untouched_bname), ("mid", mid_bname), ("after", final_bname)):
+        rd = by_bname.get(bnm)
+        if not rd:
+            continue
+        im = _render_region_patch_image(rd, cx, cz, span, dim_key=dim_key, out_size=180)
+        if im is not None:
+            outp = os.path.join(tdir, f"{sid}_evo_{tag}.png")
+            im.save(outp, "PNG")
+            snap_paths[tag] = outp
+
+    built_centroid = (
+        [int(round(sum(all_chg_x) / len(all_chg_x))),
+         int(round(sum(all_chg_y) / len(all_chg_y))),
+         int(round(sum(all_chg_z) / len(all_chg_z)))]
+        if all_chg_x else [cx, int(round(b["center_y"])), cz]
+    )
+
+    evo = {
+        "ok": True,
+        "cx": cx,
+        "cz": cz,
+        "radius": rad,
+        "dim": dim_key,
+        "backups_checked": len(loaded_backups),
+        "first_loaded_backup": loaded_backups[0][0] if loaded_backups else "",
+        "untouched_backup": untouched_bname,
+        "mid_backup": mid_bname,
+        "final_backup": final_bname,
+        "total_blocks_changed": total_changed,
+        "built_centroid": built_centroid,
+        "windows": windows,
+        "major_windows": major,
+        "snap_paths": snap_paths,
+    }
+    try:
+        with open(os.path.join(tdir, f"{sid}_evo.json"), "w", encoding="utf-8") as fh:
+            json.dump(evo, fh, indent=2)
+    except OSError:
+        pass
+    return evo
+
+
+def pick_true_construction_sessions(
+    recs: list[dict[str, Any]],
+    build: dict[str, Any],
+    evo: dict[str, Any] | None,
+    *,
+    target_count: int = 5,
+    include_other_players: bool = False,
+) -> dict[str, Any]:
+    """Pick recordings specifically from the Untouched -> Built construction window where blocks were placed!
+
+    1. Filters *recs* to the real backup-diff construction windows (starting from *untouched_backup*!)
+       whenever any recordings fall inside those windows.
+    2. Scans candidate recordings for ACTUAL base presence (and prioritizes sessions with real block changes),
+       selecting an early 'before/foundation' recording + evenly spaced peak construction milestones!
+    """
+    from . import progress as prog_mod
+    b = normalize_build(build)
+    cx, cz, rad = b["center_x"], b["center_z"], b["radius"]
+    players = {b["player"]} if (not include_other_players and b.get("player")) else None
+
+    major = (evo or {}).get("major_windows") or (evo or {}).get("windows") or []
+    # Restrict candidates to recordings overlapping major construction windows (with 3-day pad before start!)
+    cand_indices: list[int] = []
+    if major:
+        for i, r in enumerate(recs):
+            ts = float(r.get("start_ts") or 0)
+            if ts <= 0:
+                continue
+            for w in major:
+                if (float(w.get("start_ts") or 0) - 3 * 86400.0) <= ts <= (float(w.get("end_ts") or 0) + 86400.0):
+                    cand_indices.append(i)
+                    break
+    used_evo_filter = bool(cand_indices)
+    if not cand_indices:
+        cand_indices = list(range(len(recs)))
+
+    matching: list[int] = []
+    dists: dict[int, float | None] = {}
+    n = len(cand_indices)
+    for step_i, idx in enumerate(cand_indices):
+        prog_mod.check()
+        r = recs[idx]
+        prog_mod.report(step_i, max(1, n), f"Checking construction session ({step_i + 1}/{n}): {r.get('filename', '')}…")
+        q = areatimelapse.quick_check_recording_at_base(r["path"], cx, cz, rad, players=players)
+        dists[idx] = q.get("min_dist")
+        if q.get("at_base"):
+            matching.append(idx)
+
+    picked: list[int] = []
+    if matching:
+        # Always include the EARLIEST matching session (shows untouched / foundation!) + evenly spaced milestones
+        long_m = [i for i in matching if float(recs[i].get("duration_sec") or 0) >= 600.0]
+        pool = long_m if len(long_m) >= min(target_count, len(matching)) else matching
+        # Ensure the very earliest matching session is anchored at the start!
+        if matching[0] not in pool:
+            pool = [matching[0]] + pool
+        k = max(1, min(int(target_count), len(pool)))
+        if k == 1:
+            picked = [pool[0]]
+        else:
+            seen: set[int] = set()
+            for j in range(k):
+                pos = int(round(j * (len(pool) - 1) / float(k - 1)))
+                ii = pool[pos]
+                if ii not in seen:
+                    picked.append(ii)
+                    seen.add(ii)
+            picked.sort()
+
+    closest_idx = min((i for i, d in dists.items() if d is not None), key=lambda i: dists[i], default=None)
+    return {
+        "used_evo_filter": used_evo_filter,
+        "candidates_scanned": n,
+        "matching_indices": matching,
+        "picked_indices": picked,
+        "closest_dist": dists.get(closest_idx) if closest_idx is not None else None,
+        "major_windows": major,
+    }
+
+
+def discover_untouched_to_built_sites(
+    world_dir: str,
+    *,
+    dim_key: str = "overworld",
+    min_blocks_changed: int = 350,
+    top_n: int = 20,
+) -> list[dict[str, Any]]:
+    """Scan ALL region files across oldest vs newest world backups to discover EVERY major untouched -> built site!"""
+    from . import progress as prog_mod
+    # Deduplicate by backup name in priority order (modern Main_world/dimensions/... FIRST!), then sort oldest -> newest!
+    all_rdirs = _find_region_dirs_for_dimension(world_dir, dim_key)
+    by_bname: dict[str, str] = {}
+    for bname, rdir in all_rdirs:
+        if bname not in by_bname:
+            by_bname[bname] = rdir
+    ordered = sorted(by_bname.items(), key=lambda kv: kv[0])
+    if len(ordered) < 2:
+        return []
+
+    # Use newest backup's region list; compare each region against the OLDEST backup that contains that same region!
+    newest_name, newest_rdir = ordered[-1]
+    mca_files = sorted([f for f in os.listdir(newest_rdir) if re.fullmatch(r"r\.-?\d+\.-?\d+\.mca", f)])
+    cells: dict[tuple[int, int], dict[str, Any]] = {}  # 96x96 world cells
+
+    for fi, mca_name in enumerate(mca_files):
+        prog_mod.check()
+        prog_mod.report(fi, max(1, len(mca_files)), f"Scanning world regions ({fi + 1}/{len(mca_files)}): {mca_name}…")
+        # Find earliest backup containing this region file (represents untouched baseline!)
+        oldest_name, oldest_rdir = None, None
+        for bname, rdir in ordered[:-1]:
+            if os.path.isfile(os.path.join(rdir, mca_name)):
+                oldest_name, oldest_rdir = bname, rdir
+                break
+        if not oldest_rdir:
+            continue
+        p_old = os.path.join(oldest_rdir, mca_name)
+        p_new = os.path.join(newest_rdir, mca_name)
+        try:
+            if os.path.getsize(p_old) == os.path.getsize(p_new) and os.path.getsize(p_new) < 16384:
+                continue
+        except OSError:
+            continue
+
+        t_old = terr_mod.read_region_surface(p_old, step=4)
+        t_new = terr_mod.read_region_surface(p_new, step=4)
+        if t_old is None or t_new is None:
+            continue
+        sz = t_new.size
+        base_x = t_new.rx * 512
+        base_z = t_new.rz * 512
+        oh, nh = t_old.heights, t_new.heights
+        oc, nc = t_old.colours, t_new.colours
+        nodata = terr_mod.Tile.NO_DATA
+
+        for iz in range(sz):
+            row = iz * sz
+            wz = base_z + iz * 4
+            for ix in range(sz):
+                idx = row + ix
+                h0, h1 = oh[idx], nh[idx]
+                if h0 == nodata or h1 == nodata:
+                    continue
+                o3 = idx * 3
+                if abs(h1 - h0) >= 2 or oc[o3:o3 + 3] != nc[o3:o3 + 3]:
+                    wx = base_x + ix * 4
+                    ck = (wx // 96, wz // 96)
+                    c = cells.get(ck)
+                    if c is None:
+                        c = {"cnt": 0, "sx": 0.0, "sy": 0.0, "sz": 0.0, "untouched": oldest_name[:10], "final": newest_name[:10]}
+                        cells[ck] = c
+                    c["cnt"] += 16  # 4x4 block cell
+                    c["sx"] += wx * 16
+                    c["sy"] += h1 * 16
+                    c["sz"] += wz * 16
+
+    # Merge adjacent hot cells into distinct builds
+    hot = [c for c in cells.values() if c["cnt"] >= min_blocks_changed]
+    hot.sort(key=lambda c: -c["cnt"])
+    merged: list[dict[str, Any]] = []
+    for c in hot:
+        cx = c["sx"] / c["cnt"]
+        cy = c["sy"] / c["cnt"]
+        cz = c["sz"] / c["cnt"]
+        hit = None
+        for m in merged:
+            if math.hypot(m["center_x"] - cx, m["center_z"] - cz) <= 135.0:
+                hit = m
+                break
+        if hit is not None:
+            tot = hit["blocks_changed"] + c["cnt"]
+            hit["center_x"] = (hit["center_x"] * hit["blocks_changed"] + cx * c["cnt"]) / tot
+            hit["center_y"] = (hit["center_y"] * hit["blocks_changed"] + cy * c["cnt"]) / tot
+            hit["center_z"] = (hit["center_z"] * hit["blocks_changed"] + cz * c["cnt"]) / tot
+            hit["blocks_changed"] = tot
+        else:
+            merged.append({
+                "center_x": cx,
+                "center_y": cy,
+                "center_z": cz,
+                "blocks_changed": int(c["cnt"]),
+                "untouched_date": c["untouched"],
+                "final_date": c["final"],
+                "dimension": dim_key,
+            })
+
+    merged.sort(key=lambda m: -m["blocks_changed"])
+    out = []
+    for idx, m in enumerate(merged[:top_n], 1):
+        out.append({
+            "rank": idx,
+            "center_x": round(m["center_x"], 1),
+            "center_y": round(m["center_y"], 1),
+            "center_z": round(m["center_z"], 1),
+            "blocks_changed": m["blocks_changed"],
+            "untouched_date": m["untouched_date"],
+            "final_date": m["final_date"],
+            "dimension": dim_key,
+        })
+    return out

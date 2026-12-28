@@ -233,6 +233,7 @@ def render_year_timeline_graph(
     cur_recs: list[dict[str, Any]] | None = None,
     checked: set[int] | None = None,
     drag_box: tuple[float, float, float, float] | None = None,
+    construction_windows: list[dict[str, Any]] | None = None,
     dark: bool = True,
 ) -> tuple[Image.Image, list[tuple], list[tuple]]:
     """Render a smooth, anti-aliased year-separated activity area + session timeline graph.
@@ -308,6 +309,30 @@ def render_year_timeline_graph(
         # Subtle horizontal mid-gridline inside lane
         ymid = (y0 + y1) * 0.5
         draw.line((lx0 + 4 * S, ymid, lx1 - 4 * S, ymid), fill=_hex_rgba(th["grid"], 140), width=S)
+
+        # Green "CONSTRUCTION BURST" bands from real Untouched -> Built backup diff!
+        if construction_windows:
+            for cw in construction_windows:
+                sy_w = int(cw.get("start_year") or 0)
+                ey_w = int(cw.get("end_year") or 0)
+                if sy_w > yr or ey_w < yr:
+                    continue
+                d0 = int(cw.get("start_doy") or 1) if sy_w == yr else 1
+                d1 = int(cw.get("end_doy") or 366) if ey_w == yr else 366
+                bx0 = lx0 + ((max(1, d0) - 1) / 366.0) * (lx1 - lx0)
+                bx1 = lx0 + ((min(366, max(d0 + 2, d1))) / 366.0) * (lx1 - lx0)
+                blk_n = int(cw.get("blocks_changed") or 0)
+                alpha_b = min(68, max(24, int(22 + blk_n / 80)))
+                draw.rectangle((bx0, y0 + 2 * S, bx1, y1 - 2 * S), fill=_hex_rgba("#22c55e", alpha_b))
+                draw.line((bx0, y0 + 2 * S, bx1, y0 + 2 * S), fill=_hex_rgba("#22c55e", 210), width=2 * S)
+                if bx1 - bx0 >= 44 * S and blk_n >= 150:
+                    draw.text(
+                        ((bx0 + bx1) * 0.5, y0 + 9 * S),
+                        f"+{blk_n:,} blk",
+                        fill=_hex_rgba("#4ade80" if dark else "#15803d"),
+                        font=_font(7.5 * S, bold=True),
+                        anchor="mm",
+                    )
 
         # Left Year Pill Badge (clickable!)
         yr_recs = by_year.get(yr) or []

@@ -7827,6 +7827,7 @@ class App(ttk.Frame):
             "drag_cur": None,
             "map_cache": {},   # build_id -> (PIL.Image, meta_dict)
             "snap_cache": {},  # build_id -> PIL.Image
+            "evo_cache": {},   # build_id -> evo dict (Untouched -> Built backup diff)
             "render_seq": 0,
         }
 
@@ -7941,10 +7942,13 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "No recordings listed in this Year / MC Version.", parent=win)
                 return
             b_snap = _copy.deepcopy(_cur_build())
+            evo_snap = state["evo_cache"].get(b_snap["id"]) or bc.load_cached_evolution(world_dir, b_snap)
             inc_other = not bool(v_builder_only.get())
 
             def job(_data):
-                return bc.find_sessions_at_base(recs, b_snap, target_count=k, include_other_players=inc_other)
+                return bc.pick_true_construction_sessions(
+                    recs, b_snap, evo_snap, target_count=k, include_other_players=inc_other,
+                )
 
             def done(res):
                 if not win.winfo_exists():
@@ -7956,10 +7960,14 @@ class App(ttk.Frame):
                     _render_rec_tree()
                     if rtree.exists(str(picked[0])):
                         rtree.see(str(picked[0]))
+                    evo_note = (
+                        "\n(Focused directly on the Untouched → Built construction dates detected from your world backups!)"
+                        if res.get("used_evo_filter") else ""
+                    )
                     messagebox.showinfo(
                         APP_NAME,
-                        f"Found {m_cnt} recording(s) at '{b_snap['name']}' (out of {res['scanned']} scanned)!\n\n"
-                        f"Auto-selected {len(picked)} evenly spaced Start → End milestones guaranteed to have real footage at this base.",
+                        f"Found {m_cnt} recording(s) at '{b_snap['name']}' (out of {res['candidates_scanned']} scanned)!\n\n"
+                        f"Auto-selected {len(picked)} milestones anchored at the EARLIEST session → Finished.{evo_note}",
                         parent=win,
                     )
                 else:
@@ -7967,7 +7975,7 @@ class App(ttk.Frame):
                     hint = (
                         f"\nClosest player came was {cd:.0f} blocks away — try raising Radius to {int(round(cd / 10.0) * 10 + 20)} "
                         f"or switching MC Version / Year!"
-                        if cd is not None else "\nTry switching MC Version / Year or unchecking 'Builder only'."
+                        if cd is not None else "\nTry clicking '🔍 Untouched → Built' to see which exact Year/months this build was constructed!"
                     )
                     messagebox.showinfo(
                         APP_NAME,
@@ -7976,9 +7984,9 @@ class App(ttk.Frame):
                         parent=win,
                     )
 
-            self._run(f"Finding sessions at {b_snap['name']} ({len(recs)} rec)…", job, done)
+            self._run(f"Finding Untouched → Built sessions for {b_snap['name']}…", job, done)
 
-        ttk.Button(rbar, text="🎯 Find At Base (5)", command=lambda: _find_at_base(5)).pack(side="left", padx=(0, 3))
+        ttk.Button(rbar, text="🎯 Find From Start (5)", command=lambda: _find_at_base(5)).pack(side="left", padx=(0, 3))
         ttk.Button(rbar, text="⚡ Pick 5", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="3", width=3, command=lambda: _pick_k(3)).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="8", width=3, command=lambda: _pick_k(8)).pack(side="left", padx=(0, 2))
@@ -8115,7 +8123,12 @@ class App(ttk.Frame):
             mc_str = f"  ·  MC {', '.join(d['mc_versions'])}" if d["mc_versions"] else ""
             det_recs_var.set(f"Activity: {d['year_summary']}{mc_str}")
             cached = state["map_cache"].get(b["id"])
-            if cached and cached[1].get("source") == "backup_map":
+            evo = state["evo_cache"].get(b["id"])
+            if evo and evo.get("ok") and evo.get("total_blocks_changed"):
+                un = str(evo.get("untouched_backup") or "")[:10]
+                tot_b = int(evo.get("total_blocks_changed") or 0)
+                det_elev_var.set(f"Untouched {un} → +{tot_b:,} blocks built ({len(evo.get('major_windows') or [])} burst(s))")
+            elif cached and cached[1].get("source") == "backup_map":
                 m = cached[1]
                 det_elev_var.set(f"Surface Y={m.get('min_y')}..{m.get('max_y')}  ·  Backup {m.get('backup', '')[:10]}")
             elif cached and cached[1].get("error"):
@@ -8201,8 +8214,136 @@ class App(ttk.Frame):
         ttk.Button(tbtn_row, text="Snap", width=5, command=_snap_3d_thumb).pack(side="left", padx=(0, 2))
         ttk.Button(tbtn_row, text="↻", width=2, command=lambda: _request_map_thumb(_cur_build(), force=True)).pack(side="left")
 
-        ttk.Button(tp_row, text="📋 Copy /tp Cam", command=lambda: _copy_tp("cam")).pack(side="left", padx=(0, 4))
-        ttk.Button(tp_row, text="📋 Copy /tp Base", command=lambda: _copy_tp("base")).pack(side="left")
+        def _open_evolution_dialog(*, force: bool = False) -> None:
+            _sync_from_controls()
+            b_snap = _copy.deepcopy(_cur_build())
+            bid = b_snap["id"]
+
+            def job(_data):
+                return bc.analyze_build_evolution(world_dir, b_snap, force=force)
+
+            def done(evo):
+                if not win.winfo_exists():
+                    return
+                if not evo or not evo.get("ok"):
+                    messagebox.showwarning(APP_NAME, (evo or {}).get("error") or "Could not analyze world backups.", parent=win)
+                    return
+                state["evo_cache"][bid] = evo
+                if _cur_build()["id"] == bid:
+                    _refresh_details_panel(_cur_build())
+                    _draw_timeline()
+                _show_evo_popup(b_snap, evo)
+
+            self._run(f"Analyzing Untouched → Built backups for {b_snap['name']}…", job, done)
+
+        def _show_evo_popup(b_snap: dict, evo: dict) -> None:
+            from PIL import Image, ImageTk
+            ew = tk.Toplevel(win)
+            ew.withdraw()
+            ew.title(f"🔍 Untouched → Built Evolution — {b_snap['name']}")
+            ew.geometry("820x580")
+            ew.transient(win)
+            ef = ttk.Frame(ew, padding=10)
+            ef.pack(fill="both", expand=True)
+            ef.columnconfigure(0, weight=1)
+            ef.rowconfigure(2, weight=1)
+
+            bc_xyz = evo.get("built_centroid") or [b_snap["center_x"], b_snap["center_y"], b_snap["center_z"]]
+            ttk.Label(
+                ef,
+                text=(
+                    f"Untouched on {str(evo.get('untouched_backup') or '')[:10]}  →  "
+                    f"+{int(evo.get('total_blocks_changed') or 0):,} surface blocks changed across {evo.get('backups_checked', 0)} backups  ·  "
+                    f"Built Centroid: ({bc_xyz[0]}, {bc_xyz[1]}, {bc_xyz[2]})"
+                ),
+                font=("Segoe UI", 9, "bold"),
+            ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+            # 3 Side-by-side Before / Mid / Final Minecraft aerial thumbnails
+            snaps_f = ttk.Frame(ef)
+            snaps_f.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+            snaps = evo.get("snap_paths") or {}
+            ew._imgs = []
+            for col_i, (tag, lbl, bdate) in enumerate((
+                ("before", "1. Untouched Before", str(evo.get("untouched_backup") or "")[:10]),
+                ("mid", "2. Mid-Construction", str(evo.get("mid_backup") or "")[:10]),
+                ("after", "3. Final Built", str(evo.get("final_backup") or "")[:10]),
+            )):
+                card = ttk.LabelFrame(snaps_f, text=f"{lbl} ({bdate})", padding=5)
+                card.grid(row=0, column=col_i, padx=4, sticky="nsew")
+                snaps_f.columnconfigure(col_i, weight=1)
+                cv = tk.Canvas(card, width=180, height=180, bg="#0c1322", highlightthickness=0)
+                cv.pack()
+                sp = snaps.get(tag)
+                if sp and os.path.isfile(sp):
+                    try:
+                        im = Image.open(sp).convert("RGBA").resize((180, 180), Image.Resampling.LANCZOS)
+                        tkim = ImageTk.PhotoImage(im)
+                        cv.create_image(90, 90, image=tkim)
+                        ew._imgs.append(tkim)
+                    except Exception:
+                        pass
+
+            # Construction Burst Windows table
+            wt_f = ttk.LabelFrame(ef, text="Detected Construction Bursts (Backup-to-Backup Block Changes)", padding=6)
+            wt_f.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+            wt_f.columnconfigure(0, weight=1)
+            wt_f.rowconfigure(0, weight=1)
+            wtree = ttk.Treeview(wt_f, columns=("from", "to", "blks", "cent"), show="headings", height=6)
+            for cid, hdr, w in (("from", "Untouched / Before", 130), ("to", "After Backup", 130),
+                                ("blks", "Blocks Changed", 120), ("cent", "Built Centroid (X, Y, Z)", 180)):
+                wtree.heading(cid, text=hdr)
+                wtree.column(cid, width=w, anchor="center")
+            wtree.grid(row=0, column=0, sticky="nsew")
+            for w_it in evo.get("windows") or []:
+                c3 = w_it.get("centroid") or [0, 70, 0]
+                wtree.insert("", "end", values=(
+                    w_it.get("from_date"), w_it.get("to_date"),
+                    f"+{int(w_it.get('blocks_changed') or 0):,}",
+                    f"({c3[0]}, {c3[1]}, {c3[2]})",
+                ))
+
+            ebtns = ttk.Frame(ef)
+            ebtns.grid(row=3, column=0, sticky="ew")
+
+            def _center_on_built() -> None:
+                v_cx.set(str(bc_xyz[0]))
+                v_cy.set(str(bc_xyz[1]))
+                v_cz.set(str(bc_xyz[2]))
+                _sync_from_controls()
+                _persist()
+                _request_map_thumb(_cur_build(), force=True)
+                messagebox.showinfo(APP_NAME, f"Centered camera target on actual built blocks: ({bc_xyz[0]}, {bc_xyz[1]}, {bc_xyz[2]})!", parent=ew)
+
+            def _jump_to_first_burst() -> None:
+                maj = evo.get("major_windows") or evo.get("windows") or []
+                ew.destroy()
+                if maj:
+                    # Jump straight to the Year & MC version covering the FIRST major construction burst!
+                    start_ts = float(maj[0].get("start_ts") or 0) - 3 * 86400.0
+                    end_ts = float(maj[0].get("end_ts") or 0) + 86400.0
+                    best_yr = int(maj[0].get("end_year") or maj[0].get("start_year") or 0)
+                    best_mv = None
+                    best_cnt = 0
+                    for mv, rs in (state.get("groups") or {}).items():
+                        cnt = sum(1 for r in rs if start_ts <= float(r.get("start_ts") or 0) <= end_ts)
+                        if cnt > best_cnt:
+                            best_cnt = cnt
+                            best_mv = mv
+                    if best_yr and best_mv:
+                        _select_year_filter(best_yr, prefer_mv=best_mv)
+                _find_at_base(5)
+
+            ttk.Button(ebtns, text="🎯 Center Camera on Built Blocks", command=_center_on_built).pack(side="left", padx=(0, 6))
+            ttk.Button(ebtns, text="⚡ Auto-Pick Recordings From Beginning (Untouched → Built)", command=_jump_to_first_burst).pack(side="left", padx=(0, 6))
+            ttk.Button(ebtns, text="↻ Re-Scan Backups", command=lambda: (ew.destroy(), _open_evolution_dialog(force=True))).pack(side="left")
+            ttk.Button(ebtns, text="Close", command=ew.destroy).pack(side="right")
+            self._style_toplevel(ew)
+            ew.deiconify()
+
+        ttk.Button(tp_row, text="🔍 Untouched → Built", command=lambda: _open_evolution_dialog(force=False)).pack(side="left", padx=(0, 4))
+        ttk.Button(tp_row, text="📋 /tp Cam", command=lambda: _copy_tp("cam")).pack(side="left", padx=(0, 3))
+        ttk.Button(tp_row, text="📋 /tp Base", command=lambda: _copy_tp("base")).pack(side="left")
 
         def _draw_blueprint(b: dict) -> None:
             from PIL import ImageTk
@@ -8327,6 +8468,9 @@ class App(ttk.Frame):
             if state["drag_start"] and state["drag_cur"]:
                 drag_box = (state["drag_start"][0], state["drag_start"][1],
                             state["drag_cur"][0], state["drag_cur"][1])
+            cur_b = _cur_build() if builds else None
+            cur_evo = (state["evo_cache"].get(cur_b["id"]) if cur_b else None)
+            c_wins = (cur_evo or {}).get("major_windows") or (cur_evo or {}).get("windows") or None
             img, hits, lanes = charts.render_year_timeline_graph(
                 W, H,
                 state.get("by_year") or {},
@@ -8335,6 +8479,7 @@ class App(ttk.Frame):
                 cur_recs=state["cur_recs"],
                 checked=state["checked"],
                 drag_box=drag_box,
+                construction_windows=c_wins,
                 dark=getattr(self, "dark_mode", False),
             )
             state["tl_hits"] = hits
@@ -8608,6 +8753,10 @@ class App(ttk.Frame):
             v_az_txt.set(f"{b['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b['cam_azimuth_deg'])})")
             v_dh_txt.set(f"Dist {b['cam_dist']:.0f}b · Height +{b['cam_height']:.0f}b")
             state["loading"] = False
+            if b["id"] not in state["evo_cache"]:
+                c_evo = bc.load_cached_evolution(world_dir, b)
+                if c_evo:
+                    state["evo_cache"][b["id"]] = c_evo
             _refresh_recordings()
             _refresh_details_panel(b)
             _draw_blueprint(b)
@@ -8685,10 +8834,92 @@ class App(ttk.Frame):
             _persist()
             _refresh_build_tree(0)
 
-        ttk.Button(lbtns, text="+ Add Build", command=_add_build).pack(side="left", padx=(0, 3))
-        ttk.Button(lbtns, text="Duplicate", command=_dup_build).pack(side="left", padx=(0, 3))
-        ttk.Button(lbtns, text="Delete", command=_del_build).pack(side="left", padx=(0, 3))
-        ttk.Button(lbtns, text="Reset 11 Defaults", command=_reset_defaults).pack(side="right")
+        def _discover_builds() -> None:
+            if not world_dir or not os.path.isdir(world_dir):
+                messagebox.showinfo(APP_NAME, "Load your library world first so MCSM can diff your backups.", parent=win)
+                return
+
+            def job(_data):
+                return bc.discover_untouched_to_built_sites(world_dir, dim_key="overworld")
+
+            def done(sites):
+                if not win.winfo_exists():
+                    return
+                if not sites:
+                    messagebox.showinfo(APP_NAME, "No major untouched → built changes were detected between backups.", parent=win)
+                    return
+                dw = tk.Toplevel(win)
+                dw.withdraw()
+                dw.title("🗺 Discovered Untouched → Built Areas Across Entire World")
+                dw.geometry("760x480")
+                dw.transient(win)
+                df = ttk.Frame(dw, padding=10)
+                df.pack(fill="both", expand=True)
+                df.columnconfigure(0, weight=1)
+                df.rowconfigure(1, weight=1)
+                ttk.Label(
+                    df,
+                    text="Every major area in the Overworld that started untouched in earlier backups and was heavily built upon (ranked by blocks changed):",
+                    font=("Segoe UI", 9, "bold"), wraplength=720,
+                ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+                dt = ttk.Treeview(df, columns=("rank", "coords", "blks", "span", "near"), show="headings", height=12)
+                for cid, hdr, w in (("rank", "#", 36), ("coords", "Center (X, Y, Z)", 150),
+                                    ("blks", "Blocks Built", 110), ("span", "Untouched → Final", 170),
+                                    ("near", "Matches Known Build?", 210)):
+                    dt.heading(cid, text=hdr)
+                    dt.column(cid, width=w, anchor="center" if cid in ("rank", "blks", "span") else "w")
+                dt.grid(row=1, column=0, sticky="nsew")
+                for idx_s, s in enumerate(sites):
+                    # Check if close to an already saved build
+                    near_nm = "✨ NEW (not in list yet!)"
+                    for b_ex in builds:
+                        if _math.hypot(b_ex["center_x"] - s["center_x"], b_ex["center_z"] - s["center_z"]) <= 160.0:
+                            near_nm = f"Near: {b_ex['name'][:26]}"
+                            break
+                    dt.insert("", "end", iid=str(idx_s), values=(
+                        f"#{s['rank']}",
+                        f"({s['center_x']:.0f}, {s['center_y']:.0f}, {s['center_z']:.0f})",
+                        f"+{s['blocks_changed']:,}",
+                        f"{s['untouched_date']} → {s['final_date']}",
+                        near_nm,
+                    ))
+
+                def _add_discovered(_e=None) -> None:
+                    sel = dt.selection()
+                    if not sel:
+                        return
+                    s = sites[int(sel[0])]
+                    nb = bc.normalize_build({
+                        "id": f"disc_{_uuid.uuid4().hex[:6]}",
+                        "name": f"Discovered Build #{s['rank']} ({int(round(s['center_x']))}, {int(round(s['center_z']))})",
+                        "player": "",
+                        "dimension": s["dimension"],
+                        "center_x": s["center_x"], "center_y": s["center_y"], "center_z": s["center_z"],
+                        "radius": 80.0, "cam_azimuth_deg": 45.0, "cam_dist": 60.0, "cam_height": 38.0,
+                        "era_label": f"{s['untouched_date']} → {s['final_date']}",
+                        "hours_label": f"+{s['blocks_changed']:,} blk",
+                        "notes": f"Auto-discovered untouched → built site (+{s['blocks_changed']:,} surface blocks).",
+                    })
+                    builds.append(nb)
+                    _persist()
+                    _refresh_build_tree(len(builds) - 1)
+                    dw.destroy()
+
+                dt.bind("<Double-1>", _add_discovered)
+                db = ttk.Frame(df)
+                db.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+                ttk.Button(db, text="+ Add Selected to Fixed Cameras", command=_add_discovered).pack(side="left")
+                ttk.Button(db, text="Close", command=dw.destroy).pack(side="right")
+                self._style_toplevel(dw)
+                dw.deiconify()
+
+            self._run("Scanning all world backups for Untouched → Built mega-builds…", job, done)
+
+        ttk.Button(lbtns, text="+ Add", command=_add_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="🗺 Discover Builds…", command=_discover_builds).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Dup", width=4, command=_dup_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Del", width=4, command=_del_build).pack(side="left", padx=(0, 3))
+        ttk.Button(lbtns, text="Reset 11", command=_reset_defaults).pack(side="right")
 
         # Camera action buttons
         def _save_cam() -> None:
