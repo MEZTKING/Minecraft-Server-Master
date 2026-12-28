@@ -18,12 +18,14 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import os
 import queue
 import re
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from datetime import date
@@ -7745,8 +7747,8 @@ class App(ttk.Frame):
 
         thumb_col = ttk.Frame(det_f)
         thumb_col.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 8))
-        thumb_cv = tk.Canvas(thumb_col, width=156, height=156, bg="#0c1322",
-                             highlightthickness=1, highlightbackground="#334155")
+        thumb_cv = tk.Canvas(thumb_col, width=200, height=200, bg="#0c1322",
+                             highlightthickness=1, highlightbackground="#334155", cursor="hand2")
         thumb_cv.pack()
         thumb_mode_var = tk.StringVar(value="map")
         tbtn_row = ttk.Frame(thumb_col)
@@ -8221,9 +8223,7 @@ class App(ttk.Frame):
                 det_elev_var.set("Map: Rendering aerial view from latest backup…")
             _draw_thumb_preview(b)
 
-        def _draw_thumb_preview(b: dict) -> None:
-            from PIL import ImageTk
-            thumb_cv.delete("all")
+        def _current_thumb_image(b: dict):
             bid = b["id"]
             mode = thumb_mode_var.get()
             img = None
@@ -8237,18 +8237,42 @@ class App(ttk.Frame):
                 cached = state["map_cache"].get(bid)
                 if cached and cached[0] is not None:
                     img = cached[0]
+            return img
+
+        def _zoom_cur_thumb(_e=None) -> None:
+            b = _cur_build()
+            img = _current_thumb_image(b)
+            if img is None:
+                return
+            self._open_zoomable_image(
+                f"🔍 {b['name']} — Aerial / 3D View",
+                img,
+                parent=win,
+                subtitle=f"Center ({b['center_x']:.0f}, {b['center_y']:.0f}, {b['center_z']:.0f}) · r={b['radius']:.0f}b  |  Scroll = Zoom · Drag = Pan · F11 = Fullscreen",
+            )
+
+        thumb_cv.bind("<Button-1>", _zoom_cur_thumb)
+
+        def _draw_thumb_preview(b: dict) -> None:
+            from PIL import ImageTk
+            thumb_cv.delete("all")
+            bid = b["id"]
+            mode = thumb_mode_var.get()
+            img = _current_thumb_image(b)
             if img is not None:
                 im_fit = img.copy()
-                im_fit.thumbnail((156, 156))
+                im_fit.thumbnail((200, 200))
                 tk_im = ImageTk.PhotoImage(im_fit)
-                thumb_cv.create_image(78, 78, anchor="center", image=tk_im)
+                thumb_cv.create_image(100, 100, anchor="center", image=tk_im)
                 thumb_cv._img = tk_im
-                # Tiny crosshair on aerial map center
+                # Tiny crosshair on aerial map center + subtle click-to-zoom hint badge
                 if mode != "3d" or bid not in state["snap_cache"]:
-                    thumb_cv.create_oval(74, 74, 82, 82, outline="#fbbf24", width=2)
+                    thumb_cv.create_oval(95, 95, 105, 105, outline="#fbbf24", width=2)
+                thumb_cv.create_rectangle(126, 180, 198, 198, fill="#0f172a", outline="#38bdf8")
+                thumb_cv.create_text(162, 189, text="🔍 Zoom", fill="#7dd3fc", font=("Segoe UI", 8, "bold"))
             else:
                 lbl = "No 3D snap yet.\nClick '📷 Snap 3D'\nwhile in Flashback!" if mode == "3d" else "Rendering\nMinecraft map…"
-                thumb_cv.create_text(78, 78, text=lbl, fill="#94a3b8", font=("Segoe UI", 8), justify="center")
+                thumb_cv.create_text(100, 100, text=lbl, fill="#94a3b8", font=("Segoe UI", 8), justify="center")
 
         def _request_map_thumb(b: dict, *, force: bool = False) -> None:
             bid = b["id"]
@@ -8262,7 +8286,7 @@ class App(ttk.Frame):
             seq = state["render_seq"]
 
             def _worker():
-                im, meta = bc.render_build_map_thumbnail(world_dir, b_copy, out_size=256, force=force)
+                im, meta = bc.render_build_map_thumbnail(world_dir, b_copy, out_size=512, force=force)
 
                 def _apply():
                     if not win.winfo_exists():
@@ -8296,6 +8320,7 @@ class App(ttk.Frame):
         ttk.Button(tbtn_row, text="🗺 Map", width=6, command=lambda: (thumb_mode_var.set("map"), _draw_thumb_preview(_cur_build()))).pack(side="left", padx=(0, 2))
         ttk.Button(tbtn_row, text="📷 3D", width=5, command=lambda: (thumb_mode_var.set("3d"), _draw_thumb_preview(_cur_build()))).pack(side="left", padx=(0, 2))
         ttk.Button(tbtn_row, text="Snap", width=5, command=_snap_3d_thumb).pack(side="left", padx=(0, 2))
+        ttk.Button(tbtn_row, text="🔍", width=3, command=_zoom_cur_thumb).pack(side="left", padx=(0, 2))
         ttk.Button(tbtn_row, text="↻", width=2, command=lambda: _request_map_thumb(_cur_build(), force=True)).pack(side="left")
 
         def _open_evolution_dialog(*, force: bool = False) -> None:
@@ -8321,11 +8346,12 @@ class App(ttk.Frame):
             self._run(f"Analyzing Untouched → Built backups for {b_snap['name']}…", job, done)
 
         def _show_evo_popup(b_snap: dict, evo: dict) -> None:
-            from PIL import Image, ImageTk
+            from PIL import Image, ImageDraw, ImageTk
             ew = tk.Toplevel(win)
             ew.withdraw()
             ew.title(f"🔍 Untouched → Built Evolution — {b_snap['name']}")
-            ew.geometry("820x580")
+            ew.geometry("1120x740")
+            ew.minsize(920, 620)
             ew.transient(win)
             ef = ttk.Frame(ew, padding=10)
             ef.pack(fill="both", expand=True)
@@ -8333,40 +8359,76 @@ class App(ttk.Frame):
             ef.rowconfigure(2, weight=1)
 
             bc_xyz = evo.get("built_centroid") or [b_snap["center_x"], b_snap["center_y"], b_snap["center_z"]]
+            ehdr = ttk.Frame(ef)
+            ehdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
             ttk.Label(
-                ef,
+                ehdr,
                 text=(
                     f"Untouched on {str(evo.get('untouched_backup') or '')[:10]}  →  "
                     f"+{int(evo.get('total_blocks_changed') or 0):,} surface blocks changed across {evo.get('backups_checked', 0)} backups  ·  "
-                    f"Built Centroid: ({bc_xyz[0]}, {bc_xyz[1]}, {bc_xyz[2]})"
+                    f"Built Centroid: ({bc_xyz[0]}, {bc_xyz[1]}, {bc_xyz[2]})  ·  Click any image to Zoom!"
                 ),
                 font=("Segoe UI", 9, "bold"),
-            ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+            ).pack(side="left", fill="x", expand=True)
+            efs_btn = ttk.Button(ehdr, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(ew))
+            efs_btn.pack(side="right", padx=(8, 0))
+            ew._mcsm_fs_btn = efs_btn
 
-            # 3 Side-by-side Before / Mid / Final Minecraft aerial thumbnails
+            # 3 Large Click-to-Zoom Side-by-Side Before / Mid / Final Minecraft aerial maps (310x310!)
             snaps_f = ttk.Frame(ef)
             snaps_f.grid(row=1, column=0, sticky="ew", pady=(0, 8))
             snaps = evo.get("snap_paths") or {}
             ew._imgs = []
+            full_snaps: list[tuple[str, Any]] = []
             for col_i, (tag, lbl, bdate) in enumerate((
                 ("before", "1. Untouched Before", str(evo.get("untouched_backup") or "")[:10]),
                 ("mid", "2. Mid-Construction", str(evo.get("mid_backup") or "")[:10]),
                 ("after", "3. Final Built", str(evo.get("final_backup") or "")[:10]),
             )):
-                card = ttk.LabelFrame(snaps_f, text=f"{lbl} ({bdate})", padding=5)
-                card.grid(row=0, column=col_i, padx=4, sticky="nsew")
+                card = ttk.LabelFrame(snaps_f, text=f"{lbl} ({bdate})  —  click to zoom 🔍", padding=5)
+                card.grid(row=0, column=col_i, padx=5, sticky="nsew")
                 snaps_f.columnconfigure(col_i, weight=1)
-                cv = tk.Canvas(card, width=180, height=180, bg="#0c1322", highlightthickness=0)
+                cv = tk.Canvas(card, width=310, height=310, bg="#0c1322", highlightthickness=0, cursor="hand2")
                 cv.pack()
                 sp = snaps.get(tag)
                 if sp and os.path.isfile(sp):
                     try:
-                        im = Image.open(sp).convert("RGBA").resize((180, 180), Image.Resampling.LANCZOS)
-                        tkim = ImageTk.PhotoImage(im)
-                        cv.create_image(90, 90, image=tkim)
+                        im_full = Image.open(sp).convert("RGBA")
+                        full_snaps.append((f"{lbl} ({bdate})", im_full))
+                        im_disp = im_full.resize((310, 310), Image.Resampling.LANCZOS)
+                        tkim = ImageTk.PhotoImage(im_disp)
+                        cv.create_image(155, 155, image=tkim)
+                        cv.create_oval(149, 149, 161, 161, outline="#fbbf24", width=2)
                         ew._imgs.append(tkim)
+                        cv.bind(
+                            "<Button-1>",
+                            lambda _e, _im=im_full, _t=f"{b_snap['name']} — {lbl} ({bdate})": self._open_zoomable_image(
+                                f"🔍 {_t}", _im, parent=ew,
+                                subtitle="Scroll = Zoom (up to 10x) · Drag = Pan · F11 = Fullscreen",
+                            ),
+                        )
                     except Exception:
                         pass
+
+            def _zoom_panorama() -> None:
+                if not full_snaps:
+                    return
+                sz = 480
+                pad_p = 16
+                pan_w = len(full_snaps) * sz + (len(full_snaps) + 1) * pad_p
+                pan_h = sz + 44
+                pan = Image.new("RGBA", (pan_w, pan_h), (15, 23, 42, 255))
+                pdr = ImageDraw.Draw(pan)
+                for idx_p, (lbl_p, im_p) in enumerate(full_snaps):
+                    x0 = pad_p + idx_p * (sz + pad_p)
+                    pdr.text((x0 + 4, 10), lbl_p, fill=(56, 189, 248, 255))
+                    pan.paste(im_p.resize((sz, sz), Image.Resampling.LANCZOS), (x0, 34))
+                self._open_zoomable_image(
+                    f"🔍 Full Evolution Panorama — {b_snap['name']}",
+                    pan,
+                    parent=ew,
+                    subtitle="Untouched → Mid → Final side-by-side · Scroll = Zoom · Drag = Pan · F11 = Fullscreen",
+                )
 
             # Construction Burst Windows table
             wt_f = ttk.LabelFrame(ef, text="Detected Construction Bursts (Backup-to-Backup Block Changes)", padding=6)
@@ -8418,6 +8480,7 @@ class App(ttk.Frame):
                         _select_year_filter(best_yr, prefer_mv=best_mv)
                 _find_at_base(5)
 
+            ttk.Button(ebtns, text="🔍 Zoom All Side-by-Side", command=_zoom_panorama).pack(side="left", padx=(0, 6))
             ttk.Button(ebtns, text="🎯 Center Camera on Built Blocks", command=_center_on_built).pack(side="left", padx=(0, 6))
             ttk.Button(ebtns, text="⚡ Auto-Pick Recordings From Beginning (Untouched → Built)", command=_jump_to_first_burst).pack(side="left", padx=(0, 6))
             ttk.Button(ebtns, text="↻ Re-Scan Backups", command=lambda: (ew.destroy(), _open_evolution_dialog(force=True))).pack(side="left")
@@ -9821,7 +9884,9 @@ class App(ttk.Frame):
                 dk = bc.normalize_dimension(mv_dim.get())[0]
                 bk = mv_backup.get().strip() or None
                 vcx, vcz, span = mstate["view_cx"], mstate["view_cz"], mstate["half_span"]
-                sz = max(480, min(720, m_cv.winfo_width() or 600))
+                cw = m_cv.winfo_width() or 620
+                ch = m_cv.winfo_height() or 620
+                sz = max(520, min(1100, min(cw, ch)))
                 mstate["canvas_size"] = sz
 
                 def _wk():
@@ -9972,6 +10037,22 @@ class App(ttk.Frame):
             m_cv.bind("<ButtonRelease-2>", _m_pan_up)
             m_cv.bind("<MouseWheel>", _m_wheel)
             m_cv.bind("<Motion>", _m_hover)
+            mstate["resize_after"] = None
+
+            def _m_resize(_ev=None) -> None:
+                cw = m_cv.winfo_width() or 620
+                ch = m_cv.winfo_height() or 620
+                want = max(520, min(1100, min(cw, ch)))
+                if abs(want - int(mstate.get("canvas_size") or 600)) < 24:
+                    return
+                if mstate["resize_after"]:
+                    try:
+                        mw.after_cancel(mstate["resize_after"])
+                    except Exception:
+                        pass
+                mstate["resize_after"] = mw.after(180, _render_map_async)
+
+            m_cv.bind("<Configure>", _m_resize)
 
             def _save_map_area(as_new: bool, build_now: bool) -> None:
                 nb = _make_map_build_dict(as_new=as_new)
@@ -16147,8 +16228,129 @@ class App(ttk.Frame):
         _collect(self.root)
         return out
 
+    def _open_zoomable_image(
+        self,
+        title: str,
+        pil_image,
+        *,
+        parent=None,
+        subtitle: str = "Scroll = Zoom · Left-Drag = Pan · Double-Click = Fit · F11 = Fullscreen",
+    ) -> None:
+        """Open any PIL Image in a large, smooth, pan-and-zoom Lightbox viewer (sharp pixel zoom for MC maps!)."""
+        from PIL import Image, ImageTk
+        if pil_image is None:
+            return
+        src_img = pil_image.convert("RGBA")
+        sw, sh = src_img.size
+
+        zw = tk.Toplevel(parent or self.root)
+        zw.withdraw()
+        zw.title(title)
+        zw.geometry("980x780")
+        zw.minsize(640, 520)
+        zw.transient(parent or self.root)
+
+        outer = ttk.Frame(zw, padding=8)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        tbar = ttk.Frame(outer)
+        tbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        z_lbl = tk.StringVar(value="100%")
+        ttk.Label(tbar, text=subtitle, font=("Segoe UI", 8)).pack(side="left", fill="x", expand=True)
+        ttk.Label(tbar, textvariable=z_lbl, font=("Consolas", 9, "bold"), width=7).pack(side="left", padx=(6, 4))
+
+        cv = tk.Canvas(outer, bg="#0b1120", highlightthickness=1, highlightbackground="#334155", cursor="fleur")
+        cv.grid(row=1, column=0, sticky="nsew")
+
+        zstate = {"zoom": 1.0, "ox": 0.0, "oy": 0.0, "drag": None, "tk_img": None, "fitted": False}
+
+        def _redraw() -> None:
+            cw = max(200, cv.winfo_width() or 940)
+            ch = max(200, cv.winfo_height() or 700)
+            if not zstate["fitted"]:
+                zstate["zoom"] = max(0.35, min(6.0, min((cw - 24) / float(max(1, sw)), (ch - 24) / float(max(1, sh)))))
+                zstate["ox"] = cw * 0.5
+                zstate["oy"] = ch * 0.5
+                zstate["fitted"] = True
+            z = zstate["zoom"]
+            nw = max(16, int(round(sw * z)))
+            nh = max(16, int(round(sh * z)))
+            # Use NEAREST at high zoom (>= 2.2x) so Minecraft blocks stay crisp & razor-sharp!
+            filt = Image.Resampling.NEAREST if z >= 2.2 else Image.Resampling.LANCZOS
+            # Crop visible region in source image coordinates so 10x zoom on big images stays instant & low-RAM!
+            left_px = zstate["ox"] - nw * 0.5
+            top_px = zstate["oy"] - nh * 0.5
+            vx0 = max(0, int(math.floor(-left_px / z)) - 2)
+            vy0 = max(0, int(math.floor(-top_px / z)) - 2)
+            vx1 = min(sw, int(math.ceil((cw - left_px) / z)) + 2)
+            vy1 = min(sh, int(math.ceil((ch - top_px) / z)) + 2)
+            cv.delete("all")
+            if vx1 > vx0 and vy1 > vy0:
+                crop = src_img.crop((vx0, vy0, vx1, vy1))
+                rw = max(1, int(round((vx1 - vx0) * z)))
+                rh = max(1, int(round((vy1 - vy0) * z)))
+                disp = crop.resize((rw, rh), filt)
+                tkim = ImageTk.PhotoImage(disp)
+                zstate["tk_img"] = tkim
+                cv.create_image(left_px + vx0 * z, top_px + vy0 * z, anchor="nw", image=tkim)
+            z_lbl.set(f"{int(round(z * 100))}%")
+
+        def _set_zoom(new_z: float, cx_p: float | None = None, cy_p: float | None = None) -> None:
+            old_z = zstate["zoom"]
+            new_z = max(0.25, min(12.0, new_z))
+            if cx_p is None:
+                cx_p = (cv.winfo_width() or 940) * 0.5
+                cy_p = (cv.winfo_height() or 700) * 0.5
+            ratio = new_z / max(1e-6, old_z)
+            zstate["ox"] = cx_p + (zstate["ox"] - cx_p) * ratio
+            zstate["oy"] = cy_p + (zstate["oy"] - cy_p) * ratio
+            zstate["zoom"] = new_z
+            _redraw()
+
+        def _fit_view(_e=None) -> None:
+            zstate["fitted"] = False
+            _redraw()
+
+        def _on_wheel(ev) -> None:
+            _set_zoom(zstate["zoom"] * (1.22 if ev.delta > 0 else 0.82), ev.x, ev.y)
+
+        def _on_press(ev) -> None:
+            zstate["drag"] = (ev.x, ev.y, zstate["ox"], zstate["oy"])
+
+        def _on_drag(ev) -> None:
+            d = zstate["drag"]
+            if not d:
+                return
+            zstate["ox"] = d[2] + (ev.x - d[0])
+            zstate["oy"] = d[3] + (ev.y - d[1])
+            _redraw()
+
+        cv.bind("<MouseWheel>", _on_wheel)
+        cv.bind("<ButtonPress-1>", _on_press)
+        cv.bind("<B1-Motion>", _on_drag)
+        cv.bind("<ButtonRelease-1>", lambda _e: zstate.__setitem__("drag", None))
+        cv.bind("<Double-1>", _fit_view)
+        cv.bind("<Configure>", lambda _e: _redraw())
+
+        ttk.Button(tbar, text="＋", width=3, command=lambda: _set_zoom(zstate["zoom"] * 1.35)).pack(side="left", padx=1)
+        ttk.Button(tbar, text="－", width=3, command=lambda: _set_zoom(zstate["zoom"] / 1.35)).pack(side="left", padx=1)
+        ttk.Button(tbar, text="Fit", width=4, command=_fit_view).pack(side="left", padx=2)
+        ttk.Button(tbar, text="1:1", width=4, command=lambda: _set_zoom(1.0)).pack(side="left", padx=1)
+        ttk.Button(tbar, text="2×", width=4, command=lambda: _set_zoom(2.0)).pack(side="left", padx=1)
+        ttk.Button(tbar, text="4×", width=4, command=lambda: _set_zoom(4.0)).pack(side="left", padx=1)
+        zfs = ttk.Button(tbar, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(zw))
+        zfs.pack(side="left", padx=(6, 4))
+        zw._mcsm_fs_btn = zfs
+        ttk.Button(tbar, text="Close", command=zw.destroy).pack(side="right")
+
+        self._style_toplevel(zw)
+        zw.deiconify()
+        zw.after(30, _redraw)
+
     def _ensure_popup_job_bar(self, win: tk.Toplevel) -> dict | None:
-        """Create (once) an overlay loading bar + % + Cancel strip anchored to the bottom of *win*."""
+        """Create (once) a large, clear 2-row Overall Progress overlay (Phase + Elapsed/ETA + % + Cancel)."""
         bar_info = getattr(win, "_mcsm_job_bar", None)
         if bar_info is not None:
             try:
@@ -16158,42 +16360,102 @@ class App(ttk.Frame):
                 pass
         try:
             dark = getattr(self, "dark_mode", False)
-            bg = "#161f2e" if dark else "#e8f0fe"
-            fg = "#e6edf3" if dark else "#1e293b"
+            bg = "#111b2b" if dark else "#e8f0fe"
+            fg = "#f1f5f9" if dark else "#0f172a"
+            sub_fg = "#94a3b8" if dark else "#475569"
             brd = "#38bdf8" if dark else "#2563eb"
-            frm = tk.Frame(win, bg=bg, highlightbackground=brd, highlightthickness=1, padx=10, pady=6)
-            frm.columnconfigure(1, weight=1)
+            track_bg = "#1e293b" if dark else "#cbd5e1"
+
+            frm = tk.Frame(win, bg=bg, highlightbackground=brd, highlightthickness=2, padx=14, pady=10)
+            frm.columnconfigure(0, weight=1)
+
             txt_var = tk.StringVar(value="")
-            pct_var = tk.StringVar(value="")
-            lbl = tk.Label(frm, textvariable=txt_var, bg=bg, fg=fg, font=("Segoe UI", 9, "bold"), anchor="w")
-            lbl.grid(row=0, column=0, sticky="w", padx=(0, 10))
-            pbar = ttk.Progressbar(frm, mode="indeterminate", length=220)
-            pbar.grid(row=0, column=1, sticky="ew", padx=(0, 8))
-            pct_lbl = tk.Label(frm, textvariable=pct_var, bg=bg, fg=brd, font=("Segoe UI", 9, "bold"), width=5, anchor="e")
-            pct_lbl.grid(row=0, column=2, sticky="e", padx=(0, 8))
+            eta_var = tk.StringVar(value="")
+            pct_var = tk.StringVar(value="0%")
+
+            row0 = tk.Frame(frm, bg=bg)
+            row0.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+            row0.columnconfigure(0, weight=1)
+            lbl = tk.Label(row0, textvariable=txt_var, bg=bg, fg=fg, font=("Segoe UI", 10, "bold"), anchor="w")
+            lbl.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+            eta_lbl = tk.Label(row0, textvariable=eta_var, bg=bg, fg=sub_fg, font=("Consolas", 9), anchor="e")
+            eta_lbl.grid(row=0, column=1, sticky="e")
+
+            pbar_cv = tk.Canvas(frm, height=22, bg=track_bg, highlightthickness=1, highlightbackground=brd)
+            pbar_cv.grid(row=1, column=0, sticky="ew", padx=(0, 10))
+            pct_lbl = tk.Label(frm, textvariable=pct_var, bg=bg, fg=brd, font=("Segoe UI", 11, "bold"), width=6, anchor="e")
+            pct_lbl.grid(row=1, column=1, sticky="e", padx=(0, 10))
             cbtn = ttk.Button(frm, text="⏹ Cancel", command=self._cancel_job)
-            cbtn.grid(row=0, column=3, sticky="e")
-            bar_info = {"win": win, "frame": frm, "text": txt_var, "pct": pct_var, "bar": pbar, "cancel": cbtn}
+            cbtn.grid(row=1, column=2, sticky="e")
+
+            bar_info = {
+                "win": win, "frame": frm, "text": txt_var, "eta": eta_var, "pct": pct_var,
+                "cv": pbar_cv, "cancel": cbtn, "track": track_bg, "fill": brd, "fg": fg,
+                "frac": None, "pulse": 0.0,
+            }
             win._mcsm_job_bar = bar_info
             return bar_info
         except tk.TclError:
             return None
 
+    def _draw_popup_progress_bar(self, info: dict) -> None:
+        try:
+            cv = info["cv"]
+            w = max(160, cv.winfo_width() or 520)
+            h = max(18, cv.winfo_height() or 22)
+            cv.delete("all")
+            frac = info.get("frac")
+            if frac is None:
+                # Smooth bouncing indeterminate pill
+                info["pulse"] = (float(info.get("pulse") or 0.0) + 0.055) % 2.0
+                pos = info["pulse"] if info["pulse"] <= 1.0 else (2.0 - info["pulse"])
+                pw = max(60, int(w * 0.28))
+                x0 = int(pos * (w - pw))
+                cv.create_rectangle(x0, 2, x0 + pw, h - 2, fill=info["fill"], outline="")
+            else:
+                fw = int(round(max(0.0, min(1.0, float(frac))) * w))
+                if fw > 0:
+                    cv.create_rectangle(0, 0, fw, h, fill=info["fill"], outline="")
+                cv.create_text(
+                    w * 0.5, h * 0.5,
+                    text=info["pct"].get(),
+                    fill="#0f172a" if frac >= 0.52 else info["fg"],
+                    font=("Segoe UI", 9, "bold"),
+                )
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _fmt_elapsed_eta(elapsed_s: float, frac: float | None) -> str:
+        e = max(0, int(elapsed_s))
+        em, es = divmod(e, 60)
+        el_str = f"Elapsed {em}:{es:02d}"
+        if frac is not None and 0.02 <= frac < 0.995 and elapsed_s >= 1.5:
+            rem = max(0, int(round(elapsed_s * (1.0 - frac) / frac)))
+            rm, rs = divmod(rem, 60)
+            return f"{el_str}  ·  Est. Left ~{rm}:{rs:02d}"
+        if frac is not None and frac >= 0.995:
+            return f"{el_str}  ·  Finishing…"
+        return el_str
+
     def _show_job(self, title: str | None) -> None:
-        """Show the loading bar for a job (*title*) on BOTH the main app and every open popup, or hide it (None)."""
+        """Show the overall loading bar for a job (*title*) on BOTH the main app and every open popup, or hide it (None)."""
         if title is None:
+            self._job_start_mono = None
+            self._job_last_frac = None
             self.job_bar.stop()
             self.job_frame.grid_remove()
             for w in self._open_toplevel_windows():
                 info = getattr(w, "_mcsm_job_bar", None)
                 if info:
                     try:
-                        info["bar"].stop()
                         info["frame"].place_forget()
                         w.configure(cursor="")
                     except tk.TclError:
                         pass
             return
+        self._job_start_mono = time.monotonic()
+        self._job_last_frac = None
         self.job_text.set(title + "…")
         self.job_bar.configure(mode="indeterminate", value=0)
         self.job_bar.start(12)
@@ -16204,30 +16466,37 @@ class App(ttk.Frame):
             if info:
                 try:
                     info["text"].set(title + "…")
-                    info["pct"].set("")
-                    info["bar"].configure(mode="indeterminate", value=0)
-                    info["bar"].start(12)
+                    info["eta"].set("Elapsed 0:00")
+                    info["pct"].set("…")
+                    info["frac"] = None
                     info["cancel"].configure(state="normal", text="⏹ Cancel")
                     info["frame"].place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
                     info["frame"].lift()
+                    self._draw_popup_progress_bar(info)
                     w.configure(cursor="watch")
                 except tk.TclError:
                     pass
 
     def _job_progress(self, done, total, text) -> None:
-        if text:
-            self.job_text.set(text)
-        pct_str = ""
+        frac = None
+        pct_str = "…"
         if total:
-            pct = max(0, min(100, int(round(100.0 * float(done or 0) / float(total)))))
-            pct_str = f"{pct}%"
+            frac = max(0.0, min(1.0, float(done or 0) / float(total)))
+            pct_str = f"{int(round(frac * 100.0))}%"
+            self._job_last_frac = frac
             if str(self.job_bar.cget("mode")) != "determinate":
                 self.job_bar.stop()
                 self.job_bar.configure(mode="determinate")
             self.job_bar.configure(maximum=total, value=min(done or 0, total))
         elif str(self.job_bar.cget("mode")) != "indeterminate":
+            self._job_last_frac = None
             self.job_bar.configure(mode="indeterminate", value=0)
             self.job_bar.start(12)
+
+        elapsed_s = (time.monotonic() - self._job_start_mono) if getattr(self, "_job_start_mono", None) else 0.0
+        eta_str = self._fmt_elapsed_eta(elapsed_s, frac)
+        if text:
+            self.job_text.set(f"{text}  [{pct_str} · {eta_str}]" if frac is not None else f"{text}  [{eta_str}]")
 
         for w in self._open_toplevel_windows():
             info = getattr(w, "_mcsm_job_bar", None)
@@ -16244,15 +16513,10 @@ class App(ttk.Frame):
             try:
                 if text:
                     info["text"].set(text)
+                info["eta"].set(eta_str)
                 info["pct"].set(pct_str)
-                if total:
-                    if str(info["bar"].cget("mode")) != "determinate":
-                        info["bar"].stop()
-                        info["bar"].configure(mode="determinate")
-                    info["bar"].configure(maximum=total, value=min(done or 0, total))
-                elif str(info["bar"].cget("mode")) != "indeterminate":
-                    info["bar"].configure(mode="indeterminate", value=0)
-                    info["bar"].start(12)
+                info["frac"] = frac
+                self._draw_popup_progress_bar(info)
             except tk.TclError:
                 pass
 
@@ -16298,6 +16562,19 @@ class App(ttk.Frame):
         except queue.Empty:
             pass
         finally:
+            # Keep elapsed/ETA ticker & indeterminate pulse alive on open popups during heavy single steps
+            if self.job is not None and getattr(self, "_job_start_mono", None) is not None:
+                elapsed_s = time.monotonic() - self._job_start_mono
+                eta_str = self._fmt_elapsed_eta(elapsed_s, getattr(self, "_job_last_frac", None))
+                for w in self._open_toplevel_windows():
+                    info = getattr(w, "_mcsm_job_bar", None)
+                    if info:
+                        try:
+                            info["eta"].set(eta_str)
+                            if info.get("frac") is None:
+                                self._draw_popup_progress_bar(info)
+                        except tk.TclError:
+                            pass
             self.after(100, self._poll)
 
     def _run(self, title: str, work, after=None, cancelled=None, quiet: bool = False,

@@ -594,12 +594,53 @@ def scan_recording_area_presence(
     }
 
 
+def _scan_cache_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "Minecraft Server Master", "scan_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _load_cached_mcpr_quick(path: str) -> list[tuple[float, float]] | None:
+    import hashlib as _hl
+    try:
+        st = os.stat(path)
+        key = _hl.sha1(f"q|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        cp = os.path.join(_scan_cache_dir(), f"q_{key}.json")
+        if os.path.isfile(cp):
+            with open(cp, "r", encoding="utf-8") as fh:
+                arr = json.load(fh)
+            if isinstance(arr, list):
+                return [(float(p[0]), float(p[1])) for p in arr if len(p) >= 2]
+    except Exception:
+        pass
+    return None
+
+
+def _save_cached_mcpr_quick(path: str, pts: list[tuple[float, float]]) -> None:
+    import hashlib as _hl
+    try:
+        st = os.stat(path)
+        key = _hl.sha1(f"q|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        cp = os.path.join(_scan_cache_dir(), f"q_{key}.json")
+        with open(cp, "w", encoding="utf-8") as fh:
+            json.dump(pts, fh)
+    except Exception:
+        pass
+
+
+_AREA_SCAN_MEM_CACHE: dict[tuple, dict] = {}
+
+
 def _quick_sample_mcpr_positions(path: str, max_bytes: int = 1572864) -> list[tuple[float, float]]:
-    """Ultra-fast (~3ms) player & chunk position sampler for ReplayMod ``.mcpr`` files.
+    """Ultra-fast (~3ms, disk-cached!) player & chunk position sampler for ReplayMod ``.mcpr`` files.
 
     Reads only the initial *max_bytes* of ``recording.tmcpr`` (instead of decompressing 100+ MB)
     and extracts player spawn / teleport / movement coordinates (deduplicated to 16-block cells).
     """
+    cached = _load_cached_mcpr_quick(path)
+    if cached is not None:
+        return cached
     pts: list[tuple[float, float]] = []
     seen_cells: set[tuple[int, int]] = set()
     try:
@@ -668,6 +709,7 @@ def _quick_sample_mcpr_positions(path: str, max_bytes: int = 1572864) -> list[tu
                     c[1] += dz_s / 4096.0
                     _add(c[0], c[1])
         pos = p_end
+    _save_cached_mcpr_quick(path, pts)
     return pts
 
 
@@ -889,6 +931,8 @@ def build_multi_recording_area_timelapse(
     idle_speed: float = 30.0,
     away_mode: str = "fast_forward",   # "fast_forward" (no cuts, best for music), "none" (no cuts), or "cut"
     soft_ramp: bool = True,
+    progress_range: tuple[int, int] = (0, 1000),
+    progress_prefix: str = "",
     say: Callable[[str], None] = print,
 ) -> dict:
     """Build ONE unified Smart Building / Area Timelapse Flashback replay across 1+ recordings.
@@ -904,16 +948,64 @@ def build_multi_recording_area_timelapse(
     if not source_paths:
         raise ValueError("Select at least one recording (.zip or .mcpr).")
 
-    scans: list[dict] = []
-    all_scanned: list[dict] = []
-    for idx, p in enumerate(source_paths):
-        prog_mod.report(idx, max(1, len(source_paths) + 2),
-                        f"Scanning area presence ({idx + 1}/{len(source_paths)}): {os.path.basename(p)}…")
-        info = scan_recording_area_presence(
-            p, center_x, center_z, radius,
+    p_lo, p_hi = int(progress_range[0]), max(int(progress_range[0]) + 10, int(progress_range[1]))
+    p_span = p_hi - p_lo
+    pfx = f"{progress_prefix} · " if progress_prefix else ""
+
+    def _rep_overall(frac: float, msg: str) -> None:
+        val = p_lo + int(round(max(0.0, min(1.0, float(frac))) * p_span))
+        prog_mod.report(val, 1000, f"{pfx}{msg}")
+
+    # Phase 1/3 (0% -> 35%): Parallel cached scan of all candidate recordings!
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    n_src_all = max(1, len(source_paths))
+    pl_key = tuple(sorted(p.lower() for p in players)) if players else None
+
+    def _scan_one_cached(idx_s: int, p_s: str) -> tuple[int, dict, bool]:
+        prog_mod.check()
+        try:
+            st = os.stat(p_s)
+            ck = (os.path.abspath(p_s), st.st_size, int(st.st_mtime),
+                  round(center_x, 1), round(center_z, 1), round(radius, 1),
+                  round(min_gap_sec, 1), bool(adaptive_build_speed), pl_key)
+        except OSError:
+            ck = None
+        if ck is not None and ck in _AREA_SCAN_MEM_CACHE:
+            return idx_s, _AREA_SCAN_MEM_CACHE[ck], True
+        info_s = scan_recording_area_presence(
+            p_s, center_x, center_z, radius,
             players=players, min_gap_sec=min_gap_sec,
             detect_blocks=bool(adaptive_build_speed),
         )
+        if ck is not None:
+            if len(_AREA_SCAN_MEM_CACHE) > 256:
+                _AREA_SCAN_MEM_CACHE.clear()
+            _AREA_SCAN_MEM_CACHE[ck] = info_s
+        return idx_s, info_s, False
+
+    _rep_overall(0.01, f"Phase 1/3 · Scanning {len(source_paths)} recording(s) across CPU cores…")
+    scanned_by_idx: dict[int, dict] = {}
+    done_scan = 0
+    max_w = max(1, min(4, len(source_paths)))
+    with ThreadPoolExecutor(max_workers=max_w) as ex:
+        futs = [ex.submit(_scan_one_cached, idx, p) for idx, p in enumerate(source_paths)]
+        for fut in as_completed(futs):
+            prog_mod.check()
+            idx, info, was_c = fut.result()
+            scanned_by_idx[idx] = info
+            done_scan += 1
+            ctag = " (cached)" if was_c else ""
+            _rep_overall(
+                0.35 * (done_scan / float(n_src_all)),
+                f"Phase 1/3 · Scanned ({done_scan}/{len(source_paths)}){ctag}: {os.path.basename(source_paths[idx])}…",
+            )
+
+    scans: list[dict] = []
+    all_scanned: list[dict] = []
+    for idx in range(len(source_paths)):
+        info = scanned_by_idx[idx]
+        p = source_paths[idx]
         all_scanned.append(info)
         blk_txt = f", {info['blocks_placed']} blocks placed ({info['build_sec'] / 60:.1f}m building)" if adaptive_build_speed else ""
         say(f"  [{idx + 1}/{len(source_paths)}] {os.path.basename(p)}: "
@@ -957,14 +1049,25 @@ def build_multi_recording_area_timelapse(
         dst_zip = os.path.join(rdir, f"{safe_stem} (mcsm area {n}).zip")
         n += 1
 
-    prog_mod.report(len(source_paths), len(source_paths) + 2,
-                    f"Merging {len(active_paths)} active recording(s) into one seamless Flashback replay…")
+    # Trim each .mcpr conversion right after its last active tick (+6s pad) — 3x-5x faster & smaller replays!
+    trim_end_secs: list[float | None] = []
+    for s in scans:
+        if s["path"].lower().endswith(".mcpr") and s.get("active_ranges"):
+            last_t = max(b_t for _a_t, b_t in s["active_ranges"])
+            trim_end_secs.append(round(last_t / 20.0 + 6.0, 1))
+        else:
+            trim_end_secs.append(None)
+
+    _rep_overall(0.36, f"Phase 2/3 · Converting & merging {len(active_paths)} active recording(s)…")
     mres = m2f.merge_replays_to_flashback(
         active_paths, dst_zip,
         display_name=base_title,
         add_seam_markers=True,
         register_copy=True,
+        max_end_secs=trim_end_secs,
+        status_cb=lambda f, m: _rep_overall(0.36 + 0.56 * f, f"Phase 2/3 · {m}"),
     )
+    _rep_overall(0.93, "Phase 3/3 · Computing smooth timelapse spans & camera lock…")
     uid = mres["uuid"]
     total_ticks = int(mres["total_ticks"])
     part_offsets = mres.get("part_start_ticks") or [0]
@@ -1220,8 +1323,7 @@ def build_multi_recording_area_timelapse(
         pending_cam["cam_pitch"] = round(float(exact_cam[4]), 2)
     doc["pending_area_timelapse"] = pending_cam
     fbpanel.save_panel(flashback_dir, uid, doc)
-    prog_mod.report(len(source_paths) + 2, len(source_paths) + 2,
-                    f"Built Smart Area Timelapse: {os.path.basename(dst_zip)}")
+    _rep_overall(1.0, f"Built Smart Area Timelapse: {os.path.basename(dst_zip)}")
 
     return {
         "file": dst_zip,

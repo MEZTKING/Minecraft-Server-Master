@@ -1544,7 +1544,7 @@ def analyze_build_evolution(
         rd = by_bname.get(bnm)
         if not rd:
             continue
-        im = _render_region_patch_image(rd, cx, cz, span, dim_key=dim_key, out_size=180)
+        im = _render_region_patch_image(rd, cx, cz, span, dim_key=dim_key, out_size=480)
         if im is not None:
             outp = os.path.join(tdir, f"{sid}_evo_{tag}.png")
             im.save(outp, "PNG")
@@ -2310,10 +2310,9 @@ def build_chronological_timelapse_chapters(
         rs = ch.get("recs") or []
         if not rs:
             continue
-        prog_mod.report(
-            ci - 1, total_ch,
-            f"Building chapter {ci}/{total_ch}: {ch.get('span_label', '')} ({mv}, {len(rs)} rec)…",
-        )
+        ch_lo = int(round((ci - 1) * 1000.0 / float(max(1, total_ch))))
+        ch_hi = int(round(ci * 1000.0 / float(max(1, total_ch))))
+        ch_pfx = f"Part {ci}/{total_ch} ({ch.get('span_label', '')} · {mv})" if total_ch > 1 else ""
         try:
             fb_dir, inst_name = resolve_flashback_dir_for_version(mv)
             paths = [r["path"] for r in rs]
@@ -2341,6 +2340,8 @@ def build_chronological_timelapse_chapters(
                 idle_speed=idle_speed,
                 away_mode=away_mode,
                 soft_ramp=soft_ramp,
+                progress_range=(ch_lo, ch_hi),
+                progress_prefix=ch_pfx,
                 say=say,
             )
             res["instance"] = inst_name

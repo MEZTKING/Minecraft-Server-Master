@@ -6,6 +6,7 @@
   "client": [
     "ChestChristmasMixin",
     "DisplayAccessor",
+    "DistanceManagerCrashFixMixin",
     "TextDisplayAccessor",
     "GameRendererMixin",
     "GuiHudMixin",

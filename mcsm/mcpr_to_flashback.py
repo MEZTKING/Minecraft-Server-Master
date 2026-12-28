@@ -1051,7 +1051,9 @@ def merge_replays_to_flashback(
     add_seam_markers: bool = True,
     register_copy: bool = True,
     max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
+    max_end_secs: list[float | None] | None = None,
     progress: Callable[[int, int], None] | None = None,
+    status_cb: Callable[[float, str], None] | None = None,
 ) -> dict:
     """Combine 2+ consecutive Flashback ``.zip`` and/or ReplayMod ``.mcpr`` recordings into ONE
     seamless, uninterrupted multi-chunk Flashback ``.zip`` replay.
@@ -1105,6 +1107,90 @@ def merge_replays_to_flashback(
         cache_merger = _ChunkCacheMerger(stage)
 
         n_src = len(clean_sources)
+
+        def _emit_status(frac: float, msg: str) -> None:
+            if status_cb:
+                try:
+                    status_cb(max(0.0, min(1.0, float(frac))), msg)
+                except Exception:
+                    pass
+
+        # Pre-convert any .mcpr inputs in parallel (with a reusable temp disk cache so rebuilds are near-instant!)
+        import hashlib as _hashlib
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        mcpr_indices = [i for i, sp in enumerate(clean_sources) if sp.lower().endswith(".mcpr")]
+        work_zips: dict[int, str] = {i: sp for i, sp in enumerate(clean_sources)}
+        if mcpr_indices:
+            conv_cache_dir = os.path.join(tempfile.gettempdir(), "mcsm_fb_conv_cache")
+            os.makedirs(conv_cache_dir, exist_ok=True)
+            # Prune old cache files if > 40 cached zips so temp stays tidy
+            try:
+                cached_files = sorted(
+                    [os.path.join(conv_cache_dir, f) for f in os.listdir(conv_cache_dir) if f.endswith(".zip")],
+                    key=os.path.getmtime,
+                )
+                for old_f in cached_files[:-40]:
+                    try:
+                        os.remove(old_f)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+
+            def _convert_one(si_idx: int) -> tuple[int, str, bool]:
+                prog_mod.check()
+                sp = clean_sources[si_idx]
+                me_s = None
+                if max_end_secs and si_idx < len(max_end_secs) and max_end_secs[si_idx]:
+                    me_s = float(max_end_secs[si_idx])
+                try:
+                    st = os.stat(sp)
+                    me_tag = int(math.ceil(me_s / 10.0) * 10) if me_s else 0
+                    key_s = f"{os.path.abspath(sp)}|{st.st_size}|{int(st.st_mtime)}|{me_tag}|{max_chunk_bytes}"
+                    h = _hashlib.sha1(key_s.encode("utf-8", "ignore")).hexdigest()[:16]
+                    cached_zip = os.path.join(conv_cache_dir, f"mcpr_{h}.zip")
+                    if os.path.isfile(cached_zip) and os.path.getsize(cached_zip) > 256:
+                        return si_idx, cached_zip, True
+                except OSError:
+                    cached_zip = os.path.join(conv_tmp, f"src_{si_idx}.zip")
+                out_z = os.path.join(conv_tmp, f"src_{si_idx}.zip")
+                convert_mcpr_to_flashback(
+                    sp,
+                    out_z,
+                    display_name=os.path.splitext(os.path.basename(sp))[0],
+                    max_end_sec=me_s,
+                    max_chunk_bytes=max_chunk_bytes,
+                )
+                if cached_zip != out_z:
+                    try:
+                        shutil.copy2(out_z, cached_zip + ".tmp")
+                        os.replace(cached_zip + ".tmp", cached_zip)
+                        return si_idx, cached_zip, False
+                    except OSError:
+                        pass
+                return si_idx, out_z, False
+
+            n_mcpr = len(mcpr_indices)
+            done_mcpr = 0
+            _emit_status(0.02, f"Converting {n_mcpr} ReplayMod .mcpr file(s) across CPU cores…")
+            max_w = max(1, min(4, n_mcpr))
+            with ThreadPoolExecutor(max_workers=max_w) as ex:
+                futs = {ex.submit(_convert_one, si_idx): si_idx for si_idx in mcpr_indices}
+                for fut in as_completed(futs):
+                    prog_mod.check()
+                    si_idx, wz, was_cached = fut.result()
+                    work_zips[si_idx] = wz
+                    done_mcpr += 1
+                    tag = " (cached!)" if was_cached else ""
+                    _emit_status(
+                        0.65 * (done_mcpr / float(n_mcpr)),
+                        f"Converted .mcpr ({done_mcpr}/{n_mcpr}){tag}: {os.path.basename(clean_sources[si_idx])}…",
+                    )
+
+        merge_base = 0.65 if mcpr_indices else 0.0
+        merge_span = 0.25 if mcpr_indices else 0.85
+
         for si, src_path in enumerate(clean_sources):
             prog_mod.check()
             if progress:
@@ -1112,17 +1198,11 @@ def merge_replays_to_flashback(
                     progress(si, n_src)
                 except Exception:
                     pass
-
-            # Convert .mcpr inputs on the fly into a temporary multi-chunk Flashback zip
-            work_zip = src_path
-            if src_path.lower().endswith(".mcpr"):
-                work_zip = os.path.join(conv_tmp, f"src_{si}.zip")
-                convert_mcpr_to_flashback(
-                    src_path,
-                    work_zip,
-                    display_name=os.path.splitext(os.path.basename(src_path))[0],
-                    max_chunk_bytes=max_chunk_bytes,
-                )
+            _emit_status(
+                merge_base + merge_span * (si / float(max(1, n_src))),
+                f"Merging chunks ({si + 1}/{n_src}): {os.path.basename(src_path)}…",
+            )
+            work_zip = work_zips[si]
 
             with zipfile.ZipFile(work_zip, "r") as zin:
                 if "metadata.json" not in zin.namelist():
@@ -1225,6 +1305,7 @@ def merge_replays_to_flashback(
         with open(os.path.join(stage, "metadata.json"), "w", encoding="utf-8") as fh:
             json.dump(fb_meta, fh, indent=2)
 
+        _emit_status(0.92, f"Packing final Flashback replay ({out_chunk_idx} chunk(s))…")
         os.makedirs(os.path.dirname(dst_abs) or ".", exist_ok=True)
         part_zip = dst_abs + ".part"
         if os.path.exists(part_zip):
