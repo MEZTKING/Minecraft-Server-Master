@@ -7934,9 +7934,54 @@ class App(ttk.Frame):
             state["checked"] = set(bc.pick_milestone_recordings(recs, k))
             _render_rec_tree()
 
-        ttk.Button(rbar, text="⚡ Pick 5 Key Milestones", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 3))
-        ttk.Button(rbar, text="Pick 3", width=6, command=lambda: _pick_k(3)).pack(side="left", padx=(0, 2))
-        ttk.Button(rbar, text="Pick 8", width=6, command=lambda: _pick_k(8)).pack(side="left", padx=(0, 2))
+        def _find_at_base(k: int = 5) -> None:
+            _sync_from_controls()
+            recs = list(state["cur_recs"])
+            if not recs:
+                messagebox.showinfo(APP_NAME, "No recordings listed in this Year / MC Version.", parent=win)
+                return
+            b_snap = _copy.deepcopy(_cur_build())
+            inc_other = not bool(v_builder_only.get())
+
+            def job(_data):
+                return bc.find_sessions_at_base(recs, b_snap, target_count=k, include_other_players=inc_other)
+
+            def done(res):
+                if not win.winfo_exists():
+                    return
+                picked = res.get("picked_indices") or []
+                m_cnt = len(res.get("matching_indices") or [])
+                if picked:
+                    state["checked"] = set(picked)
+                    _render_rec_tree()
+                    if rtree.exists(str(picked[0])):
+                        rtree.see(str(picked[0]))
+                    messagebox.showinfo(
+                        APP_NAME,
+                        f"Found {m_cnt} recording(s) at '{b_snap['name']}' (out of {res['scanned']} scanned)!\n\n"
+                        f"Auto-selected {len(picked)} evenly spaced Start → End milestones guaranteed to have real footage at this base.",
+                        parent=win,
+                    )
+                else:
+                    cd = res.get("closest_dist")
+                    hint = (
+                        f"\nClosest player came was {cd:.0f} blocks away — try raising Radius to {int(round(cd / 10.0) * 10 + 20)} "
+                        f"or switching MC Version / Year!"
+                        if cd is not None else "\nTry switching MC Version / Year or unchecking 'Builder only'."
+                    )
+                    messagebox.showinfo(
+                        APP_NAME,
+                        f"No recording in this MC Version entered within {b_snap['radius']:.0f} blocks of "
+                        f"({b_snap['center_x']:.0f}, {b_snap['center_z']:.0f}).{hint}",
+                        parent=win,
+                    )
+
+            self._run(f"Finding sessions at {b_snap['name']} ({len(recs)} rec)…", job, done)
+
+        ttk.Button(rbar, text="🎯 Find At Base (5)", command=lambda: _find_at_base(5)).pack(side="left", padx=(0, 3))
+        ttk.Button(rbar, text="⚡ Pick 5", command=lambda: _pick_k(5)).pack(side="left", padx=(0, 2))
+        ttk.Button(rbar, text="3", width=3, command=lambda: _pick_k(3)).pack(side="left", padx=(0, 2))
+        ttk.Button(rbar, text="8", width=3, command=lambda: _pick_k(8)).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="All", width=4, command=lambda: (state.__setitem__("checked", set(range(len(state["cur_recs"])))), _render_rec_tree())).pack(side="left", padx=(0, 2))
         ttk.Button(rbar, text="None", width=5, command=lambda: (state.__setitem__("checked", set()), _render_rec_tree())).pack(side="left")
 

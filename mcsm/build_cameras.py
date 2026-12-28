@@ -490,12 +490,21 @@ def find_recordings_for_build(
         low = fpath.lower()
         if not (low.endswith(".zip") or low.endswith(".mcpr")):
             continue
+        # Skip broken/empty <= 1s Flashback .zip stubs (e.g. early buggy ServerReplay 26.1.2 files with total_ticks=1)
+        raw_meta = getattr(r, "raw_meta", None) or {}
+        if low.endswith(".zip") and raw_meta.get("total_ticks") is not None:
+            tt = int(raw_meta.get("total_ticks") or 0)
+            if tt <= 20:
+                continue
         mc_ver = str(getattr(r, "mc_version", "") or "").strip()
         if not mc_ver:
             mc_ver = "1.21.5" if low.endswith(".mcpr") else "unknown"
         start_dt = getattr(r, "start", None)
-        dur_ms = getattr(r, "duration_ms", None)
-        dur_sec = float(dur_ms) / 1000.0 if dur_ms else 0.0
+        if low.endswith(".zip") and raw_meta.get("total_ticks"):
+            dur_sec = float(int(raw_meta["total_ticks"])) / 20.0
+        else:
+            dur_ms = getattr(r, "duration_ms", None)
+            dur_sec = float(dur_ms) / 1000.0 if dur_ms else 0.0
         if dur_sec <= 0.0:
             end_dt = getattr(r, "end", None)
             if start_dt and end_dt:
@@ -584,6 +593,62 @@ def pick_milestone_recordings(recs: list[dict[str, Any]], count: int = 5) -> lis
             picked.append(idx)
             seen.add(idx)
     return sorted(picked)
+
+
+def find_sessions_at_base(
+    recs: list[dict[str, Any]],
+    build: dict[str, Any],
+    *,
+    target_count: int = 5,
+    include_other_players: bool = False,
+) -> dict[str, Any]:
+    """Quickly scan *recs* and pick evenly spaced Start -> End sessions guaranteed to be AT *build*."""
+    from . import progress as prog_mod
+    b = normalize_build(build)
+    cx, cz, rad = b["center_x"], b["center_z"], b["radius"]
+    players = {b["player"]} if (not include_other_players and b.get("player")) else None
+
+    matching: list[int] = []
+    dists: dict[int, float | None] = {}
+    n = len(recs)
+    for i, r in enumerate(recs):
+        prog_mod.check()
+        prog_mod.report(i, max(1, n), f"Checking base presence ({i + 1}/{n}): {r.get('filename', '')}…")
+        q = areatimelapse.quick_check_recording_at_base(r["path"], cx, cz, rad, players=players)
+        dists[i] = q.get("min_dist")
+        if q.get("at_base"):
+            matching.append(i)
+    prog_mod.report(n, max(1, n), f"Found {len(matching)} session(s) at {b['name']}")
+
+    # Pick target_count evenly spaced Start -> Middle -> End from matching sessions (preferring >= 10m)
+    picked: list[int] = []
+    if matching:
+        long_m = [i for i in matching if float(recs[i].get("duration_sec") or 0) >= 600.0]
+        pool = long_m if len(long_m) >= min(target_count, len(matching)) else matching
+        k = max(1, min(int(target_count), len(pool)))
+        if k == 1:
+            picked = [pool[len(pool) // 2]]
+        else:
+            seen: set[int] = set()
+            for j in range(k):
+                idx = pool[int(round(j * (len(pool) - 1) / float(k - 1)))]
+                if idx not in seen:
+                    picked.append(idx)
+                    seen.add(idx)
+            picked.sort()
+
+    closest_idx = min(
+        (i for i, d in dists.items() if d is not None),
+        key=lambda i: dists[i],  # type: ignore[arg-type]
+        default=None,
+    )
+    return {
+        "matching_indices": matching,
+        "picked_indices": picked,
+        "dists": dists,
+        "closest_dist": dists.get(closest_idx) if closest_idx is not None else None,
+        "scanned": n,
+    }
 
 
 def resolve_flashback_dir_for_version(mc_version: str) -> tuple[str, str]:

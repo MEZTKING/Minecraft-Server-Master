@@ -517,6 +517,8 @@ def scan_recording_area_presence(
     active_secs: list[int] = []
     players_seen: set[str] = set()
     ys: list[float] = []
+    closest_dist = float("inf")
+    closest_pos: tuple[float, float, float, str] | None = None
     for sec in sorted(samples.keys()):
         hit = False
         for nm, x, y, z in samples[sec]:
@@ -524,7 +526,11 @@ def scan_recording_area_presence(
                 continue
             dx = x - center_x
             dz = z - center_z
-            if dx * dx + dz * dz <= r2:
+            d2 = dx * dx + dz * dz
+            if d2 < closest_dist * closest_dist:
+                closest_dist = math.sqrt(d2)
+                closest_pos = (round(x, 1), round(y, 1), round(z, 1), nm)
+            if d2 <= r2:
                 hit = True
                 players_seen.add(nm)
                 ys.append(y)
@@ -583,6 +589,150 @@ def scan_recording_area_presence(
         "blocks_placed": int(sum(block_secs.values())),
         "players_seen": sorted(players_seen),
         "median_y": round(median_y, 1),
+        "closest_dist": round(closest_dist, 1) if closest_dist < float("inf") else None,
+        "closest_pos": closest_pos,
+    }
+
+
+def quick_check_recording_at_base(
+    path: str,
+    center_x: float,
+    center_z: float,
+    radius: float,
+    *,
+    players: set[str] | None = None,
+) -> dict:
+    """Fast check whether *path* contains player presence within *radius* of ``(center_x, center_z)``.
+
+    For Flashback ``.zip`` files, reads only each chunk's initial snapshot (``create_local_player``
+    and spawned player positions) — ~10-20x faster than decoding every tick!
+    """
+    r2 = float(radius) * float(radius)
+    pl_filter = {p.lower() for p in players} if players else None
+    closest_d2 = float("inf")
+    hits = 0
+
+    if path.lower().endswith(".mcpr"):
+        sc = scan_recording_area_presence(path, center_x, center_z, radius, players=players)
+        return {
+            "at_base": bool(sc["active_ranges"]),
+            "active_sec": float(sc.get("active_sec") or 0.0),
+            "min_dist": sc.get("closest_dist"),
+            "hits": len(sc["active_ranges"]),
+        }
+
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "metadata.json" not in zf.namelist():
+                return {"at_base": False, "active_sec": 0.0, "min_dist": None, "hits": 0}
+            meta = json.loads(zf.read("metadata.json"))
+            total_ticks = int(meta.get("total_ticks") or 0)
+            if total_ticks <= 20:
+                return {"at_base": False, "active_sec": 0.0, "min_dist": None, "hits": 0}
+            local_name = str(meta.get("mcsm_source_player") or (meta.get("arcade") or {}).get("name") or "")
+            if not local_name and "arcade_replay_meta.json" in zf.namelist():
+                try:
+                    local_name = str(json.loads(zf.read("arcade_replay_meta.json")).get("name") or "")
+                except Exception:
+                    pass
+            if not local_name:
+                m_dir = re.search(r"Recordings for_\s*([A-Za-z0-9_]+)", os.path.basename(os.path.dirname(path)))
+                if m_dir:
+                    local_name = m_dir.group(1)
+            local_ok = (pl_filter is None) or (local_name.lower() in pl_filter)
+
+            chunks_dict = meta.get("chunks") or {}
+            cnames = list(chunks_dict.keys()) or sorted(
+                [n for n in zf.namelist() if re.fullmatch(r"c\d+\.flashback", n)],
+                key=lambda n: int(n[1:-len(".flashback")]),
+            )
+            # Sample every chunk's snapshot + start of body (create_local_player sits in body on c0 and in snapshot on c1+)
+            for cname in cnames:
+                prog_mod.check()
+                if cname not in zf.namelist():
+                    continue
+                with zf.open(cname, "r") as fh:
+                    head = fh.read(327680)
+                raw = memoryview(head)
+                n = len(raw)
+                if n < 12:
+                    continue
+                pos = 4
+                n_act, pos = _rv(raw, pos)
+                pal: list[str] = []
+                for _ in range(n_act):
+                    slen, pos = _rv(raw, pos)
+                    if pos + slen > n:
+                        break
+                    pal.append(bytes(raw[pos:pos + slen]).decode("utf-8", "replace"))
+                    pos += slen
+                if pos + 4 > n:
+                    continue
+                snap_len = _U32(raw, pos)[0]
+                snap_start = pos + 4
+                snap_end = snap_start + snap_len
+                if snap_end > n:
+                    # Large snapshot (rare) — read full chunk header + 64KB of body
+                    try:
+                        with zf.open(cname, "r") as fh:
+                            head = fh.read(snap_end + 65536)
+                        raw = memoryview(head)
+                        n = len(raw)
+                    except Exception:
+                        continue
+                act_local = pal.index("flashback:action/create_local_player") if "flashback:action/create_local_player" in pal else -1
+                act_move = pal.index("flashback:action/move_entities") if "flashback:action/move_entities" in pal else -1
+                chunk_hit = False
+                for reg_start, reg_end in ((snap_start, min(n, snap_end)), (snap_end, min(n, snap_end + 98304))):
+                    p = reg_start
+                    while p + 5 <= reg_end:
+                        aid, p = _rv(raw, p)
+                        if p + 4 > reg_end:
+                            break
+                        alen = _U32(raw, p)[0]
+                        p += 4
+                        aend = p + alen
+                        if aend > reg_end:
+                            break
+                        if aid == act_local and alen >= 40 and local_ok:
+                            try:
+                                x, _y, z = _SYNC_XYZ(raw, p + 16)
+                                d2 = (x - center_x) ** 2 + (z - center_z) ** 2
+                                if d2 < closest_d2:
+                                    closest_d2 = d2
+                                if d2 <= r2:
+                                    chunk_hit = True
+                            except (struct.error, IndexError):
+                                pass
+                        elif aid == act_move and pl_filter is None:
+                            try:
+                                q = p
+                                lvl_cnt, q = _rv(raw, q)
+                                for _ in range(lvl_cnt):
+                                    lslen, q = _rv(raw, q)
+                                    q += lslen
+                                    ecnt, q = _rv(raw, q)
+                                    for _ in range(ecnt):
+                                        _eid, q = _rv(raw, q)
+                                        x, _y, z, *_rest = _FB_MOVE(raw, q)
+                                        q += 37
+                                        d2 = (x - center_x) ** 2 + (z - center_z) ** 2
+                                        if d2 < closest_d2:
+                                            closest_d2 = d2
+                                        if d2 <= r2:
+                                            chunk_hit = True
+                            except (struct.error, IndexError):
+                                pass
+                        p = aend
+                if chunk_hit:
+                    hits += 1
+    except Exception:
+        pass
+    return {
+        "at_base": hits > 0,
+        "active_sec": hits * 300.0,
+        "min_dist": round(math.sqrt(closest_d2), 1) if closest_d2 < float("inf") else None,
+        "hits": hits,
     }
 
 
@@ -669,6 +819,7 @@ def build_multi_recording_area_timelapse(
         raise ValueError("Select at least one recording (.zip or .mcpr).")
 
     scans: list[dict] = []
+    all_scanned: list[dict] = []
     for idx, p in enumerate(source_paths):
         prog_mod.report(idx, max(1, len(source_paths) + 2),
                         f"Scanning area presence ({idx + 1}/{len(source_paths)}): {os.path.basename(p)}…")
@@ -677,6 +828,7 @@ def build_multi_recording_area_timelapse(
             players=players, min_gap_sec=min_gap_sec,
             detect_blocks=bool(adaptive_build_speed),
         )
+        all_scanned.append(info)
         blk_txt = f", {info['blocks_placed']} blocks placed ({info['build_sec'] / 60:.1f}m building)" if adaptive_build_speed else ""
         say(f"  [{idx + 1}/{len(source_paths)}] {os.path.basename(p)}: "
             f"{info['active_sec'] / 60:.1f}m active ({len(info['active_ranges'])} window(s)), "
@@ -685,9 +837,26 @@ def build_multi_recording_area_timelapse(
             scans.append(info)
 
     if not scans:
+        empty_cnt = sum(1 for x in all_scanned if int(x.get("total_ticks") or 0) <= 20)
+        best = min(
+            (x for x in all_scanned if x.get("closest_dist") is not None),
+            key=lambda x: x["closest_dist"],
+            default=None,
+        )
+        hint_parts = []
+        if empty_cnt:
+            hint_parts.append(f"{empty_cnt} of the selected file(s) are empty 1-tick recordings.")
+        if best and best.get("closest_pos"):
+            bx, by, bz, bnm = best["closest_pos"]
+            hint_parts.append(
+                f"Closest {bnm} came was ({bx:.0f}, {by:.0f}, {bz:.0f}) — {best['closest_dist']:.0f} blocks away "
+                f"(try raising Radius to {int(math.ceil(best['closest_dist'] / 10.0) * 10 + 15)} or click '🎯 Find At Base')."
+            )
+        else:
+            hint_parts.append("Try clicking '🎯 Find At Base' to automatically pick recordings where the player was at this base!")
         raise ValueError(
             f"No player was found within {radius:.0f} blocks of ({center_x:.0f}, {center_z:.0f}) "
-            f"in any of the {len(source_paths)} selected recording(s). Try a larger radius or check X/Z."
+            f"in any of the {len(source_paths)} selected recording(s).\n\n" + " ".join(hint_parts)
         )
 
     active_paths = [s["path"] for s in scans]
