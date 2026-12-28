@@ -7790,15 +7790,17 @@ class App(ttk.Frame):
         cam_lf.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         cam_lf.columnconfigure(1, weight=1)
 
-        # Interactive Top-Down Architectural Camera Radar (2x supersampled anti-aliased graph)
+        # Interactive 2D Radar / 3D Isometric Terrain / Side-Profile Y-Axis Camera Canvas
         canvas_box = ttk.Frame(cam_lf)
         canvas_box.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
-        cam_cv = tk.Canvas(canvas_box, width=256, height=232, bg="#0c1322", highlightthickness=1,
+        cam_cv = tk.Canvas(canvas_box, width=264, height=232, bg="#0c1322", highlightthickness=1,
                            highlightbackground="#334155", cursor="crosshair")
         cam_cv.pack()
+        cv_mode_row = ttk.Frame(canvas_box)
+        cv_mode_row.pack(fill="x", pady=(3, 0))
         hud_var = tk.StringVar(value="Drag cyan camera dot to swing angle & distance")
         ttk.Label(canvas_box, textvariable=hud_var, font=("Segoe UI", 8),
-                  wraplength=256, justify="center").pack(pady=(4, 0))
+                  wraplength=264, justify="center").pack(pady=(3, 0))
 
         # Camera & Build Controls Grid
         ctrl = ttk.Frame(cam_lf)
@@ -7842,8 +7844,16 @@ class App(ttk.Frame):
             "drag_start": None,
             "drag_cur": None,
             "map_cache": {},   # build_id -> (PIL.Image, meta_dict)
+            "t3d_cache": {},   # build_id -> terrain_3d dict
             "snap_cache": {},  # build_id -> PIL.Image
             "evo_cache": {},   # build_id -> evo dict (Untouched -> Built backup diff)
+            "cv_view": "2d",   # "2d", "3d", or "side"
+            "v3d_yaw": 35.0,
+            "v3d_pitch": 28.0,
+            "v3d_zoom": 1.0,
+            "cv_handles": {},
+            "cv_drag": None,
+            "cv_rot": None,
             "render_seq": 0,
         }
 
@@ -8492,55 +8502,453 @@ class App(ttk.Frame):
         ttk.Button(tp_row, text="📋 /tp Cam", command=lambda: _copy_tp("cam")).pack(side="left", padx=(0, 3))
         ttk.Button(tp_row, text="📋 /tp Base", command=lambda: _copy_tp("base")).pack(side="left")
 
+        def _ensure_terrain_3d(b: dict, *, on_ready=None) -> dict | None:
+            bid = b["id"]
+            t3d = state["t3d_cache"].get(bid)
+            if t3d is not None:
+                return t3d
+            b_copy = _copy.deepcopy(b)
+
+            def _wk():
+                res = bc.sample_build_terrain_3d(world_dir, b_copy, grid_n=52)
+
+                def _ap():
+                    if not win.winfo_exists():
+                        return
+                    if res is not None:
+                        state["t3d_cache"][bid] = res
+                    if on_ready:
+                        on_ready(res)
+                    elif _cur_build()["id"] == bid and state["cv_view"] in ("3d", "side"):
+                        _draw_blueprint(_cur_build())
+
+                win.after(0, _ap)
+
+            threading.Thread(target=_wk, daemon=True).start()
+            return None
+
         def _draw_blueprint(b: dict) -> None:
             from PIL import ImageTk
             from . import charts
-            W, H = 256, 232
+            W, H = 264, 232
             cam_pose = bc.compute_camera_pose(b)
             cam_x, cam_y, cam_z, yaw, pitch = cam_pose
             dx = cam_x - float(b.get("center_x", 0.0))
             dz = cam_z - float(b.get("center_z", 0.0))
             dist = _math.hypot(dx, dz)
-            cached = state["map_cache"].get(b["id"])
-            t_img = cached[0] if (cached and cached[0] is not None) else None
-            t_span = float(cached[1].get("half_span") or 0) if (cached and cached[1]) else None
-            img = charts.render_camera_radar(
-                W, H, b, cam_pose,
-                dark=getattr(self, "dark_mode", False),
-                terrain_bg=t_img,
-                terrain_half_span=t_span,
-            )
+            vmode = state.get("cv_view", "2d")
+            if vmode == "3d":
+                t3d = _ensure_terrain_3d(b)
+                img, handles = charts.render_camera_3d_view(
+                    W, H, b, cam_pose, t3d,
+                    view_yaw_deg=state["v3d_yaw"],
+                    view_pitch_deg=state["v3d_pitch"],
+                    zoom=state["v3d_zoom"],
+                    dark=getattr(self, "dark_mode", False),
+                )
+                state["cv_handles"] = handles
+            elif vmode == "side":
+                t3d = _ensure_terrain_3d(b)
+                img, handles = charts.render_camera_side_profile(
+                    W, H, b, cam_pose, t3d,
+                    dark=getattr(self, "dark_mode", False),
+                )
+                state["cv_handles"] = handles
+            else:
+                cached = state["map_cache"].get(b["id"])
+                t_img = cached[0] if (cached and cached[0] is not None) else None
+                t_span = float(cached[1].get("half_span") or 0) if (cached and cached[1]) else None
+                img = charts.render_camera_radar(
+                    W, H, b, cam_pose,
+                    dark=getattr(self, "dark_mode", False),
+                    terrain_bg=t_img,
+                    terrain_half_span=t_span,
+                )
+                state["cv_handles"] = {}
             tk_img = ImageTk.PhotoImage(img)
             cam_cv.delete("all")
             cam_cv.create_image(0, 0, anchor="nw", image=tk_img)
             cam_cv._img = tk_img
             comp = bc.azimuth_to_compass(float(b.get("cam_azimuth_deg", 45.0)))
             tag = "Exact Pose" if b.get("use_exact_cam") else f"{comp} {float(b.get('cam_azimuth_deg', 0)):.0f}°"
-            hud_var.set(
-                f"{tag} · Camera ({cam_x:.0f}, {cam_y:.0f}, {cam_z:.0f})\n"
-                f"Yaw {yaw:.1f}° · Pitch {pitch:.1f}° · {dist:.0f} blocks away"
-            )
+            if vmode in ("3d", "side"):
+                hud_var.set(
+                    f"Cam Y={cam_y:.0f} (+{float(b.get('cam_height', 35)):.0f}) · Target Y={float(b.get('center_y', 70)):.0f}\n"
+                    f"Drag CAM ↑↓ = Height +Y · Drag Target ↑↓ = Center Y"
+                )
+            else:
+                hud_var.set(
+                    f"{tag} · Camera ({cam_x:.0f}, {cam_y:.0f}, {cam_z:.0f})\n"
+                    f"Yaw {yaw:.1f}° · Pitch {pitch:.1f}° · {dist:.0f} blocks away"
+                )
+
+        def _canvas_press(event) -> None:
+            if not builds:
+                return
+            vmode = state.get("cv_view", "2d")
+            if vmode == "2d":
+                state["cv_drag"] = ("2d", event.x, event.y, 0.0, 0.0)
+                _canvas_drag(event)
+                return
+            hnd = state.get("cv_handles") or {}
+            cpx = hnd.get("cam_px")
+            tpx = hnd.get("target_px")
+            dc = _math.hypot(event.x - cpx[0], event.y - cpx[1]) if cpx else 999.0
+            dt = _math.hypot(event.x - tpx[0], event.y - tpx[1]) if tpx else 999.0
+            if dt <= 24.0 and dt < dc:
+                state["cv_drag"] = ("target_y", event.x, event.y, float(_cur_build().get("center_y", 70.0)), 0.0)
+            else:
+                state["cv_drag"] = ("cam_y", event.x, event.y, float(v_height.get()), float(v_dist.get()))
 
         def _canvas_drag(event) -> None:
             if not builds:
                 return
             b = _cur_build()
-            W, H = 256, 232
-            mx, my = W / 2.0, H / 2.0
-            rad = max(15.0, float(b.get("radius", 65.0)))
-            max_world = max(rad * 1.38, float(b.get("cam_dist", 58.0)) * 1.28, 88.0)
-            scale = (min(W, H) * 0.42) / max_world
-            vx = (event.x - mx) / max(1e-6, scale)
-            vz = (event.y - my) / max(1e-6, scale)
-            az = (_math.degrees(_math.atan2(vx, vz))) % 360.0
-            dist = max(15.0, min(125.0, _math.hypot(vx, vz)))
-            v_exact.set(False)
-            v_az.set(round(az, 1))
-            v_dist.set(round(dist, 1))
-            _sync_from_controls()
+            vmode = state.get("cv_view", "2d")
+            if vmode == "2d":
+                W, H = 264, 232
+                mx, my = W / 2.0, H / 2.0
+                rad = max(15.0, float(b.get("radius", 65.0)))
+                max_world = max(rad * 1.38, float(b.get("cam_dist", 58.0)) * 1.28, 88.0)
+                scale = (min(W, H) * 0.42) / max_world
+                vx = (event.x - mx) / max(1e-6, scale)
+                vz = (event.y - my) / max(1e-6, scale)
+                az = (_math.degrees(_math.atan2(vx, vz))) % 360.0
+                dist = max(15.0, min(150.0, _math.hypot(vx, vz)))
+                v_exact.set(False)
+                v_az.set(round(az, 1))
+                v_dist.set(round(dist, 1))
+                _sync_from_controls()
+                return
 
-        cam_cv.bind("<Button-1>", _canvas_drag)
+            dg = state.get("cv_drag")
+            if not dg:
+                return
+            kind, sx0, sy0, val0, val1 = dg
+            hnd = state.get("cv_handles") or {}
+            v_exact.set(False)
+            if vmode == "side":
+                y_lo = float(hnd.get("y_lo", 40.0))
+                y_hi = float(hnd.get("y_hi", 160.0))
+                pad_t = float(hnd.get("pad_t", 24.0))
+                plot_h = max(20.0, float(hnd.get("plot_h", 160.0)))
+                y_at = y_lo + (1.0 - (event.y - pad_t) / plot_h) * (y_hi - y_lo)
+                if kind == "target_y":
+                    v_cy.set(f"{max(-60.0, min(260.0, y_at)):.0f}")
+                else:
+                    s_min = float(hnd.get("s_min", -60.0))
+                    s_max = float(hnd.get("s_max", 140.0))
+                    pad_l = float(hnd.get("pad_l", 42.0))
+                    plot_w = max(20.0, float(hnd.get("plot_w", 180.0)))
+                    s_at = s_max - ((event.x - pad_l) / plot_w) * (s_max - s_min)
+                    cy_cur = float(b.get("center_y", 70.0))
+                    v_height.set(round(max(5.0, min(160.0, y_at - cy_cur)), 1))
+                    v_dist.set(round(max(15.0, min(150.0, s_at)), 1))
+                _sync_from_controls()
+            elif vmode == "3d":
+                ppy = max(0.35, float(hnd.get("px_per_y", 1.2)))
+                dy_blk = (sy0 - event.y) / ppy
+                if kind == "target_y":
+                    v_cy.set(f"{max(-60.0, min(260.0, val0 + dy_blk)):.0f}")
+                else:
+                    v_height.set(round(max(5.0, min(160.0, val0 + dy_blk)), 1))
+                _sync_from_controls()
+
+        def _canvas_rpress(event) -> None:
+            state["cv_rot"] = (event.x, event.y, state["v3d_yaw"], state["v3d_pitch"])
+
+        def _canvas_rdrag(event) -> None:
+            rot = state.get("cv_rot")
+            if not rot or state.get("cv_view") != "3d":
+                return
+            state["v3d_yaw"] = (rot[2] + (event.x - rot[0]) * 0.75) % 360.0
+            state["v3d_pitch"] = max(8.0, min(78.0, rot[3] + (event.y - rot[1]) * 0.45))
+            _draw_blueprint(_cur_build())
+
+        def _canvas_wheel(event) -> None:
+            if state.get("cv_view") == "3d":
+                state["v3d_zoom"] = max(0.5, min(2.4, state["v3d_zoom"] * (1.14 if event.delta > 0 else 0.88)))
+                _draw_blueprint(_cur_build())
+
+        cam_cv.bind("<ButtonPress-1>", _canvas_press)
         cam_cv.bind("<B1-Motion>", _canvas_drag)
+        cam_cv.bind("<ButtonRelease-1>", lambda _e: state.__setitem__("cv_drag", None))
+        cam_cv.bind("<ButtonPress-3>", _canvas_rpress)
+        cam_cv.bind("<B3-Motion>", _canvas_rdrag)
+        cam_cv.bind("<ButtonRelease-3>", lambda _e: state.__setitem__("cv_rot", None))
+        cam_cv.bind("<MouseWheel>", _canvas_wheel)
+
+        def _set_cv_view(vm: str) -> None:
+            state["cv_view"] = vm
+            if builds:
+                _draw_blueprint(_cur_build())
+
+        def _open_big_3d_studio(b_initial: dict | None = None, on_apply=None, parent_w=None) -> None:
+            from PIL import ImageTk
+            from . import charts
+            _sync_from_controls()
+            b_work = _copy.deepcopy(b_initial if b_initial is not None else _cur_build())
+
+            bw = tk.Toplevel(parent_w or win)
+            bw.withdraw()
+            bw.title(f"🧊 3D Terrain & Y-Axis Camera Studio — {b_work['name']}")
+            bw.geometry("1120x700")
+            bw.minsize(920, 600)
+            bw.transient(parent_w or win)
+
+            bf = ttk.Frame(bw, padding=10)
+            bf.pack(fill="both", expand=True)
+            bf.columnconfigure(0, weight=1)
+            bf.rowconfigure(1, weight=1)
+
+            bhdr = ttk.Frame(bf)
+            bhdr.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+            ttk.Label(
+                bhdr,
+                text="Left-drag Cyan CAM ↑↓ = Height +Y (←→ = Distance)   ·   Left-drag Amber Target ↑↓ = Center Y   ·   Right-drag Left View = Orbit 3D",
+                font=("Segoe UI", 9, "bold"),
+                foreground="#38bdf8" if getattr(self, "dark_mode", False) else "#1d4ed8",
+            ).pack(side="left", fill="x", expand=True)
+            bfs_b = ttk.Button(bhdr, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(bw))
+            bfs_b.pack(side="right")
+            bw._mcsm_fs_btn = bfs_b
+
+            # Two large side-by-side interactive canvases: 3D Isometric Terrain (left) + Side-Profile Y Sightline (right)
+            views_f = ttk.Frame(bf)
+            views_f.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+            views_f.columnconfigure(0, weight=11)
+            views_f.columnconfigure(1, weight=9)
+            views_f.rowconfigure(0, weight=1)
+
+            c3d = tk.Canvas(views_f, width=560, height=480, bg="#09101d",
+                            highlightthickness=1, highlightbackground="#334155", cursor="crosshair")
+            c3d.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+            cside = tk.Canvas(views_f, width=460, height=480, bg="#09101d",
+                              highlightthickness=1, highlightbackground="#334155", cursor="crosshair")
+            cside.grid(row=0, column=1, sticky="nsew")
+
+            s3d = {
+                "t3d": state["t3d_cache"].get(b_work["id"]),
+                "vyaw": float(state["v3d_yaw"]),
+                "vpitch": float(state["v3d_pitch"]),
+                "zoom": 1.05,
+                "h3d": {},
+                "hside": {},
+                "drag3d": None,
+                "rot3d": None,
+                "dragside": None,
+                "tk3d": None,
+                "tkside": None,
+            }
+
+            bv_cy = tk.DoubleVar(value=float(b_work["center_y"]))
+            bv_h = tk.DoubleVar(value=float(b_work["cam_height"]))
+            bv_dist = tk.DoubleVar(value=float(b_work["cam_dist"]))
+            bv_az = tk.DoubleVar(value=float(b_work["cam_azimuth_deg"]))
+            bv_orb = tk.DoubleVar(value=s3d["vyaw"])
+            bv_style = tk.StringVar(value=cam_style_lbl_by_key.get(b_work["cam_mode"], cam_style_lbl_by_key["fixed"]))
+            bv_info = tk.StringVar(value="")
+
+            def _redraw_both() -> None:
+                b_work["center_y"] = round(float(bv_cy.get()), 1)
+                b_work["cam_height"] = round(float(bv_h.get()), 1)
+                b_work["cam_dist"] = round(float(bv_dist.get()), 1)
+                b_work["cam_azimuth_deg"] = round(float(bv_az.get()) % 360.0, 1)
+                b_work["cam_mode"] = cam_style_key_by_lbl.get(bv_style.get(), "fixed")
+                b_work["use_exact_cam"] = False
+                pose = bc.compute_camera_pose(b_work)
+                w1 = max(360, c3d.winfo_width() or 560)
+                h1 = max(320, c3d.winfo_height() or 480)
+                im1, hnd1 = charts.render_camera_3d_view(
+                    w1, h1, b_work, pose, s3d["t3d"],
+                    view_yaw_deg=s3d["vyaw"], view_pitch_deg=s3d["vpitch"], zoom=s3d["zoom"],
+                    dark=getattr(self, "dark_mode", False),
+                )
+                s3d["h3d"] = hnd1
+                s3d["tk3d"] = ImageTk.PhotoImage(im1)
+                c3d.delete("all")
+                c3d.create_image(0, 0, anchor="nw", image=s3d["tk3d"])
+
+                w2 = max(320, cside.winfo_width() or 460)
+                h2 = max(320, cside.winfo_height() or 480)
+                im2, hnd2 = charts.render_camera_side_profile(
+                    w2, h2, b_work, pose, s3d["t3d"],
+                    dark=getattr(self, "dark_mode", False),
+                )
+                s3d["hside"] = hnd2
+                s3d["tkside"] = ImageTk.PhotoImage(im2)
+                cside.delete("all")
+                cside.create_image(0, 0, anchor="nw", image=s3d["tkside"])
+
+                bv_info.set(
+                    f"Target ({b_work['center_x']:.0f}, Y={b_work['center_y']:.0f}, {b_work['center_z']:.0f})   ·   "
+                    f"Camera ({pose[0]:.0f}, Y={pose[1]:.0f} [+{b_work['cam_height']:.0f}], {pose[2]:.0f})   ·   "
+                    f"Dist {b_work['cam_dist']:.0f}b · Az {b_work['cam_azimuth_deg']:.0f}° ({bc.azimuth_to_compass(b_work['cam_azimuth_deg'])}) · Pitch {pose[4]:.1f}°"
+                )
+
+            # 3D Canvas interactions
+            def _c3d_press(ev) -> None:
+                cpx = s3d["h3d"].get("cam_px")
+                tpx = s3d["h3d"].get("target_px")
+                dc = _math.hypot(ev.x - cpx[0], ev.y - cpx[1]) if cpx else 999.0
+                dt = _math.hypot(ev.x - tpx[0], ev.y - tpx[1]) if tpx else 999.0
+                if dt <= 28.0 and dt < dc:
+                    s3d["drag3d"] = ("target", ev.x, ev.y, float(bv_cy.get()), 0.0)
+                else:
+                    s3d["drag3d"] = ("cam", ev.x, ev.y, float(bv_h.get()), float(bv_dist.get()))
+
+            def _c3d_drag(ev) -> None:
+                dg = s3d.get("drag3d")
+                if not dg:
+                    return
+                kind, x0, y0, v0, v1 = dg
+                ppy = max(0.35, float(s3d["h3d"].get("px_per_y", 2.0)))
+                dy_b = (y0 - ev.y) / ppy
+                if kind == "target":
+                    bv_cy.set(round(max(-60.0, min(260.0, v0 + dy_b)), 1))
+                else:
+                    bv_h.set(round(max(5.0, min(160.0, v0 + dy_b)), 1))
+                _redraw_both()
+
+            def _c3d_rpress(ev) -> None:
+                s3d["rot3d"] = (ev.x, ev.y, s3d["vyaw"], s3d["vpitch"])
+
+            def _c3d_rdrag(ev) -> None:
+                rt = s3d.get("rot3d")
+                if not rt:
+                    return
+                s3d["vyaw"] = (rt[2] + (ev.x - rt[0]) * 0.6) % 360.0
+                s3d["vpitch"] = max(8.0, min(78.0, rt[3] + (ev.y - rt[1]) * 0.35))
+                bv_orb.set(round(s3d["vyaw"], 1))
+                _redraw_both()
+
+            def _c3d_wheel(ev) -> None:
+                s3d["zoom"] = max(0.45, min(2.6, s3d["zoom"] * (1.14 if ev.delta > 0 else 0.88)))
+                _redraw_both()
+
+            c3d.bind("<ButtonPress-1>", _c3d_press)
+            c3d.bind("<B1-Motion>", _c3d_drag)
+            c3d.bind("<ButtonRelease-1>", lambda _e: s3d.__setitem__("drag3d", None))
+            c3d.bind("<ButtonPress-3>", _c3d_rpress)
+            c3d.bind("<B3-Motion>", _c3d_rdrag)
+            c3d.bind("<ButtonRelease-3>", lambda _e: s3d.__setitem__("rot3d", None))
+            c3d.bind("<MouseWheel>", _c3d_wheel)
+            c3d.bind("<Configure>", lambda _e: _redraw_both())
+
+            # Side Profile Y-Axis interactions
+            def _cs_press(ev) -> None:
+                cpx = s3d["hside"].get("cam_px")
+                tpx = s3d["hside"].get("target_px")
+                dc = _math.hypot(ev.x - cpx[0], ev.y - cpx[1]) if cpx else 999.0
+                dt = _math.hypot(ev.x - tpx[0], ev.y - tpx[1]) if tpx else 999.0
+                s3d["dragside"] = "target" if (dt <= 28.0 and dt < dc) else "cam"
+                _cs_drag(ev)
+
+            def _cs_drag(ev) -> None:
+                kind = s3d.get("dragside")
+                if not kind:
+                    return
+                hnd = s3d["hside"]
+                y_lo = float(hnd.get("y_lo", 40.0))
+                y_hi = float(hnd.get("y_hi", 160.0))
+                pad_t = float(hnd.get("pad_t", 24.0))
+                plot_h = max(20.0, float(hnd.get("plot_h", 400.0)))
+                y_at = y_lo + (1.0 - (ev.y - pad_t) / plot_h) * (y_hi - y_lo)
+                if kind == "target":
+                    bv_cy.set(round(max(-60.0, min(260.0, y_at)), 1))
+                else:
+                    s_min = float(hnd.get("s_min", -60.0))
+                    s_max = float(hnd.get("s_max", 140.0))
+                    pad_l = float(hnd.get("pad_l", 42.0))
+                    plot_w = max(20.0, float(hnd.get("plot_w", 380.0)))
+                    s_at = s_max - ((ev.x - pad_l) / plot_w) * (s_max - s_min)
+                    bv_h.set(round(max(5.0, min(160.0, y_at - float(bv_cy.get()))), 1))
+                    bv_dist.set(round(max(15.0, min(150.0, s_at)), 1))
+                _redraw_both()
+
+            cside.bind("<ButtonPress-1>", _cs_press)
+            cside.bind("<B1-Motion>", _cs_drag)
+            cside.bind("<ButtonRelease-1>", lambda _e: s3d.__setitem__("dragside", None))
+            cside.bind("<Configure>", lambda _e: _redraw_both())
+
+            # Controls Grid
+            bctrl = ttk.LabelFrame(bf, text="Exact Y-Axis & Camera Controls", padding=8)
+            bctrl.grid(row=2, column=0, sticky="ew")
+            for ci_c in (1, 3, 5):
+                bctrl.columnconfigure(ci_c, weight=1)
+
+            ttk.Label(bctrl, text="Camera Height +Y:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(bctrl, from_=5, to=160, variable=bv_h, orient="horizontal",
+                      command=lambda _v: _redraw_both()).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=2)
+            ttk.Label(bctrl, text="Target Center Y:").grid(row=0, column=2, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(bctrl, from_=-40, to=240, variable=bv_cy, orient="horizontal",
+                      command=lambda _v: _redraw_both()).grid(row=0, column=3, sticky="ew", padx=(0, 10), pady=2)
+            ttk.Label(bctrl, text="Distance:").grid(row=0, column=4, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(bctrl, from_=15, to=150, variable=bv_dist, orient="horizontal",
+                      command=lambda _v: _redraw_both()).grid(row=0, column=5, sticky="ew", pady=2)
+
+            ttk.Label(bctrl, text="Camera Angle (°):").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(bctrl, from_=0, to=359, variable=bv_az, orient="horizontal",
+                      command=lambda _v: _redraw_both()).grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=2)
+            ttk.Label(bctrl, text="3D View Spin (°):").grid(row=1, column=2, sticky="w", padx=(0, 4), pady=2)
+            ttk.Scale(bctrl, from_=0, to=359, variable=bv_orb, orient="horizontal",
+                      command=lambda _v: (s3d.__setitem__("vyaw", float(bv_orb.get())), _redraw_both())).grid(
+                row=1, column=3, sticky="ew", padx=(0, 10), pady=2)
+            ttk.Label(bctrl, text="Style:").grid(row=1, column=4, sticky="w", padx=(0, 4), pady=2)
+            bst_cb = ttk.Combobox(bctrl, textvariable=bv_style, state="readonly", values=[lbl for _, lbl in bc.CAMERA_STYLES])
+            bst_cb.grid(row=1, column=5, sticky="ew", pady=2)
+            bst_cb.bind("<<ComboboxSelected>>", lambda _e: _redraw_both())
+
+            bot_row = ttk.Frame(bctrl)
+            bot_row.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(6, 0))
+            ttk.Label(bot_row, textvariable=bv_info, font=("Consolas", 8)).pack(side="left", fill="x", expand=True)
+
+            def _apply_3d() -> None:
+                state["v3d_yaw"] = s3d["vyaw"]
+                state["v3d_pitch"] = s3d["vpitch"]
+                if on_apply:
+                    on_apply(b_work)
+                else:
+                    state["loading"] = True
+                    v_exact.set(False)
+                    v_cy.set(f"{b_work['center_y']:.0f}")
+                    v_height.set(round(float(b_work["cam_height"]), 1))
+                    v_dist.set(round(float(b_work["cam_dist"]), 1))
+                    v_az.set(round(float(b_work["cam_azimuth_deg"]), 1))
+                    v_mode.set(b_work["cam_mode"])
+                    v_mode_lbl.set(cam_style_lbl_by_key.get(b_work["cam_mode"], cam_style_lbl_by_key["fixed"]))
+                    state["loading"] = False
+                    _sync_from_controls()
+                    _persist()
+                bw.destroy()
+
+            ttk.Button(bot_row, text="Cancel", command=bw.destroy).pack(side="right", padx=(6, 0))
+            ttk.Button(bot_row, text="💾 Apply Y-Axis & Camera Angle", command=_apply_3d).pack(side="right")
+
+            self._style_toplevel(bw)
+            bw.deiconify()
+            if s3d["t3d"] is None:
+                def _load_t3d():
+                    res = bc.sample_build_terrain_3d(world_dir, b_work, grid_n=56)
+
+                    def _set():
+                        if not bw.winfo_exists():
+                            return
+                        s3d["t3d"] = res
+                        if res is not None:
+                            state["t3d_cache"][b_work["id"]] = res
+                        _redraw_both()
+
+                    bw.after(0, _set)
+
+                threading.Thread(target=_load_t3d, daemon=True).start()
+            bw.after(30, _redraw_both)
+
+        ttk.Button(cv_mode_row, text="🗺 2D", width=5, command=lambda: _set_cv_view("2d")).pack(side="left", padx=(0, 2))
+        ttk.Button(cv_mode_row, text="🧊 3D", width=5, command=lambda: _set_cv_view("3d")).pack(side="left", padx=(0, 2))
+        ttk.Button(cv_mode_row, text="📐 Side Y", width=8, command=lambda: _set_cv_view("side")).pack(side="left", padx=(0, 2))
+        ttk.Button(cv_mode_row, text="🧊 Big 3D", command=lambda: _open_big_3d_studio()).pack(side="right")
 
         def _persist() -> None:
             if world_dir and os.path.isdir(world_dir):
@@ -9686,9 +10094,26 @@ class App(ttk.Frame):
             m_st_cb = ttk.Combobox(cf, textvariable=mv_style, state="readonly", values=[lbl for _, lbl in bc.CAMERA_STYLES])
             m_st_cb.grid(row=3, column=1, sticky="ew", pady=2)
             ttk.Label(cf, text="Pan / Orbit Arc (°):").grid(row=4, column=0, sticky="w", padx=(0, 4), pady=2)
-            m_arc_ent = ttk.Entry(cf, textvariable=mv_arc, width=8)
-            m_arc_ent.grid(row=4, column=1, sticky="w", pady=2)
+            m_arc_row = ttk.Frame(cf)
+            m_arc_row.grid(row=4, column=1, sticky="ew", pady=2)
+            m_arc_ent = ttk.Entry(m_arc_row, textvariable=mv_arc, width=7)
+            m_arc_ent.pack(side="left", padx=(0, 6))
             m_arc_ent.bind("<FocusOut>", lambda _e: _on_map_ctrl())
+
+            def _open_map_3d() -> None:
+                b_tmp = _make_map_build_dict(as_new=False)
+
+                def _apply_from_3d(b_new: dict) -> None:
+                    mstate["area_y"] = float(b_new["center_y"])
+                    mv_h.set(round(float(b_new["cam_height"]), 1))
+                    mv_dist.set(round(float(b_new["cam_dist"]), 1))
+                    mv_az.set(round(float(b_new["cam_azimuth_deg"]), 1))
+                    mv_style.set(cam_style_lbl_by_key.get(b_new["cam_mode"], cam_style_lbl_by_key["fixed"]))
+                    _on_map_ctrl()
+
+                _open_big_3d_studio(b_initial=b_tmp, on_apply=_apply_from_3d, parent_w=mw)
+
+            ttk.Button(m_arc_row, text="🧊 3D / Y-Axis View…", command=_open_map_3d).pack(side="right")
             ttk.Label(cf, textvariable=mv_cam_txt, font=("Consolas", 8)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(3, 0))
 
             def _on_m_style(_e=None) -> None:

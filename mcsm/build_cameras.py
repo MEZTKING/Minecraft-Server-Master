@@ -1787,6 +1787,107 @@ def discover_untouched_to_built_sites(
 
 _REGION_TILE_CACHE: dict[tuple[str, int], Any] = {}
 _REGION_TILE_CACHE_MAX = 180
+_TERRAIN_3D_CACHE: dict[tuple, dict[str, Any]] = {}
+
+
+def sample_build_terrain_3d(
+    world_dir: str | None,
+    build: dict[str, Any],
+    *,
+    grid_n: int = 52,
+    half_span: float | None = None,
+) -> dict[str, Any] | None:
+    """Fast cached ``grid_n x grid_n`` 3D Minecraft terrain height + colour grid around *build*.
+
+    Used by the interactive **3D Isometric Camera View** and **Side-Profile Y-Axis Sightline**
+    so you can literally see hills, cliffs & buildings in 3D and drag Camera +Y / Center Y cleanly!
+    """
+    b = normalize_build(build)
+    cx = float(b["center_x"])
+    cz = float(b["center_z"])
+    dim_key, _dl, _ds = normalize_dimension(b.get("dimension"))
+    span = float(
+        half_span
+        if half_span is not None
+        else max(90.0, min(190.0, max(float(b["radius"]) * 1.35, float(b["cam_dist"]) * 1.32)))
+    )
+    backups = list_world_backups(world_dir, dim_key)
+    if not backups:
+        return None
+    chosen_bn, chosen_rd = backups[-1]
+    ck = (chosen_rd, int(round(cx / 8.0)), int(round(cz / 8.0)), int(round(span / 8.0)), int(grid_n))
+    cached = _TERRAIN_3D_CACHE.get(ck)
+    if cached is not None:
+        return cached
+
+    step = 2 if span <= 150.0 else 4
+    n = max(24, min(72, int(grid_n)))
+    min_bx = cx - span
+    min_bz = cz - span
+    cell_w = (span * 2.0) / float(n - 1)
+    heights: list[list[float | None]] = [[None] * n for _ in range(n)]
+    colours: list[list[tuple[int, int, int]]] = [[(30, 41, 59)] * n for _ in range(n)]
+    nodata = terr_mod.Tile.NO_DATA
+    y_min = 9999.0
+    y_max = -9999.0
+
+    # Gather needed region tiles once via shared cache
+    tiles: dict[tuple[int, int], Any] = {}
+    rx0 = math.floor(min_bx / 512.0)
+    rx1 = math.floor((cx + span) / 512.0)
+    rz0 = math.floor(min_bz / 512.0)
+    rz1 = math.floor((cz + span) / 512.0)
+    for rx in range(rx0, rx1 + 1):
+        for rz in range(rz0, rz1 + 1):
+            mca = os.path.join(chosen_rd, f"r.{rx}.{rz}.mca")
+            if os.path.isfile(mca):
+                t = _get_cached_region_surface(mca, step)
+                if t is not None:
+                    tiles[(rx, rz)] = t
+    if not tiles:
+        return None
+
+    for iz in range(n):
+        wz = min_bz + iz * cell_w
+        rz = math.floor(wz / 512.0)
+        lz_tile = int((wz - rz * 512.0) / step)
+        for ix in range(n):
+            wx = min_bx + ix * cell_w
+            rx = math.floor(wx / 512.0)
+            t = tiles.get((rx, rz))
+            if t is None:
+                continue
+            lx_tile = int((wx - rx * 512.0) / step)
+            if 0 <= lx_tile < t.size and 0 <= lz_tile < t.size:
+                idx = lz_tile * t.size + lx_tile
+                h = t.heights[idx]
+                if h != nodata:
+                    hf = float(h)
+                    heights[iz][ix] = hf
+                    if hf < y_min:
+                        y_min = hf
+                    if hf > y_max:
+                        y_max = hf
+                    o3 = idx * 3
+                    colours[iz][ix] = (int(t.colours[o3]), int(t.colours[o3 + 1]), int(t.colours[o3 + 2]))
+
+    if y_min > y_max:
+        return None
+    res = {
+        "cx": cx,
+        "cz": cz,
+        "half_span": span,
+        "n": n,
+        "heights": heights,
+        "colours": colours,
+        "min_y": y_min,
+        "max_y": y_max,
+        "backup": chosen_bn,
+    }
+    if len(_TERRAIN_3D_CACHE) > 24:
+        _TERRAIN_3D_CACHE.clear()
+    _TERRAIN_3D_CACHE[ck] = res
+    return res
 
 
 def _get_cached_region_surface(mca_path: str, step: int):

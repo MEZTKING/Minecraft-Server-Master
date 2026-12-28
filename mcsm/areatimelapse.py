@@ -713,6 +713,59 @@ def _quick_sample_mcpr_positions(path: str, max_bytes: int = 1572864) -> list[tu
     return pts
 
 
+def _load_cached_mcpr_full_cells(path: str) -> list[tuple[float, float]] | None:
+    import hashlib as _hl
+    try:
+        st = os.stat(path)
+        key = _hl.sha1(f"f2|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        cp = os.path.join(_scan_cache_dir(), f"f_{key}.json")
+        if os.path.isfile(cp):
+            with open(cp, "r", encoding="utf-8") as fh:
+                arr = json.load(fh)
+            if isinstance(arr, list):
+                return [(float(p[0]), float(p[1])) for p in arr if len(p) >= 2]
+    except Exception:
+        pass
+    return None
+
+
+def _save_cached_mcpr_full_cells(path: str, pts: list[tuple[float, float]]) -> None:
+    import hashlib as _hl
+    try:
+        st = os.stat(path)
+        key = _hl.sha1(f"f2|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        cp = os.path.join(_scan_cache_dir(), f"f_{key}.json")
+        with open(cp, "w", encoding="utf-8") as fh:
+            json.dump(pts, fh)
+    except Exception:
+        pass
+
+
+def _full_sample_mcpr_cells_cached(path: str) -> list[tuple[float, float]]:
+    """Disk-cached full-recording 24-block waypoint cells for a ``.mcpr`` file.
+
+    Catches players who spawned elsewhere (e.g. an outpost 160b away) and walked to the build
+    later in the session — runs once per file and takes ~1ms forever after!
+    """
+    cached = _load_cached_mcpr_full_cells(path)
+    if cached is not None:
+        return cached
+    pts: list[tuple[float, float]] = []
+    seen: set[tuple[int, int]] = set()
+    try:
+        sampled = _sample_mcpr_positions(path, sample_every_sec=4)
+        for _sec, plist in (sampled.get("samples") or {}).items():
+            for _nm, x, _y, z in plist:
+                ck = (int(x) // 24, int(z) // 24)
+                if ck not in seen:
+                    seen.add(ck)
+                    pts.append((round(x, 1), round(z, 1)))
+    except Exception:
+        pts = _quick_sample_mcpr_positions(path)
+    _save_cached_mcpr_full_cells(path, pts)
+    return pts
+
+
 def quick_check_recording_at_base(
     path: str,
     center_x: float,
@@ -720,12 +773,14 @@ def quick_check_recording_at_base(
     radius: float,
     *,
     players: set[str] | None = None,
+    deep_mcpr_nearby_dist: float = 750.0,
 ) -> dict:
     """Fast check whether *path* contains player presence within *radius* of ``(center_x, center_z)``.
 
     For Flashback ``.zip`` files, reads only each chunk's initial snapshot (``create_local_player``
-    and spawned player positions); for ``.mcpr``, samples the initial 1.5 MB of ``recording.tmcpr``
-    (~3ms/file instead of decompressing 100+ MB!).
+    and spawned player positions); for ``.mcpr``, samples the initial 1.5 MB (~3ms) and, if the
+    player started within *deep_mcpr_nearby_dist* blocks (or cached), checks full-session waypoints
+    so walking to a base mid-session is NEVER missed!
     """
     r2 = float(radius) * float(radius)
     pl_filter = {p.lower() for p in players} if players else None
@@ -733,7 +788,15 @@ def quick_check_recording_at_base(
     hits = 0
 
     if path.lower().endswith(".mcpr"):
-        pts = _quick_sample_mcpr_positions(path)
+        # If full-session cells are already cached on disk, use them immediately (~1ms)!
+        pts = _load_cached_mcpr_full_cells(path)
+        if pts is None:
+            pts = _quick_sample_mcpr_positions(path)
+            near_d2 = min(((px - center_x) ** 2 + (pz - center_z) ** 2 for px, pz in pts), default=float("inf"))
+            # If not already inside radius, but player started nearby (e.g. nearby outpost/spawn),
+            # run the cached full-file waypoint scan so mid-session visits are caught!
+            if near_d2 > r2 and (near_d2 <= (float(radius) + deep_mcpr_nearby_dist) ** 2 or not pts):
+                pts = _full_sample_mcpr_cells_cached(path)
         for px, pz in pts:
             d2 = (px - center_x) ** 2 + (pz - center_z) ** 2
             if d2 < closest_d2:

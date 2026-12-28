@@ -250,6 +250,377 @@ def render_camera_radar(
     return img.resize((width, height), Image.Resampling.LANCZOS)
 
 
+# ── 1B. Interactive 3D Isometric Terrain View & Side-Profile Y-Axis Sightline ──
+
+def _sample_t3d_height(terrain_3d: dict[str, Any] | None, wx: float, wz: float) -> tuple[float | None, tuple[int, int, int]]:
+    if not terrain_3d:
+        return None, (70, 100, 70)
+    cx = float(terrain_3d["cx"])
+    cz = float(terrain_3d["cz"])
+    span = float(terrain_3d["half_span"])
+    n = int(terrain_3d["n"])
+    fx = (wx - (cx - span)) / max(1e-6, span * 2.0) * (n - 1)
+    fz = (wz - (cz - span)) / max(1e-6, span * 2.0) * (n - 1)
+    ix = int(round(fx))
+    iz = int(round(fz))
+    if 0 <= ix < n and 0 <= iz < n:
+        return terrain_3d["heights"][iz][ix], terrain_3d["colours"][iz][ix]
+    return None, (70, 100, 70)
+
+
+def render_camera_3d_view(
+    width: int,
+    height: int,
+    build: dict[str, Any],
+    cam_pose: tuple[float, float, float, float, float],
+    terrain_3d: dict[str, Any] | None = None,
+    *,
+    view_yaw_deg: float = 35.0,
+    view_pitch_deg: float = 28.0,
+    zoom: float = 1.0,
+    dark: bool = True,
+) -> tuple[Image.Image, dict[str, Any]]:
+    """Render a real 3D isometric Minecraft terrain + Camera Y-axis / frustum view.
+
+    Returns ``(PIL.Image, handles)`` so dragging the Cyan Camera dot adjusts ``Height +Y`` /
+    ``Distance``, dragging the Amber Target dot adjusts ``Center Y``, and right-dragging orbits 3D!
+    """
+    S = 2
+    W_ui = max(220, int(width))
+    H_ui = max(200, int(height))
+    W, H = W_ui * S, H_ui * S
+    img = Image.new("RGBA", (W, H), _hex_rgba("#09101d" if dark else "#111827"))
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    cx = float(build.get("center_x", 0.0))
+    cy = float(build.get("center_y", 70.0))
+    cz = float(build.get("center_z", 0.0))
+    rad = max(15.0, float(build.get("radius", 65.0)))
+    cam_x, cam_y, cam_z, yaw, pitch = cam_pose
+    dx_c = cam_x - cx
+    dy_c = cam_y - cy
+    dz_c = cam_z - cz
+    dist = math.hypot(dx_c, dz_c)
+    max_span = max(rad * 1.25, dist * 1.25, 85.0)
+    scale = (min(W, H) * 0.36 * max(0.45, min(2.6, float(zoom)))) / max_span
+    vy = math.radians(float(view_yaw_deg))
+    vp = math.radians(max(6.0, min(80.0, float(view_pitch_deg))))
+    cos_y, sin_y = math.cos(vy), math.sin(vy)
+    cos_p, sin_p = math.cos(vp), math.sin(vp)
+
+    ox = W * 0.5
+    oy = H * 0.58
+
+    def _proj(wx: float, wy: float, wz: float) -> tuple[float, float, float]:
+        rx = wx * cos_y - wz * sin_y
+        rz = wx * sin_y + wz * cos_y
+        # Isometric / orthographic-perspective blend for crisp depth & exact Y-drag scaling
+        sy_3d = wy * cos_p - rz * sin_p
+        depth = rz * cos_p + wy * sin_p
+        return ox + rx * scale, oy - sy_3d * scale, depth
+
+    # 1. Painter's-algorithm 3D Minecraft terrain mesh!
+    if terrain_3d and terrain_3d.get("heights"):
+        n = int(terrain_3d["n"])
+        t_cx = float(terrain_3d["cx"])
+        t_cz = float(terrain_3d["cz"])
+        t_span = float(terrain_3d["half_span"])
+        cell = (t_span * 2.0) / float(n - 1)
+        hs = terrain_3d["heights"]
+        cs = terrain_3d["colours"]
+
+        # Pre-project grid vertices
+        pgrid: list[list[tuple[float, float, float] | None]] = [[None] * n for _ in range(n)]
+        for iz in range(n):
+            wz = (t_cz - t_span) + iz * cell - cz
+            for ix in range(n):
+                h0 = hs[iz][ix]
+                if h0 is None:
+                    continue
+                wx = (t_cx - t_span) + ix * cell - cx
+                pgrid[iz][ix] = _proj(wx, h0 - cy, wz)
+
+        quads: list[tuple[float, list[tuple[float, float]], tuple[int, int, int, int]]] = []
+        for iz in range(n - 1):
+            for ix in range(n - 1):
+                p00 = pgrid[iz][ix]
+                p10 = pgrid[iz][ix + 1]
+                p11 = pgrid[iz + 1][ix + 1]
+                p01 = pgrid[iz + 1][ix]
+                if not (p00 and p10 and p11 and p01):
+                    continue
+                d_avg = (p00[2] + p10[2] + p11[2] + p01[2]) * 0.25
+                h00 = hs[iz][ix] or cy
+                h10 = hs[iz][ix + 1] or h00
+                h01 = hs[iz + 1][ix] or h00
+                slope = (h00 - h01) * 0.6 + (h00 - h10) * 0.4
+                shade = max(0.58, min(1.32, 0.96 + slope * 0.045))
+                r0, g0, b0 = cs[iz][ix]
+                col = (min(255, int(r0 * shade)), min(255, int(g0 * shade)), min(255, int(b0 * shade)), 238)
+                quads.append((d_avg, [(p00[0], p00[1]), (p10[0], p10[1]), (p11[0], p11[1]), (p01[0], p01[1])], col))
+
+        # Back-to-front draw (smallest depth = farthest away in _proj where +rz is toward viewer)
+        quads.sort(key=lambda q: q[0])
+        for _d, poly, col in quads:
+            draw.polygon(poly, fill=col)
+    else:
+        # Clean 3D floor grid when no terrain loaded
+        step_g = max(20.0, round(max_span / 4.0 / 10.0) * 10.0)
+        lim = step_g * 4.0
+        for g in (-3, -2, -1, 0, 1, 2, 3):
+            v = g * step_g
+            a0, a1, _ = _proj(v, 0, -lim)
+            b0, b1, _ = _proj(v, 0, lim)
+            draw.line((a0, a1, b0, b1), fill=_hex_rgba("#1e293b", 210), width=S)
+            c0, c1, _ = _proj(-lim, 0, v)
+            d0, d1, _ = _proj(lim, 0, v)
+            draw.line((c0, c1, d0, d1), fill=_hex_rgba("#1e293b", 210), width=S)
+
+    # 2. 3D Base footprint ring on Y = center_y plane
+    ring_pts = []
+    for i in range(49):
+        a = (i / 48.0) * math.tau
+        px_r, py_r, _ = _proj(math.sin(a) * rad, 0.0, math.cos(a) * rad)
+        ring_pts.append((px_r, py_r))
+    draw.line(ring_pts, fill=_hex_rgba("#f59e0b", 225), width=2 * S)
+
+    # Ground vertical pole under target center
+    g_target_y, _ = _sample_t3d_height(terrain_3d, cx, cz)
+    if g_target_y is None:
+        g_target_y = cy
+    tx_s, ty_s, _ = _proj(0.0, 0.0, 0.0)
+    tgx_s, tgy_s, _ = _proj(0.0, g_target_y - cy, 0.0)
+    draw.line((tgx_s, tgy_s, tx_s, ty_s), fill=_hex_rgba("#fbbf24", 190), width=2 * S)
+    draw.ellipse((tx_s - 6.5 * S, ty_s - 6.5 * S, tx_s + 6.5 * S, ty_s + 6.5 * S),
+                 fill=_hex_rgba("#fbbf24"), outline=_hex_rgba("#ffffff"), width=2 * S)
+    draw.text((tx_s + 9 * S, ty_s), f"Target Y={cy:.0f}", fill=_hex_rgba("#fde68a"), font=_font(8.5 * S, bold=True), anchor="lm")
+
+    # 3. 3D Camera Trajectory Path (all 7 styles in true 3D!)
+    cam_mode = str(build.get("cam_mode") or "fixed").lower()
+    base_az = math.atan2(dx_c, dz_c)
+    if cam_mode in ("pan", "orbit"):
+        default_arc = 180.0 if cam_mode == "orbit" else 35.0
+        raw_arc = float(build.get("pan_arc_deg", default_arc))
+        arc_rad = math.radians(raw_arc if raw_arc != 0.0 else default_arc)
+        p3 = [_proj(math.sin(base_az + arc_rad * (i / 36.0)) * dist, dy_c, math.cos(base_az + arc_rad * (i / 36.0)) * dist)[:2] for i in range(37)]
+        draw.line(p3, fill=_hex_rgba("#c084fc", 235), width=3 * S)
+        draw.ellipse((p3[-1][0] - 4 * S, p3[-1][1] - 4 * S, p3[-1][0] + 4 * S, p3[-1][1] + 4 * S), fill=_hex_rgba("#c084fc"))
+    elif cam_mode == "zoom_in":
+        p_s = _proj(math.sin(base_az) * dist * 1.65, dy_c * 1.32, math.cos(base_az) * dist * 1.65)[:2]
+        p_e = _proj(dx_c, dy_c, dz_c)[:2]
+        draw.line((p_s[0], p_s[1], p_e[0], p_e[1]), fill=_hex_rgba("#4ade80", 235), width=3 * S)
+        draw.ellipse((p_s[0] - 4 * S, p_s[1] - 4 * S, p_s[0] + 4 * S, p_s[1] + 4 * S), fill=_hex_rgba("#4ade80"))
+    elif cam_mode == "pull_back":
+        p_s = _proj(math.sin(base_az) * dist * 0.55, max(6.0, dy_c * 0.65), math.cos(base_az) * dist * 0.55)[:2]
+        p_e = _proj(math.sin(base_az) * dist * 1.45, dy_c * 1.28, math.cos(base_az) * dist * 1.45)[:2]
+        draw.line((p_s[0], p_s[1], p_e[0], p_e[1]), fill=_hex_rgba("#c084fc", 235), width=3 * S)
+        draw.ellipse((p_s[0] - 4 * S, p_s[1] - 4 * S, p_s[0] + 4 * S, p_s[1] + 4 * S), fill=_hex_rgba("#4ade80"))
+        draw.ellipse((p_e[0] - 4 * S, p_e[1] - 4 * S, p_e[0] + 4 * S, p_e[1] + 4 * S), fill=_hex_rgba("#c084fc"))
+    elif cam_mode == "crane_rise":
+        p_s = _proj(math.sin(base_az) * dist * 0.82, max(5.0, min(11.0, dy_c * 0.25)), math.cos(base_az) * dist * 0.82)[:2]
+        p_e = _proj(math.sin(base_az) * dist * 1.12, max(dy_c * 1.25, dy_c + 16.0), math.cos(base_az) * dist * 1.12)[:2]
+        draw.line((p_s[0], p_s[1], p_e[0], p_e[1]), fill=_hex_rgba("#fbbf24", 240), width=3 * S)
+        draw.ellipse((p_s[0] - 4 * S, p_s[1] - 4 * S, p_s[0] + 4 * S, p_s[1] + 4 * S), fill=_hex_rgba("#4ade80"))
+        draw.ellipse((p_e[0] - 4.5 * S, p_e[1] - 4.5 * S, p_e[0] + 4.5 * S, p_e[1] + 4.5 * S), fill=_hex_rgba("#fbbf24"))
+
+    # 4. 3D Camera altitude drop-pole + 3D Frustum + Draggable Cyan Camera Handle
+    g_cam_y, _ = _sample_t3d_height(terrain_3d, cam_x, cam_z)
+    if g_cam_y is None:
+        g_cam_y = cy
+    cam_sx, cam_sy, _ = _proj(dx_c, dy_c, dz_c)
+    cam_gx, cam_gy, _ = _proj(dx_c, g_cam_y - cy, dz_c)
+    draw.line((cam_gx, cam_gy, cam_sx, cam_sy), fill=_hex_rgba("#38bdf8", 180), width=2 * S)
+    draw.ellipse((cam_gx - 3.5 * S, cam_gy - 3.5 * S, cam_gx + 3.5 * S, cam_gy + 3.5 * S), fill=_hex_rgba("#38bdf8", 170))
+
+    # 3D Frustum cone lines toward base corners
+    perp_x = math.cos(base_az) * (rad * 0.35)
+    perp_z = -math.sin(base_az) * (rad * 0.35)
+    f1 = _proj(perp_x, 8.0, perp_z)[:2]
+    f2 = _proj(-perp_x, 8.0, -perp_z)[:2]
+    f3 = _proj(perp_x, -6.0, perp_z)[:2]
+    f4 = _proj(-perp_x, -6.0, -perp_z)[:2]
+    draw.polygon([(cam_sx, cam_sy), f1, f2], fill=_hex_rgba("#38bdf8", 42))
+    draw.polygon([(cam_sx, cam_sy), f3, f4], fill=_hex_rgba("#38bdf8", 32))
+    for fp in (f1, f2, f3, f4):
+        draw.line((cam_sx, cam_sy, fp[0], fp[1]), fill=_hex_rgba("#38bdf8", 110), width=S)
+    draw.line((cam_sx, cam_sy, tx_s, ty_s), fill=_hex_rgba("#7dd3fc", 210), width=2 * S)
+
+    # Draggable Camera Handle + Up/Down Y arrows
+    draw.ellipse((cam_sx - 13 * S, cam_sy - 13 * S, cam_sx + 13 * S, cam_sy + 13 * S), fill=_hex_rgba("#38bdf8", 60))
+    draw.ellipse((cam_sx - 7.5 * S, cam_sy - 7.5 * S, cam_sx + 7.5 * S, cam_sy + 7.5 * S),
+                 fill=_hex_rgba("#0ea5e9"), outline=_hex_rgba("#ffffff"), width=2 * S)
+    draw.text((cam_sx, cam_sy - 17 * S), f"CAM Y={cam_y:.0f} (+{dy_c:.0f})",
+              fill=_hex_rgba("#7dd3fc"), font=_font(8.5 * S, bold=True), anchor="mm")
+
+    # 5. Subtle 3D Compass + HUD Hint top-left
+    draw.text((10 * S, 10 * S), f"3D VIEW · Orbit {int(round(view_yaw_deg)) % 360}°",
+              fill=_hex_rgba("#94a3b8"), font=_font(8.5 * S, bold=True), anchor="lt")
+    draw.text((W - 10 * S, 10 * S), f"Pitch {pitch:.1f}° · Dist {dist:.0f}b",
+              fill=_hex_rgba("#7dd3fc"), font=_font(8.5 * S, bold=True), anchor="rt")
+    draw.text((W * 0.5, H - 10 * S), "Drag CAM ↑↓ = Height +Y · Drag Target ↑↓ = Center Y · Right-drag = Rotate 3D",
+              fill=_hex_rgba("#94a3b8"), font=_font(7.5 * S), anchor="mb")
+
+    px_per_y_ui = max(0.35, (scale * cos_p) / float(S))
+    handles = {
+        "cam_px": (cam_sx / S, cam_sy / S),
+        "target_px": (tx_s / S, ty_s / S),
+        "px_per_y": px_per_y_ui,
+        "px_per_horiz": max(0.35, scale / float(S)),
+    }
+    return img.resize((W_ui, H_ui), Image.Resampling.LANCZOS), handles
+
+
+def render_camera_side_profile(
+    width: int,
+    height: int,
+    build: dict[str, Any],
+    cam_pose: tuple[float, float, float, float, float],
+    terrain_3d: dict[str, Any] | None = None,
+    *,
+    dark: bool = True,
+) -> tuple[Image.Image, dict[str, Any]]:
+    """Render an interactive Side-Elevation (Y-Axis) Cross-Section slicing from Camera → Base!
+
+    Immediately shows real Minecraft hills/obstacles along the camera's sightline so you can drag
+    the Camera UP/DOWN (Height +Y), LEFT/RIGHT (Distance), or drag Target UP/DOWN (Center Y)!
+    """
+    S = 2
+    W_ui = max(220, int(width))
+    H_ui = max(200, int(height))
+    W, H = W_ui * S, H_ui * S
+    img = Image.new("RGBA", (W, H), _hex_rgba("#09101d" if dark else "#111827"))
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    cx = float(build.get("center_x", 0.0))
+    cy = float(build.get("center_y", 70.0))
+    cz = float(build.get("center_z", 0.0))
+    rad = max(15.0, float(build.get("radius", 65.0)))
+    cam_x, cam_y, cam_z, yaw, pitch = cam_pose
+    dx_c = cam_x - cx
+    dz_c = cam_z - cz
+    dist = max(12.0, math.hypot(dx_c, dz_c))
+    ux = dx_c / dist
+    uz = dz_c / dist
+
+    # Horizontal axis s: s = 0 is Base Center, s = +dist is Camera, s = -rad is behind Base
+    s_min = -max(rad * 0.85, 40.0)
+    s_max = max(dist * 1.25, 130.0)
+
+    # Sample actual Minecraft terrain heights along the slice
+    n_samp = 72
+    prof_pts: list[tuple[float, float, tuple[int, int, int]]] = []
+    t_min_y = min(cy - 18.0, cam_y - 25.0)
+    t_max_y = max(cy + 40.0, cam_y + 22.0)
+    blocked_peak: tuple[float, float] | None = None
+
+    for i in range(n_samp):
+        s_val = s_min + (s_max - s_min) * (i / float(n_samp - 1))
+        wx = cx + ux * s_val
+        wz = cz + uz * s_val
+        hy, col = _sample_t3d_height(terrain_3d, wx, wz)
+        if hy is None:
+            hy = cy - 2.0
+        prof_pts.append((s_val, hy, col))
+        t_min_y = min(t_min_y, hy - 8.0)
+        t_max_y = max(t_max_y, hy + 14.0)
+        # Check line-of-sight obstacle between camera (s=dist) and target (s=0)
+        if 4.0 < s_val < dist - 4.0:
+            frac = s_val / dist
+            ray_y = cy + 2.0 + (cam_y - (cy + 2.0)) * frac
+            if hy > ray_y + 1.5:
+                if blocked_peak is None or (hy - ray_y) > (blocked_peak[1] - (cy + 2.0 + (cam_y - (cy + 2.0)) * (blocked_peak[0] / dist))):
+                    blocked_peak = (s_val, hy)
+
+    y_lo = math.floor(t_min_y / 10.0) * 10.0
+    y_hi = math.ceil(max(t_max_y, y_lo + 60.0) / 10.0) * 10.0
+
+    pad_l, pad_r, pad_t, pad_b = 42 * S, 16 * S, 24 * S, 26 * S
+    plot_w = max(80 * S, W - pad_l - pad_r)
+    plot_h = max(80 * S, H - pad_t - pad_b)
+
+    def _s2x(s_val: float) -> float:
+        # Put Camera on the LEFT (s_max) and Base Target toward the RIGHT (0 -> s_min) — natural reading!
+        frac = (s_max - s_val) / max(1e-6, s_max - s_min)
+        return pad_l + frac * plot_w
+
+    def _y2py(y_val: float) -> float:
+        frac = (y_val - y_lo) / max(1e-6, y_hi - y_lo)
+        return pad_t + (1.0 - frac) * plot_h
+
+    # Y-axis gridlines
+    y_step = 20 if (y_hi - y_lo) <= 130 else 40
+    yv = math.ceil(y_lo / y_step) * y_step
+    f_ax = _font(8 * S)
+    while yv <= y_hi:
+        py = _y2py(yv)
+        draw.line((pad_l, py, W - pad_r, py), fill=_hex_rgba("#1e293b", 210), width=S)
+        draw.text((pad_l - 5 * S, py), f"Y{int(yv)}", fill=_hex_rgba("#94a3b8"), font=f_ax, anchor="rm")
+        yv += y_step
+
+    # Terrain polygon fill + crisp colored surface cap
+    base_py = pad_t + plot_h
+    poly = [(_s2x(prof_pts[0][0]), base_py)] + [(_s2x(s), _y2py(hy)) for s, hy, _c in prof_pts] + [(_s2x(prof_pts[-1][0]), base_py)]
+    draw.polygon(poly, fill=_hex_rgba("#1e293b", 215))
+    for i in range(len(prof_pts) - 1):
+        s0, h0, c0 = prof_pts[i]
+        s1, h1, _c1 = prof_pts[i + 1]
+        draw.line((_s2x(s0), _y2py(h0), _s2x(s1), _y2py(h1)), fill=(c0[0], c0[1], c0[2], 245), width=3 * S)
+
+    # Base footprint bracket at Y=center_y
+    bx_l = _s2x(rad)
+    bx_r = _s2x(-min(rad, abs(s_min)))
+    ty_px = _y2py(cy)
+    tx_px = _s2x(0.0)
+    draw.line((bx_l, ty_px, bx_r, ty_px), fill=_hex_rgba("#f59e0b", 180), width=2 * S)
+
+    # Sightline & Obstacle Warning
+    cx_px = _s2x(dist)
+    cy_px = _y2py(cam_y)
+    ray_col = "#ef4444" if blocked_peak else "#38bdf8"
+    draw.line((cx_px, cy_px, tx_px, ty_px), fill=_hex_rgba(ray_col, 225), width=2 * S)
+    draw.line((cx_px, cy_px, cx_px, base_py), fill=_hex_rgba("#38bdf8", 120), width=S)
+
+    if blocked_peak:
+        ob_x = _s2x(blocked_peak[0])
+        ob_y = _y2py(blocked_peak[1])
+        draw.ellipse((ob_x - 6 * S, ob_y - 6 * S, ob_x + 6 * S, ob_y + 6 * S), fill=_hex_rgba("#ef4444"), outline=_hex_rgba("#ffffff"), width=S)
+        status_txt = f"⚠ Terrain obstacle Y={blocked_peak[1]:.0f} — drag CAM higher!"
+        status_col = "#f87171"
+    else:
+        status_txt = f"✅ Clear sightline · Pitch {pitch:.1f}° · Dist {dist:.0f}b"
+        status_col = "#4ade80"
+
+    # Target handle (draggable vertically = Center Y!)
+    draw.ellipse((tx_px - 7 * S, ty_px - 7 * S, tx_px + 7 * S, ty_px + 7 * S),
+                 fill=_hex_rgba("#fbbf24"), outline=_hex_rgba("#ffffff"), width=2 * S)
+    draw.text((tx_px, ty_px - 14 * S), f"Target Y={cy:.0f}", fill=_hex_rgba("#fde68a"), font=_font(8 * S, bold=True), anchor="mm")
+
+    # Camera handle (draggable vertically = Height +Y, horizontally = Distance!)
+    draw.ellipse((cx_px - 12 * S, cy_px - 12 * S, cx_px + 12 * S, cy_px + 12 * S), fill=_hex_rgba("#38bdf8", 55))
+    draw.ellipse((cx_px - 7.5 * S, cy_px - 7.5 * S, cx_px + 7.5 * S, cy_px + 7.5 * S),
+                 fill=_hex_rgba("#0ea5e9"), outline=_hex_rgba("#ffffff"), width=2 * S)
+    draw.text((cx_px, cy_px - 16 * S), f"CAM Y={cam_y:.0f} (+{cam_y - cy:.0f})",
+              fill=_hex_rgba("#7dd3fc"), font=_font(8.5 * S, bold=True), anchor="mm")
+
+    draw.text((pad_l, 10 * S), status_txt, fill=_hex_rgba(status_col), font=_font(8.5 * S, bold=True), anchor="lm")
+    draw.text((W * 0.5, H - 9 * S), "Drag CAM ↑↓ = Height +Y, ←→ = Dist · Drag Target ↑↓ = Center Y",
+              fill=_hex_rgba("#94a3b8"), font=_font(7.5 * S), anchor="mb")
+
+    handles = {
+        "cam_px": (cx_px / S, cy_px / S),
+        "target_px": (tx_px / S, ty_px / S),
+        "s_min": s_min,
+        "s_max": s_max,
+        "y_lo": y_lo,
+        "y_hi": y_hi,
+        "pad_l": pad_l / S,
+        "pad_t": pad_t / S,
+        "plot_w": plot_w / S,
+        "plot_h": plot_h / S,
+    }
+    return img.resize((W_ui, H_ui), Image.Resampling.LANCZOS), handles
+
+
 # ── 2. High-DPI Year-Separated Interactive Build Activity Timeline Graph ────
 
 def render_year_timeline_graph(
