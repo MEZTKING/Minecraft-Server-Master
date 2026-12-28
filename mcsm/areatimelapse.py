@@ -723,7 +723,9 @@ def quick_check_recording_at_base(
                 m_dir = re.search(r"Recordings for_\s*([A-Za-z0-9_]+)", os.path.basename(os.path.dirname(path)))
                 if m_dir:
                     local_name = m_dir.group(1)
-            local_ok = (pl_filter is None) or (local_name.lower() in pl_filter)
+            # If the zip's metadata doesn't embed the recorded player's username (e.g. ServerReplay
+            # files stored under players/<uuid>/), treat local_ok=True since callers already filter by player.
+            local_ok = (pl_filter is None) or (not local_name) or (local_name.lower() in pl_filter)
 
             chunks_dict = meta.get("chunks") or {}
             cnames = list(chunks_dict.keys()) or sorted(

@@ -9334,7 +9334,7 @@ class App(ttk.Frame):
                         f"Camera: {style_txt}  @ ({cx_p:.0f}, {cy_p:.0f}, {cz_p:.0f}) Yaw {yaw_p:.0f}° Pitch {pitch_p:.0f}°\n"
                         f"Every chapter below shares this EXACT locked camera — click any row to toggle ☑, then Build!"
                     ),
-                    font=("Segoe UI", 8.5),
+                    font=("Segoe UI", 9),
                     justify="left",
                 ).grid(row=1, column=0, sticky="w", pady=(3, 8))
 
@@ -9565,7 +9565,7 @@ class App(ttk.Frame):
             m_hud = tk.StringVar(
                 value="Left-click terrain = move Area  ·  Drag cyan dot = aim Camera  ·  Right-drag = Pan  ·  Scroll = Zoom"
             )
-            ttk.Label(map_frame, textvariable=m_hud, font=("Segoe UI", 8.5)).grid(row=1, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(map_frame, textvariable=m_hud, font=("Segoe UI", 8)).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
             # Right: Area + Camera + Style + Period Panel
             rpanel = ttk.Frame(m_outer, width=370)
@@ -9748,7 +9748,7 @@ class App(ttk.Frame):
                     if -15 <= bx <= sz + 15 and -15 <= by <= sz + 15:
                         m_cv.create_oval(bx - 4, by - 4, bx + 4, by + 4, fill="#a855f7", outline="#f8fafc", width=1)
                         lbl_s = (b_ex.get("player") or b_ex["name"])[:16]
-                        m_cv.create_text(bx + 7, by - 1, text=lbl_s, fill="#e2e8f0", anchor="w", font=("Segoe UI", 7.5))
+                        m_cv.create_text(bx + 7, by - 1, text=lbl_s, fill="#e2e8f0", anchor="w", font=("Segoe UI", 8))
 
                 # Target area circle & center pin
                 ax, ay = _w2s(mstate["area_x"], mstate["area_z"])
@@ -9801,7 +9801,7 @@ class App(ttk.Frame):
                     m_cv.create_line(cx_s, cy_s, ax, ay, fill="#7dd3fc", width=1.5)
 
                 m_cv.create_oval(cx_s - 8, cy_s - 8, cx_s + 8, cy_s + 8, fill="#0ea5e9", outline="#ffffff", width=2)
-                m_cv.create_text(cx_s, cy_s - 14, text="CAM", fill="#7dd3fc", font=("Segoe UI", 7.5, "bold"))
+                m_cv.create_text(cx_s, cy_s - 14, text="CAM", fill="#7dd3fc", font=("Segoe UI", 8, "bold"))
 
                 mv_rad_txt.set(f"{rad:.0f}b")
                 mv_xyz_lbl.set(f"Center: ({mstate['area_x']:.0f}, {mstate['area_y']:.0f}, {mstate['area_z']:.0f}) · {rad * 2:.0f}×{rad * 2:.0f}b")
