@@ -717,7 +717,7 @@ def _load_cached_mcpr_full_cells(path: str) -> list[tuple[float, float]] | None:
     import hashlib as _hl
     try:
         st = os.stat(path)
-        key = _hl.sha1(f"f2|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        key = _hl.sha1(f"f3|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
         cp = os.path.join(_scan_cache_dir(), f"f_{key}.json")
         if os.path.isfile(cp):
             with open(cp, "r", encoding="utf-8") as fh:
@@ -733,7 +733,7 @@ def _save_cached_mcpr_full_cells(path: str, pts: list[tuple[float, float]]) -> N
     import hashlib as _hl
     try:
         st = os.stat(path)
-        key = _hl.sha1(f"f2|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
+        key = _hl.sha1(f"f3|{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8", "ignore")).hexdigest()[:20]
         cp = os.path.join(_scan_cache_dir(), f"f_{key}.json")
         with open(cp, "w", encoding="utf-8") as fh:
             json.dump(pts, fh)
@@ -753,7 +753,7 @@ def _full_sample_mcpr_cells_cached(path: str) -> list[tuple[float, float]]:
     pts: list[tuple[float, float]] = []
     seen: set[tuple[int, int]] = set()
     try:
-        sampled = _sample_mcpr_positions(path, sample_every_sec=4)
+        sampled = _sample_mcpr_positions(path, sample_every_ticks=80)
         for _sec, plist in (sampled.get("samples") or {}).items():
             for _nm, x, _y, z in plist:
                 ck = (int(x) // 24, int(z) // 24)
@@ -895,7 +895,7 @@ def quick_check_recording_at_base(
                                     chunk_hit = True
                             except (struct.error, IndexError):
                                 pass
-                        elif aid == act_move and pl_filter is None:
+                        elif aid == act_move and local_ok:
                             try:
                                 q = p
                                 lvl_cnt, q = _rv(raw, q)
