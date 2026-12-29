@@ -351,6 +351,8 @@ BUTTON_TIPS = {
     "📋 Paste & Preview": "Paste YouTube Studio claims from your clipboard and immediately match them against your batch tracklist.",
     "🔍 Parse & Preview": "Parse the pasted YouTube Studio text or JSON and preview every matched verdict before saving.",
     "✅ Apply All Verdicts": "Save every checked verdict in the preview table to MCSM's copyright database in 1 click.",
+    "🪜 Ladder Compilations…": "Scan recordings for verified upward minecraft:ladder climbs and stitch them into camera-tracked, auto-cut Flashback compilations.",
+    "🏆 Server Trivia…": "Open Server Trivia & Lore Cards Studio to build customizable 16:9 trivia cards, Movie Intro, and scrolling End Credits.",
 }
 
 _DARK_ACTIVE = False
