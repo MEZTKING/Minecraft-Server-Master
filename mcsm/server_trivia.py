@@ -159,6 +159,106 @@ def trivia_picks_path(world_dir: str) -> str:
     return os.path.join(wdir, TRIVIA_FILE)
 
 
+FONT_CHOICES: tuple[str, ...] = (
+    "(Theme Default)",
+    "Bahnschrift",
+    "Georgia",
+    "Segoe UI",
+    "Cambria",
+    "Trebuchet MS",
+    "Calibri",
+    "Times New Roman",
+    "Arial",
+    "Consolas",
+)
+
+INTRO_LAYOUT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("centered", "Centered Cinema Title"),
+    ("editorial_left", "Architectural Left-Anchored"),
+    ("lower_third", "Lower-Third Over Scenery"),
+)
+
+CREDITS_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("scroll", "Classic Movie Scrolling Roll"),
+    ("card", "Clean Editorial Fade Card"),
+)
+
+
+def default_style_overrides() -> dict[str, str]:
+    return {
+        "bg_color": "",
+        "right_bg_color": "",
+        "accent_color": "",
+        "title_color": "",
+        "body_color": "",
+        "font_display": "",
+        "font_body": "",
+    }
+
+
+def default_movie_intro(world_name: str = "Main_world") -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "title": world_name,
+        "subtitle": "A Server Chronicle",
+        "credit_line": "Produced with Minecraft Server Master",
+        "year_line": "2025 · 2026",
+        "layout": "centered",
+        "hold_sec": 5.0,
+        "bg_image": "",
+        "bg_dim_pct": 62,
+        "letterbox": True,
+    }
+
+
+def default_credits_script(world_name: str = "Main_world", players: list[str] | None = None,
+                           named_pets: int = 0) -> str:
+    pl_list = list(players or [])
+    lines: list[str] = [
+        "[THE CAST]",
+    ]
+    if pl_list:
+        for nm in pl_list:
+            lines.append(f"Player :: {nm}")
+    else:
+        lines.append("Featuring :: Everyone who built this world")
+    lines.extend([
+        "",
+        "[PRODUCTION]",
+        f"World :: {world_name}",
+        "Directed & Edited by :: You",
+        "Camera & Archive :: Flashback & ReplayMod",
+    ])
+    if named_pets > 0:
+        lines.extend([
+            "",
+            "[COMPANIONS]",
+            f"Co-Starring :: {named_pets} Named Server Companions",
+        ])
+    lines.extend([
+        "",
+        "[SPECIAL THANKS]",
+        "To every builder, explorer, and late-night voice call",
+    ])
+    return "\n".join(lines)
+
+
+def default_movie_credits(world_name: str = "Main_world", players: list[str] | None = None,
+                          named_pets: int = 0) -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "mode": "scroll",
+        "title": world_name,
+        "subtitle": "Thank you for watching",
+        "closing_note": "Until the next chapter.",
+        "duration_sec": 20.0,
+        "bg_image": "",
+        "bg_dim_pct": 78,
+        "letterbox": False,
+        "lines": default_credits_script(world_name, players=players, named_pets=named_pets),
+    }
+
+
 def default_trivia_deck(world_name: str = "Main_world") -> dict[str, Any]:
     return {
         "version": 1,
@@ -171,6 +271,9 @@ def default_trivia_deck(world_name: str = "Main_world") -> dict[str, Any]:
         "music_path": "",
         "music_start_sec": 0.0,
         "normalize_audio": True,
+        "style_overrides": default_style_overrides(),
+        "intro": default_movie_intro(world_name),
+        "credits": default_movie_credits(world_name),
         "categories_enabled": {k: True for k, *_ in TRIVIA_CATEGORIES},
         "cards": [],
     }
@@ -190,6 +293,15 @@ def load_trivia_deck(world_dir: str, *, world_name: str = "") -> dict[str, Any]:
                           "music_start_sec", "normalize_audio", "updated_utc", "world_name"):
                     if k in raw and raw[k] is not None:
                         deck[k] = raw[k]
+                if isinstance(raw.get("style_overrides"), dict):
+                    deck["style_overrides"].update({
+                        k: str(v or "") for k, v in raw["style_overrides"].items()
+                        if k in deck["style_overrides"]
+                    })
+                if isinstance(raw.get("intro"), dict):
+                    deck["intro"].update({k: v for k, v in raw["intro"].items() if v is not None})
+                if isinstance(raw.get("credits"), dict):
+                    deck["credits"].update({k: v for k, v in raw["credits"].items() if v is not None})
                 cats = raw.get("categories_enabled")
                 if isinstance(cats, dict):
                     for ck, *_ in TRIVIA_CATEGORIES:
@@ -1329,9 +1441,14 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
 
     if say:
         say(f"Scanned {wname}: {len(cards)} trivia card(s) across {len({c['category'] for c in cards})} categories.")
+    sorted_players = [
+        pl for pl, _d in sorted(stats.items(), key=lambda kv: -float(kv[1].get("play_hours") or 0))
+    ] if stats else sorted(set(umap.values()))
     return {
         "world_name": wname,
         "cards": cards,
+        "players": sorted_players,
+        "date_span": f"{earliest_lbl[:4]} · {latest_lbl[:4]}" if earliest_lbl[:4] != latest_lbl[:4] else earliest_lbl[:4],
         "summary": {
             "backups": len(backups),
             "players": len(stats),
@@ -1356,6 +1473,11 @@ def _load_font(size: int, *, bold: bool = False, italic: bool = False, family: s
         "Georgia": ("georgiab.ttf", "georgiai.ttf", "georgia.ttf"),
         "Bahnschrift": ("bahnschrift.ttf", "bahnschrift.ttf", "bahnschrift.ttf"),
         "Cambria": ("cambriab.ttf", "cambriai.ttf", "cambria.ttc"),
+        "Trebuchet MS": ("trebucbd.ttf", "trebucit.ttf", "trebuc.ttf"),
+        "Calibri": ("calibrib.ttf", "calibrii.ttf", "calibri.ttf"),
+        "Times New Roman": ("timesbd.ttf", "timesi.ttf", "times.ttf"),
+        "Arial": ("arialbd.ttf", "ariali.ttf", "arial.ttf"),
+        "Consolas": ("consolab.ttf", "consolai.ttf", "consola.ttf"),
     }
     bf, itf, rf = fam_map.get(family, fam_map["Segoe UI"])
     pick = bf if bold else (itf if italic else rf)
@@ -1370,6 +1492,69 @@ def _load_font(size: int, *, bold: bool = False, italic: bool = False, family: s
             except Exception:
                 pass
     return ImageFont.load_default()
+
+
+def _blend_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    t = max(0.0, min(1.0, float(t)))
+    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def _resolve_palette(theme: str, style_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    pal = dict(_THEME_PALETTES.get(theme, _THEME_PALETTES["cinema"]))
+    ov = style_overrides if isinstance(style_overrides, dict) else {}
+    bg_h = str(ov.get("bg_color") or "").strip()
+    if bg_h:
+        bg_rgb = _hex_to_rgb(bg_h, pal["bg"])
+        is_light = (0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]) > 140
+        pal["bg"] = bg_rgb
+        pal["bg_edge"] = bg_rgb
+        shift_tgt = (0, 0, 0) if is_light else (255, 255, 255)
+        pal["right_bg"] = _blend_rgb(bg_rgb, shift_tgt, 0.045)
+        pal["rule"] = _blend_rgb(bg_rgb, shift_tgt, 0.18)
+        pal["bar_track"] = _blend_rgb(bg_rgb, shift_tgt, 0.10)
+    rbg_h = str(ov.get("right_bg_color") or "").strip()
+    if rbg_h:
+        pal["right_bg"] = _hex_to_rgb(rbg_h, pal["right_bg"])
+    acc_h = str(ov.get("accent_color") or "").strip()
+    if acc_h:
+        pal["accent"] = _hex_to_rgb(acc_h, pal["accent"])
+    ttl_h = str(ov.get("title_color") or "").strip()
+    if ttl_h:
+        c = _hex_to_rgb(ttl_h, pal["title"])
+        pal["title"] = c
+        pal["key"] = c
+    body_h = str(ov.get("body_color") or "").strip()
+    if body_h:
+        c = _hex_to_rgb(body_h, pal["body"])
+        pal["body"] = c
+        pal["sub"] = _blend_rgb(c, pal["bg"], 0.18)
+        pal["muted"] = _blend_rgb(c, pal["bg"], 0.42)
+    fd = str(ov.get("font_display") or "").strip()
+    if fd and fd != "(Theme Default)":
+        pal["font_display"] = fd
+    fb = str(ov.get("font_body") or "").strip()
+    if fb and fb != "(Theme Default)":
+        pal["font_body"] = fb
+    return pal
+
+
+def _prepare_bg_canvas(W: int, H: int, bg_rgb: tuple[int, int, int], bg_image: str = "", dim_pct: int = 65) -> Image.Image:
+    """Create a full-bleed 16:9 canvas with an optional softly dimmed background image."""
+    im = Image.new("RGB", (W, H), bg_rgb)
+    bp = str(bg_image or "").strip()
+    if bp and os.path.isfile(bp):
+        try:
+            from PIL import ImageFilter, ImageOps
+            with Image.open(bp) as src:
+                src = ImageOps.exif_transpose(src).convert("RGB")
+                fitted = ImageOps.fit(src, (W, H), method=Image.Resampling.LANCZOS)
+                fitted = fitted.filter(ImageFilter.GaussianBlur(radius=max(1.5, H / 260.0)))
+            alpha = max(0.08, min(0.95, float(dim_pct) / 100.0))
+            veil = Image.new("RGB", (W, H), bg_rgb)
+            im = Image.blend(fitted, veil, alpha)
+        except Exception:
+            pass
+    return im
 
 
 def _hex_to_rgb(h: str, fallback: tuple[int, int, int] = (114, 137, 218)) -> tuple[int, int, int]:
@@ -1428,11 +1613,12 @@ def render_trivia_card_image(
     width: int = 1920,
     height: int = 1080,
     theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
 ) -> Image.Image:
     """Render a full-bleed 16:9 editorial Server Trivia card (zero decorative pills or nested card boxes)."""
     W, H = max(320, int(width)), max(180, int(height))
     sc = H / 1080.0
-    pal = _THEME_PALETTES.get(theme, _THEME_PALETTES["cinema"])
+    pal = _resolve_palette(theme, style_overrides)
 
     cat = str(card.get("category") or "milestones")
     _ic, cat_lbl, _cat_hex, _desc = CATEGORY_META.get(cat, ("", "Server Trivia", "#c8a96a", ""))
@@ -1650,6 +1836,351 @@ def render_trivia_card_image(
     return im
 
 
+def render_movie_intro_image(
+    intro: dict[str, Any],
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
+) -> Image.Image:
+    """Render a full-bleed 16:9 movie-style opening title card (zero decorative pill chrome)."""
+    W, H = max(320, int(width)), max(180, int(height))
+    sc = H / 1080.0
+    pal = _resolve_palette(theme, style_overrides)
+
+    im = _prepare_bg_canvas(
+        W, H, pal["bg"],
+        bg_image=str(intro.get("bg_image") or ""),
+        dim_pct=int(intro.get("bg_dim_pct") if intro.get("bg_dim_pct") is not None else 62),
+    )
+    draw = ImageDraw.Draw(im)
+
+    # Subtle 2.39:1 cinema-scope letterbox bars when enabled
+    lb_h = int(round(H * 0.085)) if bool(intro.get("letterbox", True)) else 0
+    if lb_h > 0:
+        draw.rectangle([0, 0, W, lb_h], fill=(0, 0, 0))
+        draw.rectangle([0, H - lb_h, W, H], fill=(0, 0, 0))
+
+    fam_disp = pal["font_display"]
+    fam_body = pal["font_body"]
+    f_title = _load_font(int(round(112 * sc)), bold=True, family=fam_disp)
+    f_sub = _load_font(int(round(34 * sc)), bold=False, family=fam_body)
+    f_meta = _load_font(int(round(24 * sc)), bold=False, family=fam_body)
+
+    title_txt = _strip_emoji_for_pil(str(intro.get("title") or "Main_world")).replace(" — ", " · ")
+    sub_txt = _strip_emoji_for_pil(str(intro.get("subtitle") or "")).replace(" — ", " · ")
+    credit_txt = _strip_emoji_for_pil(str(intro.get("credit_line") or "")).replace(" — ", " · ")
+    year_txt = _strip_emoji_for_pil(str(intro.get("year_line") or "")).replace(" — ", " · ")
+    layout = str(intro.get("layout") or "centered").lower()
+    accent = pal["accent"]
+
+    margin_x = int(round(130 * sc))
+    max_w = W - 2 * margin_x
+    t_lines = _wrap_text(draw, title_txt, f_title, max_w)
+    if len(t_lines) > 2:
+        f_title = _load_font(int(round(84 * sc)), bold=True, family=fam_disp)
+        t_lines = _wrap_text(draw, title_txt, f_title, max_w)[:3]
+        t_step = int(round(96 * sc))
+    else:
+        t_step = int(round(126 * sc))
+
+    s_lines = _wrap_text(draw, sub_txt, f_sub, int(max_w * 0.8))[:2] if sub_txt else []
+
+    if layout == "lower_third":
+        # Cinema-scope bottom-left title anchored cleanly above letterbox edge
+        y = H - lb_h - int(round(108 * sc))
+        if credit_txt or year_txt:
+            foot_line = "  ·  ".join(x for x in (credit_txt, year_txt) if x)
+            bb_m = draw.textbbox((0, 0), foot_line, font=f_meta)
+            y -= (bb_m[3] - bb_m[1])
+            draw.text((margin_x, y - bb_m[1]), foot_line, fill=pal["muted"], font=f_meta)
+            y -= int(round(28 * sc))
+        if s_lines:
+            for sl in reversed(s_lines):
+                bb_s = draw.textbbox((0, 0), sl, font=f_sub)
+                y -= int(round(44 * sc))
+                draw.text((margin_x, y - bb_s[1]), sl, fill=pal["sub"], font=f_sub)
+            y -= int(round(20 * sc))
+        draw.rectangle([margin_x, y, margin_x + int(round(110 * sc)), y + max(2, int(round(3 * sc)))], fill=accent)
+        y -= int(round(26 * sc))
+        for tl in reversed(t_lines):
+            bb_t = draw.textbbox((0, 0), tl, font=f_title)
+            y -= t_step
+            draw.text((margin_x, y - bb_t[1]), tl, fill=pal["title"], font=f_title)
+        return im
+
+    if layout == "editorial_left":
+        block_h = len(t_lines) * t_step + int(round(48 * sc)) + len(s_lines) * int(round(46 * sc))
+        y = lb_h + max(int(round(90 * sc)), ((H - 2 * lb_h) - block_h) // 2 - int(round(24 * sc)))
+        for tl in t_lines:
+            bb_t = draw.textbbox((0, 0), tl, font=f_title)
+            draw.text((margin_x, y - bb_t[1]), tl, fill=pal["title"], font=f_title)
+            y += t_step
+        y += int(round(14 * sc))
+        draw.rectangle([margin_x, y, margin_x + int(round(120 * sc)), y + max(2, int(round(3 * sc)))], fill=accent)
+        y += int(round(36 * sc))
+        for sl in s_lines:
+            bb_s = draw.textbbox((0, 0), sl, font=f_sub)
+            draw.text((margin_x, y - bb_s[1]), sl, fill=pal["sub"], font=f_sub)
+            y += int(round(46 * sc))
+        foot_y = H - lb_h - int(round(78 * sc))
+        if credit_txt:
+            draw.text((margin_x, foot_y), credit_txt, fill=pal["muted"], font=f_meta)
+        if year_txt:
+            bb_y = draw.textbbox((0, 0), year_txt, font=f_meta)
+            draw.text((W - margin_x - (bb_y[2] - bb_y[0]), foot_y), year_txt, fill=accent, font=f_meta)
+        return im
+
+    # Default: Centered Cinema Title
+    block_h = len(t_lines) * t_step + int(round(56 * sc)) + len(s_lines) * int(round(46 * sc))
+    y = lb_h + max(int(round(80 * sc)), ((H - 2 * lb_h) - block_h) // 2 - int(round(18 * sc)))
+    for tl in t_lines:
+        bb_t = draw.textbbox((0, 0), tl, font=f_title)
+        tw = bb_t[2] - bb_t[0]
+        draw.text(((W - tw) // 2, y - bb_t[1]), tl, fill=pal["title"], font=f_title)
+        y += t_step
+    y += int(round(16 * sc))
+    rw = int(round(116 * sc))
+    draw.rectangle([(W - rw) // 2, y, (W + rw) // 2, y + max(2, int(round(3 * sc)))], fill=accent)
+    y += int(round(38 * sc))
+    for sl in s_lines:
+        bb_s = draw.textbbox((0, 0), sl, font=f_sub)
+        sw_t = bb_s[2] - bb_s[0]
+        draw.text(((W - sw_t) // 2, y - bb_s[1]), sl, fill=pal["sub"], font=f_sub)
+        y += int(round(46 * sc))
+
+    foot_line = "  ·  ".join(x for x in (credit_txt, year_txt) if x)
+    if foot_line:
+        bb_m = draw.textbbox((0, 0), foot_line, font=f_meta)
+        mw = bb_m[2] - bb_m[0]
+        draw.text(((W - mw) // 2, H - lb_h - int(round(78 * sc))), foot_line, fill=pal["muted"], font=f_meta)
+    return im
+
+
+def _parse_credits_script(raw_lines: str) -> list[tuple[str, str, str]]:
+    """Parse editable credits text into ``(kind, col_a, col_b)`` entries.
+
+    Syntax:
+    * ``[SECTION]`` -> section heading
+    * ``Role :: Name`` -> two-column cinema credit row
+    * blank line -> vertical spacer
+    * plain text -> centered credit line
+    """
+    out: list[tuple[str, str, str]] = []
+    for raw in (raw_lines or "").splitlines():
+        s = _strip_emoji_for_pil(raw).strip()
+        if not s:
+            out.append(("gap", "", ""))
+            continue
+        if s.startswith("[") and s.endswith("]") and len(s) > 2:
+            out.append(("section", s[1:-1].strip(), ""))
+        elif "::" in s:
+            a, b = s.split("::", 1)
+            out.append(("pair", a.strip(), b.strip()))
+        else:
+            out.append(("line", s, ""))
+    return out
+
+
+def render_movie_credits_roll_image(
+    credits: dict[str, Any],
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
+) -> Image.Image:
+    """Render a full-height 1920px-wide cinema scrolling credit roll canvas (enters from bottom, rests on closing)."""
+    W, H = max(320, int(width)), max(180, int(height))
+    sc = H / 1080.0
+    pal = _resolve_palette(theme, style_overrides)
+
+    fam_disp = pal["font_display"]
+    fam_body = pal["font_body"]
+    f_title = _load_font(int(round(78 * sc)), bold=True, family=fam_disp)
+    f_sec = _load_font(int(round(28 * sc)), bold=True, family=fam_body)
+    f_role = _load_font(int(round(27 * sc)), bold=False, family=fam_body)
+    f_name = _load_font(int(round(30 * sc)), bold=True, family=fam_body)
+    f_close = _load_font(int(round(46 * sc)), bold=True, family=fam_disp)
+    f_sub = _load_font(int(round(26 * sc)), bold=False, family=fam_body)
+
+    entries = _parse_credits_script(str(credits.get("lines") or ""))
+    title_txt = _strip_emoji_for_pil(str(credits.get("title") or "")).replace(" — ", " · ")
+    sub_txt = _strip_emoji_for_pil(str(credits.get("subtitle") or "")).replace(" — ", " · ")
+    close_txt = _strip_emoji_for_pil(str(credits.get("closing_note") or "")).replace(" — ", " · ")
+
+    # Measure total vertical height needed cleanly
+    y_calc = int(round(H * 0.92))  # Starts just below bottom of first frame
+    if title_txt:
+        y_calc += int(round(110 * sc))
+    if sub_txt:
+        y_calc += int(round(56 * sc))
+    y_calc += int(round(72 * sc))
+    for kind, _a, _b in entries:
+        if kind == "gap":
+            y_calc += int(round(38 * sc))
+        elif kind == "section":
+            y_calc += int(round(76 * sc))
+        elif kind == "pair":
+            y_calc += int(round(52 * sc))
+        else:
+            y_calc += int(round(46 * sc))
+    y_calc += int(round(H * 0.55))  # Final closing note centers cleanly at the end!
+    if close_txt:
+        y_calc += int(round(80 * sc))
+    total_h = max(H + int(round(320 * sc)), y_calc + int(round(H * 0.45)))
+
+    im = Image.new("RGB", (W, total_h), pal["bg"])
+    draw = ImageDraw.Draw(im)
+    accent = pal["accent"]
+    cx = W // 2
+    col_gap = int(round(44 * sc))
+
+    y = int(round(H * 0.92))
+    if title_txt:
+        bb = draw.textbbox((0, 0), title_txt, font=f_title)
+        draw.text((cx - (bb[2] - bb[0]) // 2, y - bb[1]), title_txt, fill=pal["title"], font=f_title)
+        y += int(round(104 * sc))
+    if sub_txt:
+        bb = draw.textbbox((0, 0), sub_txt, font=f_sub)
+        draw.text((cx - (bb[2] - bb[0]) // 2, y - bb[1]), sub_txt, fill=pal["sub"], font=f_sub)
+        y += int(round(56 * sc))
+    rw = int(round(96 * sc))
+    draw.rectangle([cx - rw // 2, y, cx + rw // 2, y + max(2, int(round(3 * sc)))], fill=accent)
+    y += int(round(74 * sc))
+
+    for kind, a, b in entries:
+        if kind == "gap":
+            y += int(round(38 * sc))
+        elif kind == "section":
+            y += int(round(18 * sc))
+            bb = draw.textbbox((0, 0), a, font=f_sec)
+            draw.text((cx - (bb[2] - bb[0]) // 2, y - bb[1]), a, fill=accent, font=f_sec)
+            y += int(round(58 * sc))
+        elif kind == "pair":
+            bb_a = draw.textbbox((0, 0), a, font=f_role)
+            bb_b = draw.textbbox((0, 0), b, font=f_name)
+            draw.text((cx - col_gap // 2 - (bb_a[2] - bb_a[0]), y - bb_a[1]), a, fill=pal["sub"], font=f_role)
+            draw.text((cx + col_gap // 2, y - int(round(2 * sc)) - bb_b[1]), b, fill=pal["title"], font=f_name)
+            y += int(round(52 * sc))
+        else:
+            bb = draw.textbbox((0, 0), a, font=f_name)
+            draw.text((cx - (bb[2] - bb[0]) // 2, y - bb[1]), a, fill=pal["body"], font=f_name)
+            y += int(round(46 * sc))
+
+    # Closing mark centered neatly in the final viewport
+    y_end = total_h - int(round(H * 0.52))
+    draw.rectangle([cx - int(round(48 * sc)), y_end - int(round(36 * sc)),
+                    cx + int(round(48 * sc)), y_end - int(round(33 * sc))], fill=accent)
+    final_line = close_txt or sub_txt or "Thank you for watching"
+    bb_c = draw.textbbox((0, 0), final_line, font=f_close)
+    draw.text((cx - (bb_c[2] - bb_c[0]) // 2, y_end - bb_c[1]), final_line, fill=pal["title"], font=f_close)
+    return im
+
+
+def render_movie_credits_card_image(
+    credits: dict[str, Any],
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
+) -> Image.Image:
+    """Render a crisp 16:9 movie End Credits frame (preview of Scroll Roll OR static Editorial Fade Card)."""
+    W, H = max(320, int(width)), max(180, int(height))
+    sc = H / 1080.0
+    pal = _resolve_palette(theme, style_overrides)
+    mode = str(credits.get("mode") or "scroll").lower()
+
+    if mode == "scroll":
+        # Show the actual live cinema credit roll frame (composed cleanly at the main cast section)
+        roll = render_movie_credits_roll_image(credits, width=W, height=H, theme=theme, style_overrides=style_overrides)
+        crop_y = min(max(0, roll.height - H), int(round(H * 0.80)))
+        frame = roll.crop((0, crop_y, W, crop_y + H))
+        if bool(credits.get("letterbox", False)):
+            lb_h = int(round(H * 0.085))
+            dr = ImageDraw.Draw(frame)
+            dr.rectangle([0, 0, W, lb_h], fill=(0, 0, 0))
+            dr.rectangle([0, H - lb_h, W, H], fill=(0, 0, 0))
+        return frame
+
+    # Static Editorial Fade Card mode (asymmetric 2-column closing credits matching Trivia Cards)
+    split_x = int(round(W * 0.40))
+    im = _prepare_bg_canvas(
+        W, H, pal["bg"],
+        bg_image=str(credits.get("bg_image") or ""),
+        dim_pct=int(credits.get("bg_dim_pct") if credits.get("bg_dim_pct") is not None else 78),
+    )
+    draw = ImageDraw.Draw(im)
+    if not str(credits.get("bg_image") or "").strip():
+        draw.rectangle([split_x, 0, W, H], fill=pal["right_bg"])
+    draw.line([(split_x, int(round(76 * sc))), (split_x, H - int(round(76 * sc)))],
+              fill=pal["rule"], width=max(1, int(round(1.5 * sc))))
+
+    fam_disp = pal["font_display"]
+    fam_body = pal["font_body"]
+    f_title = _load_font(int(round(68 * sc)), bold=True, family=fam_disp)
+    f_sub = _load_font(int(round(28 * sc)), bold=False, family=fam_body)
+    f_sec = _load_font(int(round(24 * sc)), bold=True, family=fam_body)
+    f_role = _load_font(int(round(24 * sc)), bold=False, family=fam_body)
+    f_name = _load_font(int(round(26 * sc)), bold=True, family=fam_body)
+    f_foot = _load_font(int(round(21 * sc)), bold=False, family=fam_body)
+    accent = pal["accent"]
+
+    left_x = int(round(96 * sc))
+    left_w = split_x - left_x - int(round(64 * sc))
+    y = int(round(132 * sc))
+    title_txt = _strip_emoji_for_pil(str(credits.get("title") or "Thank you for watching")).replace(" — ", " · ")
+    sub_txt = _strip_emoji_for_pil(str(credits.get("subtitle") or "")).replace(" — ", " · ")
+    close_txt = _strip_emoji_for_pil(str(credits.get("closing_note") or "")).replace(" — ", " · ")
+
+    for tl in _wrap_text(draw, title_txt, f_title, left_w)[:3]:
+        bb = draw.textbbox((0, 0), tl, font=f_title)
+        draw.text((left_x, y - bb[1]), tl, fill=pal["title"], font=f_title)
+        y += int(round(78 * sc))
+    y += int(round(20 * sc))
+    draw.rectangle([left_x, y, left_x + int(round(88 * sc)), y + max(2, int(round(3 * sc)))], fill=accent)
+    y += int(round(34 * sc))
+    if sub_txt:
+        for sl in _wrap_text(draw, sub_txt, f_sub, left_w)[:2]:
+            bb = draw.textbbox((0, 0), sl, font=f_sub)
+            draw.text((left_x, y - bb[1]), sl, fill=pal["sub"], font=f_sub)
+            y += int(round(40 * sc))
+    if close_txt:
+        draw.text((left_x, H - int(round(104 * sc))), close_txt, fill=pal["muted"], font=f_foot)
+
+    # Right column: clean compact cast & credits table
+    entries = [e for e in _parse_credits_script(str(credits.get("lines") or "")) if e[0] != "gap"]
+    rx = split_x + int(round(76 * sc))
+    rw = W - rx - int(round(96 * sc))
+    ry = int(round(112 * sc))
+    max_y = H - int(round(96 * sc))
+    for kind, a, b in entries:
+        if ry > max_y - int(round(42 * sc)):
+            break
+        if kind == "section":
+            ry += int(round(14 * sc))
+            draw.text((rx, ry), a, fill=accent, font=f_sec)
+            ry += int(round(38 * sc))
+            draw.line([(rx, ry), (rx + rw, ry)], fill=pal["rule"], width=1)
+            ry += int(round(16 * sc))
+        elif kind == "pair":
+            draw.text((rx, ry), a, fill=pal["sub"], font=f_role)
+            bb_b = draw.textbbox((0, 0), b, font=f_name)
+            draw.text((rx + rw - (bb_b[2] - bb_b[0]), ry - int(round(2 * sc))), b, fill=pal["title"], font=f_name)
+            ry += int(round(44 * sc))
+        else:
+            draw.text((rx, ry), a, fill=pal["body"], font=f_role)
+            ry += int(round(40 * sc))
+
+    if bool(credits.get("letterbox", False)):
+        lb_h = int(round(H * 0.085))
+        draw.rectangle([0, 0, W, lb_h], fill=(0, 0, 0))
+        draw.rectangle([0, H - lb_h, W, H], fill=(0, 0, 0))
+    return im
+
+
 # ---------------------------------------------------------------------------
 # Video & End-Credits / Markdown Exporters
 # ---------------------------------------------------------------------------
@@ -1664,15 +2195,20 @@ def render_trivia_video(
     fade_sec: float = 0.75,
     gap_sec: float = 0.25,
     theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
+    intro: dict[str, Any] | None = None,
+    credits: dict[str, Any] | None = None,
     music_path: str = "",
     music_start_sec: float = 0.0,
     normalize_audio: bool = True,
     say: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Render ONLY the enabled trivia cards in *cards* into a crisp fade-in/fade-out MP4."""
+    """Render Movie Intro + enabled Trivia Cards + Movie End Credits (scroll or card) into a single MP4."""
     active = [c for c in (cards or []) if c.get("enabled", True)]
-    if not active:
-        raise ValueError("No trivia cards are checked/enabled! Check at least one category or card first.")
+    use_intro = bool(isinstance(intro, dict) and intro.get("enabled", False))
+    use_credits = bool(isinstance(credits, dict) and credits.get("enabled", False))
+    if not active and not use_intro and not use_credits:
+        raise ValueError("Nothing is enabled! Check at least one Trivia category/card, Movie Intro, or End Credits.")
 
     ffmpeg = cm_mod._find_ffmpeg()
     if not ffmpeg:
@@ -1682,31 +2218,28 @@ def render_trivia_video(
     fps = max(24, min(60, int(fps)))
     fade = max(0.15, min(2.0, float(fade_sec)))
     gap = max(0.0, min(2.0, float(gap_sec)))
-    pal = _THEME_PALETTES.get(theme, _THEME_PALETTES["cinema"])
+    pal = _resolve_palette(theme, style_overrides)
     bg_hex = "#{:02x}{:02x}{:02x}".format(*pal["bg_edge"])
 
     out_abs = os.path.abspath(out_mp4)
     os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
 
-    total = len(active)
+    total_parts = len(active) + (1 if use_intro else 0) + (1 if use_credits else 0)
+    step_i = 0
     total_sec = 0.0
 
     with tempfile.TemporaryDirectory(prefix="mcsm_trivia_") as tmp:
         seg_paths: list[str] = []
-        for idx, card in enumerate(active, 1):
-            if prog_mod.is_cancelled():
-                raise prog_mod.CancelledError("Server Trivia render cancelled.")
-            hold = max(2.0, min(20.0, float(card.get("hold_sec") or 5.5)))
-            seg_dur = fade + hold + fade + gap
+
+        def _encode_still(im: Image.Image, seg_name: str, hold_s: float, label: str) -> float:
+            nonlocal total_sec
+            hold_c = max(2.0, min(30.0, float(hold_s)))
+            seg_dur = fade + hold_c + fade + gap
             total_sec += seg_dur
-            fade_out_start = max(0.05, fade + hold)
-
-            prog_mod.report(idx - 1, total + 2, f"Rendering trivia card {idx}/{total}: {card.get('title', '')[:36]}…")
-            im = render_trivia_card_image(card, width=W, height=H, theme=theme)
-            png_p = os.path.join(tmp, f"card_{idx:03d}.png")
+            fade_out_start = max(0.05, fade + hold_c)
+            png_p = os.path.join(tmp, f"{seg_name}.png")
             im.save(png_p, format="PNG", compress_level=1)
-
-            seg_p = os.path.join(tmp, f"seg_{idx:03d}.mp4")
+            seg_p = os.path.join(tmp, f"{seg_name}.mp4")
             vf = (
                 f"format=yuv420p,"
                 f"fade=t=in:st=0:d={fade:.3f}:color={bg_hex},"
@@ -1721,8 +2254,73 @@ def render_trivia_video(
                 "-pix_fmt", "yuv420p", "-r", str(fps), "-an",
                 seg_p,
             ]
-            cm_mod._run_ffmpeg_cancelable(cmd, label=f"Trivia card {idx}/{total}")
+            cm_mod._run_ffmpeg_cancelable(cmd, label=label)
             seg_paths.append(seg_p)
+            return seg_dur
+
+        # 1. Optional Movie Opening Intro
+        if use_intro and intro is not None:
+            if prog_mod.is_cancelled():
+                raise prog_mod.CancelledError("Movie render cancelled.")
+            prog_mod.report(step_i, total_parts + 2, "Rendering Movie Opening Intro…")
+            im_in = render_movie_intro_image(intro, width=W, height=H, theme=theme, style_overrides=style_overrides)
+            _encode_still(im_in, "000_intro", float(intro.get("hold_sec") or 5.0), "Movie Intro")
+            step_i += 1
+
+        # 2. Enabled Server Trivia Cards
+        for idx, card in enumerate(active, 1):
+            if prog_mod.is_cancelled():
+                raise prog_mod.CancelledError("Server Trivia render cancelled.")
+            prog_mod.report(step_i, total_parts + 2, f"Rendering trivia card {idx}/{len(active)}: {card.get('title', '')[:36]}…")
+            im = render_trivia_card_image(card, width=W, height=H, theme=theme, style_overrides=style_overrides)
+            _encode_still(im, f"card_{idx:03d}", float(card.get("hold_sec") or 5.5), f"Trivia card {idx}/{len(active)}")
+            step_i += 1
+
+        # 3. Optional Movie End Credits (Scrolling Cinema Roll OR Editorial Fade Card)
+        if use_credits and credits is not None:
+            if prog_mod.is_cancelled():
+                raise prog_mod.CancelledError("Movie render cancelled.")
+            cmode = str(credits.get("mode") or "scroll").lower()
+            cdur = max(6.0, min(120.0, float(credits.get("duration_sec") or 20.0)))
+            if cmode == "scroll":
+                prog_mod.report(step_i, total_parts + 2, f"Rendering Movie Scrolling End Credits ({cdur:.0f}s)…")
+                roll_im = render_movie_credits_roll_image(credits, width=W, height=H, theme=theme, style_overrides=style_overrides)
+                roll_png = os.path.join(tmp, "999_credits_roll.png")
+                roll_im.save(roll_png, format="PNG", compress_level=1)
+                travel_px = max(1, roll_im.height - H)
+                scroll_t = max(4.0, cdur - 2.6)  # Hold closing note cleanly at bottom for ~2.2s before fade-out
+                px_per_sec = travel_px / scroll_t
+                fade_out_st = max(1.0, cdur - max(1.0, fade))
+                vf_parts = [
+                    f"crop={W}:{H}:0:'min({travel_px},max(0,(t-0.35)*{px_per_sec:.4f}))'",
+                ]
+                if bool(credits.get("letterbox", False)):
+                    lb_h = int(round(H * 0.085))
+                    vf_parts.append(f"drawbox=x=0:y=0:w={W}:h={lb_h}:color=black:t=fill")
+                    vf_parts.append(f"drawbox=x=0:y={H - lb_h}:w={W}:h={lb_h}:color=black:t=fill")
+                vf_parts.extend([
+                    "format=yuv420p",
+                    f"fade=t=in:st=0:d={fade:.3f}:color={bg_hex}",
+                    f"fade=t=out:st={fade_out_st:.3f}:d={max(1.0, fade):.3f}:color={bg_hex}",
+                ])
+                seg_cr = os.path.join(tmp, "999_credits.mp4")
+                cmd_cr = [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-loop", "1", "-framerate", str(fps), "-t", f"{cdur:.3f}",
+                    "-i", roll_png,
+                    "-vf", ",".join(vf_parts),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                    "-pix_fmt", "yuv420p", "-r", str(fps), "-an",
+                    seg_cr,
+                ]
+                cm_mod._run_ffmpeg_cancelable(cmd_cr, label="Movie End Credits Roll")
+                seg_paths.append(seg_cr)
+                total_sec += cdur
+            else:
+                prog_mod.report(step_i, total_parts + 2, "Rendering Movie End Credits Card…")
+                im_cr = render_movie_credits_card_image(credits, width=W, height=H, theme=theme, style_overrides=style_overrides)
+                _encode_still(im_cr, "999_credits", min(20.0, cdur), "Movie End Credits Card")
+            step_i += 1
 
         concat_txt = os.path.join(tmp, "concat.txt")
         with open(concat_txt, "w", encoding="utf-8") as fh:
@@ -1733,7 +2331,7 @@ def render_trivia_video(
         out_part = out_abs + ".part.mp4"
         mp = str(music_path or "").strip()
         if mp and os.path.isfile(mp):
-            prog_mod.report(total, total + 2, "Mixing background music & normalizing (-14 LUFS)…")
+            prog_mod.report(total_parts, total_parts + 2, "Mixing background music & normalizing (-14 LUFS)…")
             st_s = max(0.0, float(music_start_sec or 0.0))
             af_parts = [
                 "aformat=sample_rates=48000:channel_layouts=stereo",
@@ -1743,7 +2341,7 @@ def render_trivia_video(
             if normalize_audio and total_sec >= 2.5:
                 af_parts.append("loudnorm=I=-14:TP=-1.5:LRA=11")
             fi = min(0.8, total_sec * 0.12)
-            fo = min(2.0, total_sec * 0.18)
+            fo = min(2.4, total_sec * 0.18)
             af_parts.append(f"afade=t=in:st=0:d={fi:.3f}")
             if total_sec > fi + fo + 0.3:
                 af_parts.append(f"afade=t=out:st={max(0.0, total_sec - fo):.3f}:d={fo:.3f}")
@@ -1758,7 +2356,7 @@ def render_trivia_video(
                 out_part,
             ]
         else:
-            prog_mod.report(total, total + 2, "Joining Server Trivia MP4…")
+            prog_mod.report(total_parts, total_parts + 2, "Joining Movie Trivia MP4…")
             cmd_fin = [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "concat", "-safe", "0", "-i", concat_txt,
@@ -1766,16 +2364,18 @@ def render_trivia_video(
                 out_part,
             ]
 
-        cm_mod._run_ffmpeg_cancelable(cmd_fin, label="Finalizing Server Trivia MP4")
+        cm_mod._run_ffmpeg_cancelable(cmd_fin, label="Finalizing Server Trivia Movie MP4")
         os.replace(out_part, out_abs)
 
-    prog_mod.report(total + 2, total + 2, "Done!")
+    prog_mod.report(total_parts + 2, total_parts + 2, "Done!")
     size_mb = os.path.getsize(out_abs) / (1024 * 1024) if os.path.isfile(out_abs) else 0.0
     if say:
-        say(f"Rendered Server Trivia MP4: {out_abs} ({total} cards, {total_sec:.1f}s, {size_mb:.1f} MB)")
+        say(f"Rendered Server Trivia Movie MP4: {out_abs} ({len(active)} cards, {total_sec:.1f}s, {size_mb:.1f} MB)")
     return {
         "out_path": out_abs,
-        "cards": total,
+        "cards": len(active),
+        "has_intro": use_intro,
+        "has_credits": use_credits,
         "duration_sec": round(total_sec, 1),
         "size_mb": round(size_mb, 2),
     }
@@ -1786,14 +2386,16 @@ def export_trivia_cards_to_credits(
     cards: list[dict[str, Any]],
     *,
     theme: str = "cinema",
+    style_overrides: dict[str, Any] | None = None,
+    intro: dict[str, Any] | None = None,
+    credits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Render enabled trivia cards to PNGs and append them cleanly to End Credits ``credits_picks.json``.
-
-    Never deletes or overwrites existing Discord screenshot picks!
-    """
+    """Render enabled trivia cards (and optional Intro / Credits cards) to PNGs and append to End Credits."""
     active = [c for c in (cards or []) if c.get("enabled", True)]
-    if not active:
-        raise ValueError("No trivia cards are checked/enabled! Check at least one category or card first.")
+    use_intro = bool(isinstance(intro, dict) and intro.get("enabled", False))
+    use_credits = bool(isinstance(credits, dict) and credits.get("enabled", False))
+    if not active and not use_intro and not use_credits:
+        raise ValueError("Nothing is checked/enabled! Check at least one category, Intro, or End Credits first.")
 
     wdir = dt_mod.resolve_world_dir(world_dir)
     out_dir = os.path.join(wdir, "trivia_cards")
@@ -1806,13 +2408,9 @@ def export_trivia_cards_to_credits(
     added = 0
     updated = 0
     today = datetime.now().strftime("%Y-%m-%d")
-    for idx, card in enumerate(active, 1):
-        cid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(card.get("id") or f"trivia_{idx}")).strip("_")
-        png_path = os.path.join(out_dir, f"trivia_{cid}.png")
-        im = render_trivia_card_image(card, width=1920, height=1080, theme=theme)
-        im.save(png_path, format="PNG")
 
-        item_id = f"server_trivia::{cid}"
+    def _upsert(item_id: str, png_path: str, caption: str) -> None:
+        nonlocal added, updated
         entry = {
             "id": item_id,
             "kind": "image",
@@ -1820,7 +2418,7 @@ def export_trivia_cards_to_credits(
             "abs_path": png_path,
             "day": today,
             "author": "Server Trivia",
-            "caption": str(card.get("title") or "Server Trivia"),
+            "caption": caption,
             "has_rec": True,
             "layout": "solo",
             "fit_mode": "fit",
@@ -1836,8 +2434,32 @@ def export_trivia_cards_to_credits(
             existing_idx[item_id] = len(items) - 1
             added += 1
 
+    exported = 0
+    if use_intro and intro is not None:
+        p_in = os.path.join(out_dir, "trivia_movie_intro.png")
+        render_movie_intro_image(intro, width=1920, height=1080, theme=theme, style_overrides=style_overrides).save(p_in, format="PNG")
+        _upsert("server_trivia::__intro__", p_in, str(intro.get("title") or "Movie Intro"))
+        exported += 1
+
+    for idx, card in enumerate(active, 1):
+        cid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(card.get("id") or f"trivia_{idx}")).strip("_")
+        png_path = os.path.join(out_dir, f"trivia_{cid}.png")
+        im = render_trivia_card_image(card, width=1920, height=1080, theme=theme, style_overrides=style_overrides)
+        im.save(png_path, format="PNG")
+        _upsert(f"server_trivia::{cid}", png_path, str(card.get("title") or "Server Trivia"))
+        exported += 1
+
+    if use_credits and credits is not None:
+        p_cr = os.path.join(out_dir, "trivia_movie_credits.png")
+        render_movie_credits_card_image(
+            {**credits, "mode": "card"},
+            width=1920, height=1080, theme=theme, style_overrides=style_overrides,
+        ).save(p_cr, format="PNG")
+        _upsert("server_trivia::__credits__", p_cr, str(credits.get("title") or "Movie End Credits"))
+        exported += 1
+
     cm_mod.save_picks(wdir, items, cur.get("settings"))
-    return {"added": added, "updated": updated, "total_exported": len(active), "folder": out_dir}
+    return {"added": added, "updated": updated, "total_exported": exported, "folder": out_dir}
 
 
 def export_trivia_markdown(

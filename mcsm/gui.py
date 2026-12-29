@@ -5610,28 +5610,39 @@ class App(ttk.Frame):
         ttk.Button(lbtns, text="Delete Card", command=lambda: delete_selected_card()).pack(side="left", padx=(0, 4))
         ttk.Button(lbtns, text="Save Picks", command=lambda: save_deck(notify=True)).pack(side="right")
 
-        # Right Top: Live Cinema Preview
-        prev_frm = ttk.LabelFrame(right, text="3. Live 16:9 Cinema Card Preview (click preview to zoom full-size)", padding=(6, 6))
+        # Right Top: Live Cinema Preview + Mode Switcher (Intro / Selected Card / End Credits)
+        prev_frm = ttk.LabelFrame(right, text="3. Live 16:9 Movie Preview (click image to zoom full-size)", padding=(6, 6))
         prev_frm.pack(fill="x")
+        pbar = ttk.Frame(prev_frm)
+        pbar.pack(fill="x", pady=(0, 4))
+        prev_mode_var = tk.StringVar(value="card")
+        ttk.Radiobutton(pbar, text="🎬 Intro", value="intro", variable=prev_mode_var, command=lambda: render_current_preview()).pack(side="left", padx=(0, 8))
+        ttk.Radiobutton(pbar, text="🃏 Selected Card", value="card", variable=prev_mode_var, command=lambda: render_current_preview()).pack(side="left", padx=(0, 8))
+        ttk.Radiobutton(pbar, text="🎞 End Credits", value="credits", variable=prev_mode_var, command=lambda: render_current_preview()).pack(side="left", padx=(0, 8))
+        ttk.Button(pbar, text="🔍 Zoom", command=lambda: _zoom_preview()).pack(side="right")
+
         prev_lbl = tk.Label(prev_frm, bg="#080a0f", cursor="hand2", text="Select a trivia card to preview", fg="#9aa6bf")
         prev_lbl.pack(fill="x", expand=True)
-        prev_state: dict[str, object] = {"tk_img": None, "pil_img": None, "card_idx": -1}
+        prev_state: dict[str, object] = {"tk_img": None, "pil_img": None, "label": "Server Trivia"}
 
         def _zoom_preview(_e=None) -> None:
             im_full = prev_state.get("pil_img")
             if im_full is None:
                 return
-            idx_c = int(prev_state.get("card_idx") or -1)
-            ttl = cards[idx_c].get("title", "Server Trivia Card") if 0 <= idx_c < len(cards) else "Server Trivia Card"
-            self._open_zoomable_image(im_full, title=f"Server Trivia Preview — {ttl}")
+            self._open_zoomable_image(im_full, title=f"Movie Preview — {prev_state.get('label') or 'Server Trivia'}")
 
         prev_lbl.bind("<Button-1>", _zoom_preview)
 
-        # Right Middle: Inline Card Editor
-        ed_frm = ttk.LabelFrame(right, text="Edit Selected Card (customize wording, category or hold time)", padding=(6, 6))
-        ed_frm.pack(fill="both", expand=True, pady=(6, 0))
-        ed_frm.columnconfigure(1, weight=1)
-        ed_frm.columnconfigure(3, weight=1)
+        # Right Bottom: 4-Tab Full Customizer Notebook (Selected Card | Movie Intro | End Credits | Look, Music & Output)
+        ed_nb = ttk.Notebook(right)
+        ed_nb.pack(fill="both", expand=True, pady=(6, 0))
+
+        # ── Tab 1: Selected Trivia Card Editor ──────────────────────────
+        tab_card = ttk.Frame(ed_nb, padding=8)
+        tab_card.columnconfigure(1, weight=1)
+        tab_card.columnconfigure(3, weight=1)
+        tab_card.rowconfigure(3, weight=1)
+        ed_nb.add(tab_card, text="🃏 Selected Card")
 
         cat_display_list = [f"{ic} {lbl}" for _k, ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES]
         cat_disp_to_key = {f"{ic} {lbl}": k for k, ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES}
@@ -5639,46 +5650,178 @@ class App(ttk.Frame):
 
         v_cat = tk.StringVar(value=cat_display_list[0])
         v_hold = tk.StringVar(value="6.0")
-        v_kicker = tk.StringVar()
         v_title = tk.StringVar()
         v_sub = tk.StringVar()
         v_foot = tk.StringVar()
 
-        ttk.Label(ed_frm, text="Category:").grid(row=0, column=0, sticky="w", pady=2)
-        ttk.Combobox(ed_frm, textvariable=v_cat, values=cat_display_list, state="readonly", width=22).grid(row=0, column=1, sticky="ew", padx=(4, 8), pady=2)
-        ttk.Label(ed_frm, text="Hold (s):").grid(row=0, column=2, sticky="w", pady=2)
-        ttk.Entry(ed_frm, textvariable=v_hold, width=7).grid(row=0, column=3, sticky="w", padx=(4, 0), pady=2)
+        ttk.Label(tab_card, text="Category:").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Combobox(tab_card, textvariable=v_cat, values=cat_display_list, state="readonly", width=22).grid(row=0, column=1, sticky="ew", padx=(4, 8), pady=2)
+        ttk.Label(tab_card, text="Hold (s):").grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Entry(tab_card, textvariable=v_hold, width=7).grid(row=0, column=3, sticky="w", padx=(4, 0), pady=2)
 
-        ttk.Label(ed_frm, text="Kicker:").grid(row=1, column=0, sticky="w", pady=2)
-        ttk.Entry(ed_frm, textvariable=v_kicker).grid(row=1, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+        ttk.Label(tab_card, text="Title:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_card, textvariable=v_title).grid(row=1, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
 
-        ttk.Label(ed_frm, text="Title:").grid(row=2, column=0, sticky="w", pady=2)
-        ttk.Entry(ed_frm, textvariable=v_title).grid(row=2, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+        ttk.Label(tab_card, text="Subtitle:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_card, textvariable=v_sub).grid(row=2, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
 
-        ttk.Label(ed_frm, text="Subtitle:").grid(row=3, column=0, sticky="w", pady=2)
-        ttk.Entry(ed_frm, textvariable=v_sub).grid(row=3, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+        ttk.Label(tab_card, text="Rows:").grid(row=3, column=0, sticky="nw", pady=2)
+        lines_txt = tk.Text(tab_card, height=6, wrap="word", font=("Segoe UI", 9))
+        lines_txt.grid(row=3, column=1, columnspan=3, sticky="nsew", padx=(4, 0), pady=2)
 
-        ttk.Label(ed_frm, text="Lines:").grid(row=4, column=0, sticky="nw", pady=2)
-        lines_txt = tk.Text(ed_frm, height=5, wrap="word", font=("Segoe UI", 9))
-        lines_txt.grid(row=4, column=1, columnspan=3, sticky="nsew", padx=(4, 0), pady=2)
-        ed_frm.rowconfigure(4, weight=1)
-
-        ed_bot = ttk.Frame(ed_frm)
-        ed_bot.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        ed_bot = ttk.Frame(tab_card)
+        ed_bot.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(5, 0))
         ttk.Label(ed_bot, text="Footer:").pack(side="left")
-        ttk.Entry(ed_bot, textvariable=v_foot, width=28).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        ttk.Entry(ed_bot, textvariable=v_foot, width=26).pack(side="left", fill="x", expand=True, padx=(4, 8))
         ttk.Button(ed_bot, text="Apply Card Edits", command=lambda: apply_card_edits()).pack(side="right")
 
-        # Right Bottom: Style, Music & Output Path
-        opt_frm = ttk.LabelFrame(right, text="4. Style, Optional Music & Output MP4", padding=(6, 6))
-        opt_frm.pack(fill="x", pady=(6, 0))
-        opt_frm.columnconfigure(1, weight=1)
+        # ── Tab 2: Movie Opening Intro ──────────────────────────────────
+        tab_intro = ttk.Frame(ed_nb, padding=8)
+        tab_intro.columnconfigure(1, weight=1)
+        ed_nb.add(tab_intro, text="🎬 Movie Intro")
+
+        intro_cfg = dict(st_mod.default_movie_intro(wname))
+        if isinstance(deck.get("intro"), dict):
+            intro_cfg.update(deck["intro"])
+
+        in_lay_labels = [lbl for _k, lbl in st_mod.INTRO_LAYOUT_OPTIONS]
+        in_lay_lbl_to_key = {lbl: k for k, lbl in st_mod.INTRO_LAYOUT_OPTIONS}
+        in_lay_key_to_lbl = {k: lbl for k, lbl in st_mod.INTRO_LAYOUT_OPTIONS}
+
+        v_in_en = tk.BooleanVar(value=bool(intro_cfg.get("enabled", True)))
+        v_in_lay = tk.StringVar(value=in_lay_key_to_lbl.get(str(intro_cfg.get("layout") or "centered"), in_lay_labels[0]))
+        v_in_hold = tk.StringVar(value=f"{float(intro_cfg.get('hold_sec') or 5.0):.1f}")
+        v_in_lb = tk.BooleanVar(value=bool(intro_cfg.get("letterbox", True)))
+        v_in_title = tk.StringVar(value=str(intro_cfg.get("title") or wname))
+        v_in_sub = tk.StringVar(value=str(intro_cfg.get("subtitle") or "A Server Chronicle"))
+        v_in_credit = tk.StringVar(value=str(intro_cfg.get("credit_line") or ""))
+        v_in_year = tk.StringVar(value=str(intro_cfg.get("year_line") or "2025 · 2026"))
+        v_in_bg = tk.StringVar(value=str(intro_cfg.get("bg_image") or ""))
+        v_in_dim = tk.StringVar(value=str(int(intro_cfg.get("bg_dim_pct") if intro_cfg.get("bg_dim_pct") is not None else 62)))
+
+        in_top = ttk.Frame(tab_intro)
+        in_top.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        ttk.Checkbutton(in_top, text="Include Movie Opening Intro", variable=v_in_en, command=lambda: on_movie_setting_change("intro")).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(in_top, text="Cinema Letterbox (2.39:1)", variable=v_in_lb, command=lambda: on_movie_setting_change("intro")).pack(side="left")
+
+        in_r1 = ttk.Frame(tab_intro)
+        in_r1.grid(row=1, column=0, columnspan=3, sticky="ew", pady=2)
+        ttk.Label(in_r1, text="Layout:").pack(side="left")
+        cb_in_lay = ttk.Combobox(in_r1, textvariable=v_in_lay, values=in_lay_labels, state="readonly", width=26)
+        cb_in_lay.pack(side="left", padx=(4, 12))
+        ttk.Label(in_r1, text="Hold (s):").pack(side="left")
+        ttk.Entry(in_r1, textvariable=v_in_hold, width=6).pack(side="left", padx=(4, 0))
+
+        ttk.Label(tab_intro, text="Movie Title:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_intro, textvariable=v_in_title).grid(row=2, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(tab_intro, text="Tagline / Subtitle:").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_intro, textvariable=v_in_sub).grid(row=3, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(tab_intro, text="Credit Line:").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_intro, textvariable=v_in_credit).grid(row=4, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(tab_intro, text="Year / Era:").grid(row=5, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_intro, textvariable=v_in_year).grid(row=5, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(tab_intro, text="Bg Image (opt):").grid(row=6, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_intro, textvariable=v_in_bg).grid(row=6, column=1, sticky="ew", padx=(4, 4), pady=2)
+        in_bg_btns = ttk.Frame(tab_intro)
+        in_bg_btns.grid(row=6, column=2, sticky="e", pady=2)
+        ttk.Button(in_bg_btns, text="Browse…", command=lambda: pick_bg_image(v_in_bg, "intro")).pack(side="left", padx=(0, 3))
+        ttk.Button(in_bg_btns, text="Clear", command=lambda: (v_in_bg.set(""), on_movie_setting_change("intro"))).pack(side="left", padx=(0, 6))
+        ttk.Label(in_bg_btns, text="Dim%:").pack(side="left")
+        ttk.Entry(in_bg_btns, textvariable=v_in_dim, width=4).pack(side="left", padx=(2, 0))
+
+        ttk.Button(tab_intro, text="Apply & Preview Movie Intro", command=lambda: on_movie_setting_change("intro")).grid(row=7, column=0, columnspan=3, sticky="e", pady=(8, 0))
+
+        # ── Tab 3: Movie End Credits ────────────────────────────────────
+        tab_cred = ttk.Frame(ed_nb, padding=8)
+        tab_cred.columnconfigure(1, weight=1)
+        tab_cred.rowconfigure(5, weight=1)
+        ed_nb.add(tab_cred, text="🎞 End Credits")
+
+        cred_cfg = dict(st_mod.default_movie_credits(wname))
+        if isinstance(deck.get("credits"), dict):
+            cred_cfg.update(deck["credits"])
+
+        cr_mode_labels = [lbl for _k, lbl in st_mod.CREDITS_MODE_OPTIONS]
+        cr_mode_lbl_to_key = {lbl: k for k, lbl in st_mod.CREDITS_MODE_OPTIONS}
+        cr_mode_key_to_lbl = {k: lbl for k, lbl in st_mod.CREDITS_MODE_OPTIONS}
+
+        v_cr_en = tk.BooleanVar(value=bool(cred_cfg.get("enabled", True)))
+        v_cr_mode = tk.StringVar(value=cr_mode_key_to_lbl.get(str(cred_cfg.get("mode") or "scroll"), cr_mode_labels[0]))
+        v_cr_dur = tk.StringVar(value=f"{float(cred_cfg.get('duration_sec') or 20.0):.1f}")
+        v_cr_lb = tk.BooleanVar(value=bool(cred_cfg.get("letterbox", False)))
+        v_cr_title = tk.StringVar(value=str(cred_cfg.get("title") or wname))
+        v_cr_sub = tk.StringVar(value=str(cred_cfg.get("subtitle") or "Thank you for watching"))
+        v_cr_close = tk.StringVar(value=str(cred_cfg.get("closing_note") or "Until the next chapter."))
+        v_cr_bg = tk.StringVar(value=str(cred_cfg.get("bg_image") or ""))
+        v_cr_dim = tk.StringVar(value=str(int(cred_cfg.get("bg_dim_pct") if cred_cfg.get("bg_dim_pct") is not None else 78)))
+
+        cr_top = ttk.Frame(tab_cred)
+        cr_top.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        ttk.Checkbutton(cr_top, text="Include Movie End Credits", variable=v_cr_en, command=lambda: on_movie_setting_change("credits")).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(cr_top, text="Cinema Letterbox", variable=v_cr_lb, command=lambda: on_movie_setting_change("credits")).pack(side="left")
+
+        cr_r1 = ttk.Frame(tab_cred)
+        cr_r1.grid(row=1, column=0, columnspan=3, sticky="ew", pady=2)
+        ttk.Label(cr_r1, text="Style:").pack(side="left")
+        cb_cr_mode = ttk.Combobox(cr_r1, textvariable=v_cr_mode, values=cr_mode_labels, state="readonly", width=26)
+        cb_cr_mode.pack(side="left", padx=(4, 10))
+        ttk.Label(cr_r1, text="Duration (s):").pack(side="left")
+        ttk.Entry(cr_r1, textvariable=v_cr_dur, width=6).pack(side="left", padx=(4, 0))
+
+        cr_r2 = ttk.Frame(tab_cred)
+        cr_r2.grid(row=2, column=0, columnspan=3, sticky="ew", pady=2)
+        ttk.Label(cr_r2, text="Title:").pack(side="left")
+        ttk.Entry(cr_r2, textvariable=v_cr_title, width=18).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        ttk.Label(cr_r2, text="Subtitle:").pack(side="left")
+        ttk.Entry(cr_r2, textvariable=v_cr_sub, width=20).pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+        ttk.Label(tab_cred, text="Closing Note:").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_cred, textvariable=v_cr_close).grid(row=3, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(tab_cred, text="Card Bg (opt):").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(tab_cred, textvariable=v_cr_bg).grid(row=4, column=1, sticky="ew", padx=(4, 4), pady=2)
+        cr_bg_btns = ttk.Frame(tab_cred)
+        cr_bg_btns.grid(row=4, column=2, sticky="e", pady=2)
+        ttk.Button(cr_bg_btns, text="Browse…", command=lambda: pick_bg_image(v_cr_bg, "credits")).pack(side="left", padx=(0, 3))
+        ttk.Button(cr_bg_btns, text="Clear", command=lambda: (v_cr_bg.set(""), on_movie_setting_change("credits"))).pack(side="left", padx=(0, 4))
+        ttk.Label(cr_bg_btns, text="Dim%:").pack(side="left")
+        ttk.Entry(cr_bg_btns, textvariable=v_cr_dim, width=4).pack(side="left", padx=(2, 0))
+
+        ttk.Label(tab_cred, text="Credits Roll:\n([SECTION]\nRole :: Name)", font=("Segoe UI", 8)).grid(row=5, column=0, sticky="nw", pady=2)
+        cred_txt = tk.Text(tab_cred, height=6, wrap="word", font=("Segoe UI", 9))
+        cred_txt.grid(row=5, column=1, columnspan=2, sticky="nsew", padx=(4, 0), pady=2)
+        cred_txt.insert("1.0", str(cred_cfg.get("lines") or ""))
+
+        cr_bot = ttk.Frame(tab_cred)
+        cr_bot.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        ttk.Button(cr_bot, text="↻ Auto-Fill Cast from World", command=lambda: autofill_credits_cast()).pack(side="left")
+        ttk.Button(cr_bot, text="Apply & Preview End Credits", command=lambda: on_movie_setting_change("credits")).pack(side="right")
+
+        # ── Tab 4: Look, Colors, Fonts, Music & Output ──────────────────
+        tab_look = ttk.Frame(ed_nb, padding=8)
+        tab_look.columnconfigure(1, weight=1)
+        ed_nb.add(tab_look, text="🎨 Look, Music & Output")
 
         theme_labels = [lbl for _k, lbl in st_mod.CARD_THEMES]
         theme_lbl_to_key = {lbl: k for k, lbl in st_mod.CARD_THEMES}
         theme_key_to_lbl = {k: lbl for k, lbl in st_mod.CARD_THEMES}
 
+        ov_saved = dict(st_mod.default_style_overrides())
+        if isinstance(deck.get("style_overrides"), dict):
+            ov_saved.update(deck["style_overrides"])
+
         v_theme = tk.StringVar(value=theme_key_to_lbl.get(str(deck.get("theme") or "cinema"), theme_labels[0]))
+        v_fdisp = tk.StringVar(value=ov_saved.get("font_display") or "(Theme Default)")
+        v_fbody = tk.StringVar(value=ov_saved.get("font_body") or "(Theme Default)")
+        v_c_bg = tk.StringVar(value=ov_saved.get("bg_color") or "")
+        v_c_acc = tk.StringVar(value=ov_saved.get("accent_color") or "")
+        v_c_ttl = tk.StringVar(value=ov_saved.get("title_color") or "")
+        v_c_bdy = tk.StringVar(value=ov_saved.get("body_color") or "")
+
         v_fps = tk.StringVar(value=str(int(deck.get("fps") or 30)))
         v_fade = tk.StringVar(value=str(float(deck.get("fade_sec") or 0.75)))
         v_gap = tk.StringVar(value=str(float(deck.get("gap_sec") or 0.25)))
@@ -5686,31 +5829,49 @@ class App(ttk.Frame):
         v_norm = tk.BooleanVar(value=bool(deck.get("normalize_audio", True)))
 
         def_out_dir = mo.project_clips_folder(self.mon_current) if getattr(self, "mon_current", None) else mo.default_videos_dir()
-        v_out = tk.StringVar(value=os.path.join(def_out_dir, f"Server Trivia - {wname}.mp4"))
+        v_out = tk.StringVar(value=os.path.join(def_out_dir, f"Server Movie - {wname}.mp4"))
 
-        r_st = ttk.Frame(opt_frm)
+        r_st = ttk.Frame(tab_look)
         r_st.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
         ttk.Label(r_st, text="Theme:").pack(side="left")
-        cb_theme = ttk.Combobox(r_st, textvariable=v_theme, values=theme_labels, state="readonly", width=28)
+        cb_theme = ttk.Combobox(r_st, textvariable=v_theme, values=theme_labels, state="readonly", width=30)
         cb_theme.pack(side="left", padx=(4, 10))
         ttk.Label(r_st, text="FPS:").pack(side="left")
         ttk.Combobox(r_st, textvariable=v_fps, values=["30", "60"], state="readonly", width=5).pack(side="left", padx=(3, 8))
-        ttk.Label(r_st, text="Fade (s):").pack(side="left")
-        ttk.Entry(r_st, textvariable=v_fade, width=5).pack(side="left", padx=(3, 8))
-        ttk.Label(r_st, text="Gap (s):").pack(side="left")
-        ttk.Entry(r_st, textvariable=v_gap, width=5).pack(side="left", padx=(3, 0))
+        ttk.Label(r_st, text="Fade:").pack(side="left")
+        ttk.Entry(r_st, textvariable=v_fade, width=4).pack(side="left", padx=(3, 6))
+        ttk.Label(r_st, text="Gap:").pack(side="left")
+        ttk.Entry(r_st, textvariable=v_gap, width=4).pack(side="left", padx=(3, 0))
 
-        ttk.Label(opt_frm, text="Music (optional):").grid(row=1, column=0, sticky="w", pady=2)
-        ttk.Entry(opt_frm, textvariable=v_music).grid(row=1, column=1, sticky="ew", padx=(4, 4), pady=2)
-        m_btns = ttk.Frame(opt_frm)
-        m_btns.grid(row=1, column=2, sticky="e", pady=2)
+        r_fnt = ttk.Frame(tab_look)
+        r_fnt.grid(row=1, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Label(r_fnt, text="Display Font:").pack(side="left")
+        cb_fdisp = ttk.Combobox(r_fnt, textvariable=v_fdisp, values=list(st_mod.FONT_CHOICES), state="readonly", width=16)
+        cb_fdisp.pack(side="left", padx=(4, 10))
+        ttk.Label(r_fnt, text="Body Font:").pack(side="left")
+        cb_fbody = ttk.Combobox(r_fnt, textvariable=v_fbody, values=list(st_mod.FONT_CHOICES), state="readonly", width=16)
+        cb_fbody.pack(side="left", padx=(4, 0))
+
+        r_col = ttk.Frame(tab_look)
+        r_col.grid(row=2, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Label(r_col, text="Colors:").pack(side="left", padx=(0, 6))
+        ttk.Button(r_col, text="Background…", command=lambda: pick_custom_color(v_c_bg, "Background Color")).pack(side="left", padx=(0, 4))
+        ttk.Button(r_col, text="Accent…", command=lambda: pick_custom_color(v_c_acc, "Accent Color")).pack(side="left", padx=(0, 4))
+        ttk.Button(r_col, text="Title…", command=lambda: pick_custom_color(v_c_ttl, "Title Color")).pack(side="left", padx=(0, 4))
+        ttk.Button(r_col, text="Body…", command=lambda: pick_custom_color(v_c_bdy, "Body Text Color")).pack(side="left", padx=(0, 8))
+        ttk.Button(r_col, text="↺ Reset Look", command=lambda: reset_custom_look()).pack(side="right")
+
+        ttk.Label(tab_look, text="Music (optional):").grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Entry(tab_look, textvariable=v_music).grid(row=3, column=1, sticky="ew", padx=(4, 4), pady=3)
+        m_btns = ttk.Frame(tab_look)
+        m_btns.grid(row=3, column=2, sticky="e", pady=3)
         ttk.Button(m_btns, text="Browse…", command=lambda: pick_music()).pack(side="left", padx=(0, 3))
         ttk.Button(m_btns, text="Clear", command=lambda: v_music.set("")).pack(side="left", padx=(0, 4))
         ttk.Checkbutton(m_btns, text="-14 LUFS", variable=v_norm).pack(side="left")
 
-        ttk.Label(opt_frm, text="Output MP4:").grid(row=2, column=0, sticky="w", pady=2)
-        ttk.Entry(opt_frm, textvariable=v_out).grid(row=2, column=1, sticky="ew", padx=(4, 4), pady=2)
-        ttk.Button(opt_frm, text="Save As…", command=lambda: pick_out_mp4()).grid(row=2, column=2, sticky="e", pady=2)
+        ttk.Label(tab_look, text="Output MP4:").grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Entry(tab_look, textvariable=v_out).grid(row=4, column=1, sticky="ew", padx=(4, 4), pady=3)
+        ttk.Button(tab_look, text="Save As…", command=lambda: pick_out_mp4()).grid(row=4, column=2, sticky="e", pady=3)
 
         # Bottom Action Bar
         bot = ttk.Frame(win, padding=(10, 4, 10, 10))
@@ -5718,11 +5879,66 @@ class App(ttk.Frame):
         ttk.Button(bot, text="📄 Export Selected as Markdown (.md)", command=lambda: do_export_md()).pack(side="left")
         ttk.Button(bot, text="+ Send Selected to End Credits", command=lambda: do_send_to_credits()).pack(side="right", padx=(6, 0))
         ttk.Button(bot, text="+ Render & Add to Montage", command=lambda: do_render_mp4(add_to_montage=True)).pack(side="right", padx=(6, 0))
-        ttk.Button(bot, text="🎬 Render Selected Trivia MP4", command=lambda: do_render_mp4(add_to_montage=False)).pack(side="right")
+        ttk.Button(bot, text="🎬 Render Movie MP4", command=lambda: do_render_mp4(add_to_montage=False)).pack(side="right")
 
         # ── Helpers & Live Wiring ─────────────────────────────────────────
         def current_theme_key() -> str:
             return theme_lbl_to_key.get(v_theme.get(), "cinema")
+
+        def collect_style_overrides() -> dict:
+            return {
+                "bg_color": v_c_bg.get().strip(),
+                "right_bg_color": "",
+                "accent_color": v_c_acc.get().strip(),
+                "title_color": v_c_ttl.get().strip(),
+                "body_color": v_c_bdy.get().strip(),
+                "font_display": "" if v_fdisp.get() == "(Theme Default)" else v_fdisp.get().strip(),
+                "font_body": "" if v_fbody.get() == "(Theme Default)" else v_fbody.get().strip(),
+            }
+
+        def collect_intro() -> dict:
+            try:
+                h_f = max(2.0, min(20.0, float(v_in_hold.get().strip() or 5.0)))
+            except ValueError:
+                h_f = 5.0
+            try:
+                d_i = max(10, min(95, int(v_in_dim.get().strip() or 62)))
+            except ValueError:
+                d_i = 62
+            return {
+                "enabled": bool(v_in_en.get()),
+                "title": v_in_title.get().strip() or wname,
+                "subtitle": v_in_sub.get().strip(),
+                "credit_line": v_in_credit.get().strip(),
+                "year_line": v_in_year.get().strip(),
+                "layout": in_lay_lbl_to_key.get(v_in_lay.get(), "centered"),
+                "hold_sec": h_f,
+                "bg_image": v_in_bg.get().strip(),
+                "bg_dim_pct": d_i,
+                "letterbox": bool(v_in_lb.get()),
+            }
+
+        def collect_credits() -> dict:
+            try:
+                dur_f = max(5.0, min(120.0, float(v_cr_dur.get().strip() or 20.0)))
+            except ValueError:
+                dur_f = 20.0
+            try:
+                d_i = max(10, min(95, int(v_cr_dim.get().strip() or 78)))
+            except ValueError:
+                d_i = 78
+            return {
+                "enabled": bool(v_cr_en.get()),
+                "mode": cr_mode_lbl_to_key.get(v_cr_mode.get(), "scroll"),
+                "title": v_cr_title.get().strip() or wname,
+                "subtitle": v_cr_sub.get().strip(),
+                "closing_note": v_cr_close.get().strip(),
+                "duration_sec": dur_f,
+                "bg_image": v_cr_bg.get().strip(),
+                "bg_dim_pct": d_i,
+                "letterbox": bool(v_cr_lb.get()),
+                "lines": cred_txt.get("1.0", "end").rstrip("\n"),
+            }
 
         def collect_deck() -> dict:
             try:
@@ -5747,6 +5963,9 @@ class App(ttk.Frame):
                 "music_path": v_music.get().strip(),
                 "music_start_sec": 0.0,
                 "normalize_audio": bool(v_norm.get()),
+                "style_overrides": collect_style_overrides(),
+                "intro": collect_intro(),
+                "credits": collect_credits(),
                 "categories_enabled": {k: bool(var.get()) for k, var in cat_vars.items()},
                 "cards": cards,
             }
@@ -5756,7 +5975,7 @@ class App(ttk.Frame):
                 st_mod.save_trivia_deck(wdir, collect_deck())
                 if notify:
                     en_n = sum(1 for c in cards if c.get("enabled", True))
-                    messagebox.showinfo(APP_NAME, f"Saved {en_n} selected trivia card(s) out of {len(cards)} total!", parent=win)
+                    messagebox.showinfo(APP_NAME, f"Saved Movie Intro, End Credits & {en_n} selected trivia card(s)!", parent=win)
             except Exception as exc:
                 if notify:
                     messagebox.showerror(APP_NAME, str(exc), parent=win)
@@ -5788,39 +6007,120 @@ class App(ttk.Frame):
                     en_cards += 1
                     tot_sec += fade_f * 2.0 + float(c.get("hold_sec") or 5.5) + gap_f
 
+            parts_lbl: list[str] = []
+            in_d = collect_intro()
+            cr_d = collect_credits()
+            if in_d["enabled"]:
+                tot_sec += fade_f * 2.0 + in_d["hold_sec"] + gap_f
+                parts_lbl.append("Intro")
+            if en_cards:
+                parts_lbl.append(f"{en_cards} Trivia")
+            if cr_d["enabled"]:
+                tot_sec += cr_d["duration_sec"] if cr_d["mode"] == "scroll" else (fade_f * 2.0 + cr_d["duration_sec"] + gap_f)
+                parts_lbl.append("Roll Credits" if cr_d["mode"] == "scroll" else "End Credits")
+
             for ck, ic, lbl, _col, _desc in st_mod.TRIVIA_CATEGORIES:
                 n_all = counts_all.get(ck, 0)
                 n_en = counts_en.get(ck, 0)
                 cat_chk_widgets[ck].configure(text=f"{ic} {lbl} ({n_en}/{n_all})")
-                # Sync checkbox visual state with whether any card in category is enabled
                 if n_all > 0:
                     cat_vars[ck].set(n_en > 0)
 
             mm, ss = divmod(int(round(tot_sec)), 60)
-            active_cats = [lbl for k, _ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES if counts_en.get(k, 0) > 0]
-            cat_str = ", ".join(active_cats) if active_cats else "None selected"
-            summary_var.set(
-                f"{en_cards} of {len(cards)} card(s) selected · ~{mm}:{ss:02d} video · Categories: {cat_str}"
-            )
+            seq_txt = " + ".join(parts_lbl) if parts_lbl else "Nothing selected"
+            summary_var.set(f"{seq_txt}  ·  ~{mm}:{ss:02d} movie")
 
-        def render_preview_for(idx: int) -> None:
-            if not (0 <= idx < len(cards)):
-                prev_lbl.configure(image="", text="Select a trivia card on the left to preview")
-                prev_state["tk_img"] = None
-                prev_state["pil_img"] = None
-                prev_state["card_idx"] = -1
-                return
-            c = cards[idx]
+        def render_current_preview() -> None:
+            mode = prev_mode_var.get()
+            ov = collect_style_overrides()
+            th = current_theme_key()
             try:
-                im_full = st_mod.render_trivia_card_image(c, width=1280, height=720, theme=current_theme_key())
+                if mode == "intro":
+                    in_d = collect_intro()
+                    im_full = st_mod.render_movie_intro_image(in_d, width=1280, height=720, theme=th, style_overrides=ov)
+                    lbl_t = f"Movie Intro — {in_d['title']}"
+                elif mode == "credits":
+                    cr_d = collect_credits()
+                    im_full = st_mod.render_movie_credits_card_image(cr_d, width=1280, height=720, theme=th, style_overrides=ov)
+                    lbl_t = f"End Credits ({'Scrolling Roll' if cr_d['mode'] == 'scroll' else 'Editorial Card'})"
+                else:
+                    idx = selected_idx()
+                    if not (0 <= idx < len(cards)):
+                        prev_lbl.configure(image="", text="Select a trivia card on the left to preview")
+                        prev_state["tk_img"] = None
+                        prev_state["pil_img"] = None
+                        return
+                    c = cards[idx]
+                    im_full = st_mod.render_trivia_card_image(c, width=1280, height=720, theme=th, style_overrides=ov)
+                    lbl_t = str(c.get("title") or "Server Trivia Card")
                 im_sm = im_full.resize((520, 292), im_full.Resampling.LANCZOS if hasattr(im_full, "Resampling") else 1)
                 tk_im = ImageTk.PhotoImage(im_sm)
                 prev_lbl.configure(image=tk_im, text="")
                 prev_state["tk_img"] = tk_im
                 prev_state["pil_img"] = im_full
-                prev_state["card_idx"] = idx
+                prev_state["label"] = lbl_t
             except Exception as exc:
                 prev_lbl.configure(image="", text=f"Preview error: {exc}")
+
+        def on_movie_setting_change(mode_hint: str | None = None) -> None:
+            if mode_hint in ("intro", "card", "credits"):
+                prev_mode_var.set(mode_hint)
+            save_deck()
+            refresh_summary_and_counts()
+            render_current_preview()
+
+        def pick_bg_image(target_var: tk.StringVar, mode_hint: str) -> None:
+            p = filedialog.askopenfilename(
+                parent=win,
+                title="Choose Background Screenshot / Image",
+                filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("All files", "*.*")],
+            )
+            if p:
+                target_var.set(p)
+                on_movie_setting_change(mode_hint)
+
+        def pick_custom_color(target_var: tk.StringVar, title_lbl: str) -> None:
+            from tkinter import colorchooser
+            cur_hex = target_var.get().strip() or "#12201d"
+            _rgb, hx = colorchooser.askcolor(color=cur_hex, title=f"Choose {title_lbl}", parent=win)
+            if hx:
+                target_var.set(hx)
+                on_movie_setting_change()
+
+        def reset_custom_look() -> None:
+            v_fdisp.set("(Theme Default)")
+            v_fbody.set("(Theme Default)")
+            v_c_bg.set("")
+            v_c_acc.set("")
+            v_c_ttl.set("")
+            v_c_bdy.set("")
+            on_movie_setting_change()
+
+        def autofill_credits_cast() -> None:
+            # Pull active players from scanned trivia cards (or loaded world data)
+            pl_names: list[str] = []
+            for c in cards:
+                if str(c.get("id") or "") == "pets_overview":
+                    for ln in (c.get("lines") or []):
+                        if ":" in ln:
+                            nm = ln.split(":", 1)[0].strip()
+                            if nm and nm.lower() != "unassigned" and nm not in pl_names:
+                                pl_names.append(nm)
+            if not pl_names and getattr(self, "data", None) is not None:
+                for p in getattr(self.data, "players", None) or []:
+                    nm = str(getattr(p, "name", "") or "").strip()
+                    if nm and nm not in pl_names:
+                        pl_names.append(nm)
+            named_cnt = 0
+            for c in cards:
+                if str(c.get("id") or "") == "pets_overview":
+                    m_np = re.match(r"^\s*(\d+)", str(c.get("title") or ""))
+                    if m_np:
+                        named_cnt = int(m_np.group(1))
+            script = st_mod.default_credits_script(wname, players=pl_names, named_pets=named_cnt)
+            cred_txt.delete("1.0", "end")
+            cred_txt.insert("1.0", script)
+            on_movie_setting_change("credits")
 
         def load_editor_for(idx: int) -> None:
             if not (0 <= idx < len(cards)):
@@ -5828,13 +6128,13 @@ class App(ttk.Frame):
             c = cards[idx]
             v_cat.set(cat_key_to_disp.get(str(c.get("category") or "milestones"), cat_display_list[0]))
             v_hold.set(f"{float(c.get('hold_sec') or 5.5):.1f}")
-            v_kicker.set(str(c.get("kicker") or ""))
             v_title.set(str(c.get("title") or ""))
             v_sub.set(str(c.get("subtitle") or ""))
             v_foot.set(str(c.get("footer") or ""))
             lines_txt.delete("1.0", "end")
             lines_txt.insert("1.0", "\n".join(str(x) for x in (c.get("lines") or [])))
-            render_preview_for(idx)
+            prev_mode_var.set("card")
+            render_current_preview()
 
         def rebuild_tree(select_idx: int | None = None) -> None:
             tree.delete(*tree.get_children())
@@ -5855,7 +6155,7 @@ class App(ttk.Frame):
                 tree.see(str(tgt))
                 load_editor_for(tgt)
             else:
-                render_preview_for(-1)
+                render_current_preview()
 
         def on_toggle_category(cat_key: str) -> None:
             want = bool(cat_vars[cat_key].get())
@@ -5872,7 +6172,6 @@ class App(ttk.Frame):
             for c in cards:
                 c["enabled"] = str(c.get("category") or "") in wanted_cats
             cur_i = selected_idx()
-            # Jump to first enabled card so preview shows what's selected!
             first_en = next((i for i, c in enumerate(cards) if c.get("enabled", True)), cur_i if cur_i >= 0 else 0)
             save_deck()
             rebuild_tree(first_en)
@@ -5911,10 +6210,10 @@ class App(ttk.Frame):
                 "enabled": True,
                 "custom": True,
                 "edited": True,
-                "kicker": "CUSTOM SERVER TRIVIA",
+                "kicker": "",
                 "title": "Custom Trivia Card",
                 "subtitle": f"Fun facts from {wname}",
-                "lines": ["Highlight: Edit these lines on the right and click Apply Card Edits!"],
+                "lines": ["Highlight: Edit these rows on the right and click Apply Card Edits!"],
                 "footer": f"{wname}  ·  Server Trivia",
                 "hold_sec": 5.5,
             }
@@ -5940,7 +6239,6 @@ class App(ttk.Frame):
                 c["hold_sec"] = max(2.0, min(20.0, float(v_hold.get().strip() or 5.5)))
             except ValueError:
                 pass
-            c["kicker"] = v_kicker.get().strip()
             c["title"] = v_title.get().strip() or "Server Trivia"
             c["subtitle"] = v_sub.get().strip()
             c["footer"] = v_foot.get().strip()
@@ -5952,7 +6250,7 @@ class App(ttk.Frame):
         def pick_music() -> None:
             p = filedialog.askopenfilename(
                 parent=win,
-                title="Choose Optional Background Music for Server Trivia MP4",
+                title="Choose Optional Background Music for Server Movie MP4",
                 filetypes=[("Audio", "*.mp3 *.ogg *.wav *.m4a *.flac"), ("All files", "*.*")],
             )
             if p:
@@ -5962,9 +6260,9 @@ class App(ttk.Frame):
         def pick_out_mp4() -> None:
             p = filedialog.asksaveasfilename(
                 parent=win,
-                title="Save Server Trivia Video As",
+                title="Save Server Movie MP4 As",
                 defaultextension=".mp4",
-                initialfile=os.path.basename(v_out.get() or f"Server Trivia - {wname}.mp4"),
+                initialfile=os.path.basename(v_out.get() or f"Server Movie - {wname}.mp4"),
                 initialdir=os.path.dirname(v_out.get()) if os.path.isdir(os.path.dirname(v_out.get())) else mo.default_videos_dir(),
                 filetypes=[("MP4 Video", "*.mp4")],
             )
@@ -5992,7 +6290,18 @@ class App(ttk.Frame):
                     return
                 merged = st_mod.merge_scanned_cards(cur_deck, res.get("cards") or [])
                 cards[:] = merged.get("cards") or []
-                st_mod.save_trivia_deck(wdir, {**cur_deck, "cards": cards})
+                # Auto-seed credits cast if still generic placeholder
+                cur_script = cred_txt.get("1.0", "end").strip()
+                if res.get("players") and ("Everyone who built this world" in cur_script or not cur_script):
+                    new_s = st_mod.default_credits_script(
+                        wname, players=res.get("players"),
+                        named_pets=int((res.get("summary") or {}).get("named_pets") or 0),
+                    )
+                    cred_txt.delete("1.0", "end")
+                    cred_txt.insert("1.0", new_s)
+                if res.get("date_span") and v_in_year.get().strip() in ("", "2025 · 2026"):
+                    v_in_year.set(str(res["date_span"]))
+                save_deck()
                 rebuild_tree(0 if cards else None)
 
             self._run(f"Scanning Server Trivia ({wname})…", work, after)
@@ -6001,8 +6310,8 @@ class App(ttk.Frame):
             save_deck()
             cur = collect_deck()
             en_cards = [c for c in cards if c.get("enabled", True)]
-            if not en_cards:
-                messagebox.showinfo(APP_NAME, "Check at least one trivia category or card first!", parent=win)
+            if not en_cards and not cur["intro"]["enabled"] and not cur["credits"]["enabled"]:
+                messagebox.showinfo(APP_NAME, "Check at least one trivia category/card, Movie Intro, or End Credits first!", parent=win)
                 return
             out_path = v_out.get().strip()
             if not out_path:
@@ -6021,24 +6330,29 @@ class App(ttk.Frame):
                     fade_sec=cur["fade_sec"],
                     gap_sec=cur["gap_sec"],
                     theme=cur["theme"],
+                    style_overrides=cur["style_overrides"],
+                    intro=cur["intro"],
+                    credits=cur["credits"],
                     music_path=cur["music_path"],
                     normalize_audio=cur["normalize_audio"],
                 )
 
             def after(res, err):
                 if err:
-                    messagebox.showerror(APP_NAME, f"Trivia render failed:\n{err}", parent=win)
+                    messagebox.showerror(APP_NAME, f"Movie render failed:\n{err}", parent=win)
                     return
                 extra_msg = ""
                 if add_to_montage and getattr(self, "mon_current", None):
                     try:
-                        en_cats = sorted({
-                            st_mod.CATEGORY_META.get(str(c.get("category") or ""), ("", "Trivia", "", ""))[1]
-                            for c in en_cards
-                        })
-                        lbl_tag = en_cats[0] if len(en_cats) == 1 else f"{len(en_cats)} categories"
+                        bits = []
+                        if res.get("has_intro"):
+                            bits.append("Intro")
+                        if res.get("cards"):
+                            bits.append(f"{res['cards']} Trivia")
+                        if res.get("has_credits"):
+                            bits.append("End Credits")
                         self.mon_current["clips"].append(mo.new_clip(
-                            title=f"Server Trivia — {lbl_tag} ({res['cards']} cards)",
+                            title=f"Server Movie ({' + '.join(bits)})",
                             video_path=res["out_path"],
                             game_volume=1.0 if cur["music_path"] else 0.0,
                             transition=self.mon_current.get("default_transition", "fade"),
@@ -6050,9 +6364,11 @@ class App(ttk.Frame):
                         extra_msg = f"\n\n(Could not auto-add to Montage: {exc})"
                 if messagebox.askyesno(
                     APP_NAME,
-                    f"Server Trivia MP4 rendered!\n\n"
+                    f"Server Trivia Movie rendered!\n\n"
                     f"File: {res['out_path']}\n"
-                    f"Cards: {res['cards']} · Length: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
+                    f"Intro: {'Yes' if res.get('has_intro') else 'No'} · Trivia Cards: {res['cards']} · "
+                    f"End Credits: {'Yes' if res.get('has_credits') else 'No'}\n"
+                    f"Length: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
                     f"{extra_msg}\n\nOpen the video now?",
                     parent=win,
                 ):
@@ -6061,17 +6377,24 @@ class App(ttk.Frame):
                     except Exception:
                         pass
 
-            self._run(f"Rendering Server Trivia ({len(en_cards)} cards)…", work, after)
+            self._run(f"Rendering Server Trivia Movie ({wname})…", work, after)
 
         def do_send_to_credits() -> None:
             save_deck()
+            cur = collect_deck()
             en_cards = [c for c in cards if c.get("enabled", True)]
-            if not en_cards:
-                messagebox.showinfo(APP_NAME, "Check at least one trivia category or card first!", parent=win)
+            if not en_cards and not cur["intro"]["enabled"] and not cur["credits"]["enabled"]:
+                messagebox.showinfo(APP_NAME, "Check at least one trivia category/card, Movie Intro, or End Credits first!", parent=win)
                 return
 
             def work():
-                return st_mod.export_trivia_cards_to_credits(wdir, cards, theme=current_theme_key())
+                return st_mod.export_trivia_cards_to_credits(
+                    wdir, cards,
+                    theme=cur["theme"],
+                    style_overrides=cur["style_overrides"],
+                    intro=cur["intro"],
+                    credits=cur["credits"],
+                )
 
             def after(res, err):
                 if err:
@@ -6084,12 +6407,12 @@ class App(ttk.Frame):
                         pass
                 messagebox.showinfo(
                     APP_NAME,
-                    f"Sent {res['total_exported']} selected Server Trivia card(s) to End Credits!\n"
+                    f"Sent {res['total_exported']} selected slide(s) to End Credits!\n"
                     f"(+{res['added']} added, {res['updated']} updated — your existing Discord picks were kept untouched.)",
                     parent=win,
                 )
 
-            self._run(f"Exporting {len(en_cards)} Trivia Cards to End Credits…", work, after)
+            self._run("Exporting Movie Slides to End Credits…", work, after)
 
         def do_export_md() -> None:
             en_cards = [c for c in cards if c.get("enabled", True)]
@@ -6112,18 +6435,35 @@ class App(ttk.Frame):
             except Exception as exc:
                 messagebox.showerror(APP_NAME, str(exc), parent=win)
 
+        def on_editor_tab_changed(_e=None) -> None:
+            idx_t = ed_nb.index(ed_nb.select())
+            if idx_t == 0:
+                prev_mode_var.set("card")
+            elif idx_t == 1:
+                prev_mode_var.set("intro")
+            elif idx_t == 2:
+                prev_mode_var.set("credits")
+            render_current_preview()
+
+        ed_nb.bind("<<NotebookTabChanged>>", on_editor_tab_changed)
         tree.bind("<<TreeviewSelect>>", lambda _e: load_editor_for(selected_idx()))
         tree.bind("<Button-1>", on_tree_click)
         tree.bind("<space>", lambda _e: (toggle_selected_card(), "break")[1])
         tree.bind("<Double-1>", lambda _e: toggle_selected_card())
-        cb_theme.bind("<<ComboboxSelected>>", lambda _e: (save_deck(), render_preview_for(selected_idx())))
+        cb_theme.bind("<<ComboboxSelected>>", lambda _e: on_movie_setting_change())
+        cb_fdisp.bind("<<ComboboxSelected>>", lambda _e: on_movie_setting_change())
+        cb_fbody.bind("<<ComboboxSelected>>", lambda _e: on_movie_setting_change())
+        cb_in_lay.bind("<<ComboboxSelected>>", lambda _e: on_movie_setting_change("intro"))
+        cb_cr_mode.bind("<<ComboboxSelected>>", lambda _e: on_movie_setting_change("credits"))
         win.bind("<F11>", lambda _e: self._toggle_fullscreen(win))
         win.protocol("WM_DELETE_WINDOW", lambda: (save_deck(), win.destroy()))
 
         if cards:
+            # Populate real world cast into End Credits automatically if still on generic template
+            if "Everyone who built this world" in cred_txt.get("1.0", "end"):
+                autofill_credits_cast()
             rebuild_tree(0)
         else:
-            # First time opening for this world — auto-scan immediately!
             rebuild_tree(None)
             win.after(120, do_scan_world)
         self._style_toplevel(win)
