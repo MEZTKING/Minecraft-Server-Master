@@ -1324,6 +1324,8 @@ class App(ttk.Frame):
     def _style_toplevel(self, win) -> None:
         """Apply current Dark/Light styling recursively to a root or Toplevel window & its raw tk widgets."""
         dark = getattr(self, "dark_mode", False)
+        if isinstance(win, tk.Toplevel):
+            win._mcsm_styled_dark = bool(dark)
         pal = _DARK if dark else _LIGHT
         try:
             win.configure(background=pal["bg"])
@@ -3271,6 +3273,7 @@ class App(ttk.Frame):
             cm_mod.save_picks(wdir, items, cfg)
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         self._credits_studio_win = win
         win.title(f"Discord Timeline Picker & End Credits Studio — {wname}")
         sw = max(1280, win.winfo_screenwidth())
@@ -3279,10 +3282,6 @@ class App(ttk.Frame):
         win_h = min(900, sh - 70)
         win.geometry(f"{win_w}x{win_h}")
         win.minsize(1220, 720)
-        try:
-            self._apply_theme_to_toplevel(win)
-        except Exception:
-            pass
 
         # Chained songs list (loaded from cfg["songs"] or legacy cfg["song_path"])
         songs_chain: list[dict] = list(cfg.get("songs") or [])
@@ -4332,14 +4331,11 @@ class App(ttk.Frame):
         def open_card_designer(initial_target: str = "intro") -> None:
             """Interactive Intro / Outro / Year / Section Card Designer with live drag-to-position preview."""
             des = tk.Toplevel(win)
+            des.withdraw()
             des.title("Customize Intro, Outro & Chapter Cards — Live Hand Editor")
             des.geometry("1220x740")
             des.minsize(1060, 650)
             des.transient(win)
-            try:
-                self._apply_theme_to_toplevel(des)
-            except Exception:
-                pass
 
             # Working copies so Cancel doesn't mutate until Apply/Save
             work_styles = {
@@ -4728,6 +4724,9 @@ class App(ttk.Frame):
             ttk.Button(dbf, text="Cancel", command=des.destroy).pack(side="right", padx=(6, 0))
             ttk.Button(dbf, text="💾 Apply & Save Card Styles", command=apply_and_close).pack(side="right")
             load_target_into_ui()
+            self._style_toplevel(des)
+            des.deiconify()
+            des.lift()
 
         def add_section_card() -> None:
             dlg = tk.Toplevel(win)
@@ -5481,6 +5480,10 @@ class App(ttk.Frame):
         comm_txt.bind("<FocusOut>", lambda _e: apply_inline_comment(save_disk=True))
 
         rebuild_tree([0] if items else None)
+        self._style_toplevel(win)
+        win.deiconify()
+        win.lift()
+        win.focus_force()
 
     def _open_server_trivia_studio(self, *, on_credits_updated=None) -> None:
         """Selectable Server Trivia & Lore Cards Studio for Montages & End Credits.
@@ -5513,16 +5516,13 @@ class App(ttk.Frame):
         cards: list[dict] = list(deck.get("cards") or [])
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         self._server_trivia_win = win
         win.title(f"Server Trivia & Lore Cards Studio — {wname}")
         sw = max(1240, win.winfo_screenwidth())
         sh = max(780, win.winfo_screenheight())
         win.geometry(f"{min(1420, sw - 48)}x{min(880, sh - 72)}")
         win.minsize(1160, 700)
-        try:
-            self._apply_theme_to_toplevel(win)
-        except Exception:
-            pass
 
         # Top summary & action bar
         top = ttk.Frame(win, padding=(10, 8, 10, 4))
@@ -6126,6 +6126,10 @@ class App(ttk.Frame):
             # First time opening for this world — auto-scan immediately!
             rebuild_tree(None)
             win.after(120, do_scan_world)
+        self._style_toplevel(win)
+        win.deiconify()
+        win.lift()
+        win.focus_force()
 
     def _vid_join(self) -> None:
         """Join videos (a timelapse's parts, highlight clips) into one, with a transition at each cut and a song
@@ -16185,13 +16189,10 @@ class App(ttk.Frame):
         from . import flashback as fbm, splitscreen as ss_mod
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         win.title("Multi-POV Split-Screen & Picture-in-Picture — See Multiple Players at Once")
         win.geometry("1040x680")
         win.minsize(920, 600)
-        try:
-            self._apply_theme_to_toplevel(win)
-        except Exception:
-            pass
 
         clips: list[dict] = []
         lay_lbl_to_val = {lbl: val for val, lbl in ss_mod.LAYOUT_OPTIONS}
@@ -16425,6 +16426,9 @@ class App(ttk.Frame):
         ttk.Button(bot, text="🎬 Render Split-Screen MP4", command=do_render).pack(side="right")
         ttk.Button(bot, text="Close", command=win.destroy).pack(side="right", padx=(0, 6))
         refresh_ui()
+        self._style_toplevel(win)
+        win.deiconify()
+        win.lift()
 
     def _fm_selected(self) -> dict | None:
         sel = self.fm_tree.selection()
@@ -20846,13 +20850,10 @@ class App(ttk.Frame):
         wdir = self._discord_world_dir() or ""
 
         win = tk.Toplevel(self.root)
+        win.withdraw()
         win.title(f"Final Movie Assembler & YouTube Chapters — {plan.get('name') or 'Master Plan'}")
         win.geometry("1260x760")
         win.minsize(1060, 640)
-        try:
-            self._apply_theme_to_toplevel(win)
-        except Exception:
-            pass
 
         tr_lbl_to_val = {lbl: val for val, lbl in ma_mod.TRANSITION_MODES}
         tr_val_to_lbl = {val: lbl for val, lbl in ma_mod.TRANSITION_MODES}
@@ -21088,6 +21089,9 @@ class App(ttk.Frame):
         ttk.Button(bot, text="🎬 Assemble Final Movie MP4", command=do_assemble).pack(side="right")
         ttk.Button(bot, text="Close", command=win.destroy).pack(side="right", padx=(0, 6))
         reload_clips()
+        self._style_toplevel(win)
+        win.deiconify()
+        win.lift()
 
     def _mp_export_sheet(self) -> None:
         import webbrowser

@@ -64,64 +64,88 @@ CATEGORY_META: dict[str, tuple[str, str, str, str]] = {
 }
 
 CARD_THEMES: tuple[tuple[str, str], ...] = (
-    ("cinema", "Deep Cinema Charcoal (Default)"),
-    ("gold", "Royal Gold Almanac (Serif)"),
-    ("midnight", "Midnight Slate Navy"),
-    ("black", "Pure Black Minimal"),
+    ("cinema", "Deep Forest Ink (Editorial Default)"),
+    ("gallery", "Gallery Paper Light (Archival)"),
+    ("gold", "Obsidian & Champagne Gold (Serif)"),
+    ("midnight", "Deep Marine Architectural"),
+    ("black", "Pure Black Editorial"),
 )
 
 _THEME_PALETTES: dict[str, dict[str, Any]] = {
     "cinema": {
-        "bg": (11, 13, 18),
-        "bg_edge": (6, 8, 12),
-        "panel": (18, 22, 31),
-        "border": (44, 54, 74),
-        "title": (244, 247, 253),
-        "sub": (172, 184, 208),
-        "key": (240, 212, 146),
-        "body": (222, 230, 244),
-        "muted": (132, 145, 170),
-        "font": "Segoe UI",
-        "serif": False,
+        "bg": (13, 23, 21),
+        "bg_edge": (13, 23, 21),
+        "right_bg": (18, 32, 29),
+        "rule": (42, 66, 60),
+        "title": (244, 241, 234),
+        "sub": (168, 186, 180),
+        "accent": (200, 169, 106),
+        "key": (244, 241, 234),
+        "body": (198, 212, 206),
+        "muted": (128, 150, 144),
+        "bar_track": (30, 48, 44),
+        "font_display": "Bahnschrift",
+        "font_body": "Segoe UI",
+    },
+    "gallery": {
+        "bg": (245, 242, 235),
+        "bg_edge": (245, 242, 235),
+        "right_bg": (235, 230, 219),
+        "rule": (204, 198, 184),
+        "title": (22, 25, 26),
+        "sub": (82, 90, 88),
+        "accent": (39, 92, 76),
+        "key": (22, 25, 26),
+        "body": (68, 76, 74),
+        "muted": (118, 124, 120),
+        "bar_track": (214, 208, 194),
+        "font_display": "Georgia",
+        "font_body": "Segoe UI",
     },
     "gold": {
-        "bg": (14, 12, 16),
-        "bg_edge": (8, 7, 10),
-        "panel": (22, 19, 25),
-        "border": (118, 94, 48),
-        "title": (250, 234, 190),
-        "sub": (210, 194, 156),
-        "key": (235, 188, 92),
-        "body": (236, 228, 210),
-        "muted": (162, 148, 120),
-        "font": "Georgia",
-        "serif": True,
+        "bg": (17, 16, 20),
+        "bg_edge": (17, 16, 20),
+        "right_bg": (24, 22, 29),
+        "rule": (64, 56, 44),
+        "title": (246, 239, 224),
+        "sub": (188, 176, 152),
+        "accent": (217, 176, 97),
+        "key": (246, 239, 224),
+        "body": (212, 202, 182),
+        "muted": (146, 134, 114),
+        "bar_track": (42, 38, 34),
+        "font_display": "Georgia",
+        "font_body": "Segoe UI",
     },
     "midnight": {
-        "bg": (12, 18, 32),
-        "bg_edge": (7, 11, 22),
-        "panel": (19, 28, 48),
-        "border": (52, 76, 116),
-        "title": (240, 246, 255),
-        "sub": (158, 186, 224),
-        "key": (114, 188, 255),
-        "body": (220, 232, 248),
-        "muted": (130, 156, 192),
-        "font": "Bahnschrift",
-        "serif": False,
+        "bg": (11, 21, 35),
+        "bg_edge": (11, 21, 35),
+        "right_bg": (16, 30, 49),
+        "rule": (38, 62, 92),
+        "title": (238, 244, 252),
+        "sub": (156, 182, 214),
+        "accent": (106, 168, 232),
+        "key": (238, 244, 252),
+        "body": (196, 214, 236),
+        "muted": (122, 148, 182),
+        "bar_track": (28, 46, 72),
+        "font_display": "Bahnschrift",
+        "font_body": "Segoe UI",
     },
     "black": {
         "bg": (0, 0, 0),
         "bg_edge": (0, 0, 0),
-        "panel": (10, 11, 14),
-        "border": (42, 46, 54),
+        "right_bg": (10, 11, 14),
+        "rule": (42, 44, 50),
         "title": (248, 248, 248),
-        "sub": (176, 176, 176),
-        "key": (232, 232, 232),
-        "body": (226, 226, 226),
-        "muted": (124, 124, 124),
-        "font": "Segoe UI",
-        "serif": False,
+        "sub": (168, 170, 176),
+        "accent": (224, 224, 224),
+        "key": (248, 248, 248),
+        "body": (204, 206, 212),
+        "muted": (128, 130, 136),
+        "bar_track": (28, 30, 34),
+        "font_display": "Bahnschrift",
+        "font_body": "Segoe UI",
     },
 }
 
@@ -1232,17 +1256,17 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
             "id": "records_builders",
             "category": "records",
             "enabled": True,
-            "kicker": "🏆 SERVER RECORDS — TIME & INDUSTRY",
+            "kicker": "Server Records: Time & Industry",
             "title": "Playtime, Mining & Building Champions",
             "subtitle": f"Verified from Minecraft player statistics ({len(stats)} active players)",
             "lines": [
-                f"Most Hours Played: {p_hr} — {v_hr:.1f} hours ({v_hr / 24.0:.1f} full days!)",
-                f"Most Blocks Placed: {p_pl} — {v_pl:,} blocks",
-                f"Most Blocks Mined: {p_mn} — {v_mn:,} blocks",
-                f"Diamond King: {p_di} — {v_di:,} diamond ores mined",
-                f"Netherite Hunter: {p_de} — {v_de:,} ancient debris mined",
-                f"Villager Trade Tycoon: {p_tr} — {v_tr:,} trades completed",
-                f"Most Jumps: {p_jp} — {v_jp:,} jumps",
+                f"Most Hours Played: {p_hr}, {v_hr:.1f} hours ({v_hr / 24.0:.1f} full days)",
+                f"Most Blocks Placed: {p_pl}, {v_pl:,} blocks",
+                f"Most Blocks Mined: {p_mn}, {v_mn:,} blocks",
+                f"Diamond King: {p_di}, {v_di:,} diamond ores mined",
+                f"Netherite Hunter: {p_de}, {v_de:,} ancient debris mined",
+                f"Villager Trade Tycoon: {p_tr}, {v_tr:,} trades completed",
+                f"Most Jumps: {p_jp}, {v_jp:,} jumps",
             ],
             "footer": footer,
             "hold_sec": 6.5,
@@ -1261,16 +1285,16 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
             "id": "records_combat_travel",
             "category": "records",
             "enabled": True,
-            "kicker": "🏆 SERVER RECORDS — COMBAT & ADVENTURE",
+            "kicker": "Server Records: Combat & Adventure",
             "title": "Slayers, Survivors, Riders & Anglers",
-            "subtitle": "Every epic triumph — and every Skeleton ambush",
+            "subtitle": "Every hard-won milestone and every Skeleton ambush",
             "lines": [
-                f"Top Mob Slayer: {p_mk} — {v_mk:,} mobs defeated",
-                f"Hardcore Survivor (50h+): {p_surv} — only {d_surv['deaths']} deaths in {d_surv['play_hours']:.1f}h",
-                f"Most Deaths: {p_dt} — {v_dt:,} deaths" + (f" (Top nemesis: {nem_txt})" if nem_txt and nem_txt != "None" else ""),
-                f"Horse Baron: {p_hs} — {v_hs:,.1f} km ridden",
-                f"Master Angler: {p_fi} — {v_fi:,} fish caught",
-                f"Animal Breeder: {p_br} — {v_br:,} animals bred",
+                f"Top Mob Slayer: {p_mk}, {v_mk:,} mobs defeated",
+                f"Hardcore Survivor (50h+): {p_surv}, only {d_surv['deaths']} deaths in {d_surv['play_hours']:.1f}h",
+                f"Most Deaths: {p_dt}, {v_dt:,} deaths" + (f" (Top nemesis: {nem_txt})" if nem_txt and nem_txt != "None" else ""),
+                f"Horse Baron: {p_hs}, {v_hs:,.1f} km ridden",
+                f"Master Angler: {p_fi}, {v_fi:,} fish caught",
+                f"Animal Breeder: {p_br}, {v_br:,} animals bred",
             ],
             "footer": footer,
             "hold_sec": 6.5,
@@ -1282,7 +1306,7 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
     total_placed = sum(d["blocks_placed"] for d in stats.values()) if stats else 0
     total_deaths = sum(d["deaths"] for d in stats.values()) if stats else 0
     m_lines = [
-        f"World Span: {earliest_lbl} → {latest_lbl} ({len(backups)} archived backups)",
+        f"World Span: {earliest_lbl} to {latest_lbl} ({len(backups)} archived backups)",
         f"Active Players: {len(stats) or len(umap)} ({', '.join(sorted(stats.keys())[:8])})" if stats else f"Known Players: {len(umap)}",
         f"Combined Playtime: {total_hours:,.1f} hours ({total_hours / 24.0:.1f} days of server life)",
         f"World Shaped: {total_mined:,} blocks mined · {total_placed:,} blocks placed",
@@ -1295,8 +1319,8 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
         "id": "milestones_world",
         "category": "milestones",
         "enabled": True,
-        "kicker": "🌍 WORLD BY THE NUMBERS",
-        "title": f"{wname} — Server Milestones",
+        "kicker": "World Milestones",
+        "title": f"{wname} Server Milestones",
         "subtitle": "From the first day to the latest backup",
         "lines": m_lines,
         "footer": footer,
@@ -1383,6 +1407,21 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_w: int) -> l
     return lines
 
 
+def _parse_row_metric(val_text: str) -> float:
+    """Extract a comparable numeric magnitude for proportional hairline bars (e.g. pet counts)."""
+    # Sum "12 named + 27 unnamed" -> 39.0
+    m_pair = re.search(r"(\d+)\s+named\s*\+\s*(\d+)\s+unnamed", val_text, re.I)
+    if m_pair:
+        return float(int(m_pair.group(1)) + int(m_pair.group(2)))
+    m_named = re.search(r"(\d+)\s+named\b", val_text, re.I)
+    if m_named:
+        return float(int(m_named.group(1)))
+    m_pages = re.match(r"^\s*(\d+)p\b", val_text, re.I)
+    if m_pages:
+        return float(int(m_pages.group(1)))
+    return 0.0
+
+
 def render_trivia_card_image(
     card: dict[str, Any],
     *,
@@ -1390,162 +1429,223 @@ def render_trivia_card_image(
     height: int = 1080,
     theme: str = "cinema",
 ) -> Image.Image:
-    """Render a single Server Trivia card into a crisp 16:9 PIL RGB image."""
+    """Render a full-bleed 16:9 editorial Server Trivia card (zero decorative pills or nested card boxes)."""
     W, H = max(320, int(width)), max(180, int(height))
     sc = H / 1080.0
     pal = _THEME_PALETTES.get(theme, _THEME_PALETTES["cinema"])
 
     cat = str(card.get("category") or "milestones")
-    _ic, cat_lbl, cat_hex, _desc = CATEGORY_META.get(cat, ("", "Server Trivia", "#7289da", ""))
-    accent = _hex_to_rgb(cat_hex)
+    _ic, cat_lbl, _cat_hex, _desc = CATEGORY_META.get(cat, ("", "Server Trivia", "#c8a96a", ""))
 
-    # Subtle vertical gradient background
-    bg0 = pal["bg_edge"]
-    bg1 = pal["bg"]
-    im = Image.new("RGB", (W, H), bg1)
+    # Full-bleed asymmetric two-zone architectural surface (no nested outer box, no rounded cage!)
+    split_x = int(round(W * 0.39))
+    im = Image.new("RGB", (W, H), pal["bg"])
     draw = ImageDraw.Draw(im)
-    if bg0 != bg1:
-        # Fast 36-band vertical vignette
-        bands = 36
-        for i in range(bands):
-            t = 1.0 - abs((i / max(1, bands - 1)) * 2.0 - 1.0)
-            col = tuple(int(bg0[c] + (bg1[c] - bg0[c]) * (t ** 0.7)) for c in range(3))
-            y0 = int(i * H / bands)
-            y1 = int((i + 1) * H / bands) + 1
-            draw.rectangle([0, y0, W, y1], fill=col)
+    draw.rectangle([split_x, 0, W, H], fill=pal["right_bg"])
+    # Crisp 1px vertical architectural rule spanning the composition
+    draw.line([(split_x, int(round(72 * sc))), (split_x, H - int(round(72 * sc)))],
+              fill=pal["rule"], width=max(1, int(round(1.5 * sc))))
 
-    # Outer sleek editorial frame
-    pad_x = int(round(120 * sc))
-    pad_y = int(round(84 * sc))
-    panel_rect = [pad_x, pad_y, W - pad_x, H - pad_y]
-    draw.rounded_rectangle(
-        panel_rect,
-        radius=max(8, int(round(18 * sc))),
-        fill=pal["panel"],
-        outline=pal["border"],
-        width=max(1, int(round(2 * sc))),
-    )
-    # Top accent bar inside panel
-    bar_h = max(3, int(round(6 * sc)))
-    draw.rectangle([pad_x + int(round(36 * sc)), pad_y, W - pad_x - int(round(36 * sc)), pad_y + bar_h], fill=accent)
+    # Strict 2-font discipline (Display + versatile Body sans across weights) & 3 body scale steps
+    fam_disp = pal["font_display"]
+    fam_body = pal["font_body"]
+    f_hero_num = _load_font(int(round(134 * sc)), bold=True, family=fam_disp)
+    f_hero_lbl = _load_font(int(round(36 * sc)), bold=True, family=fam_disp)
+    f_title_lg = _load_font(int(round(66 * sc)), bold=True, family=fam_disp)
+    f_sub = _load_font(int(round(26 * sc)), bold=False, family=fam_body)
+    f_row_key = _load_font(int(round(29 * sc)), bold=True, family=fam_body)
+    f_row_val = _load_font(int(round(26 * sc)), bold=False, family=fam_body)
+    f_foot = _load_font(int(round(20 * sc)), bold=False, family=fam_body)
 
-    fam = pal["font"]
-    f_kicker = _load_font(int(round(22 * sc)), bold=True, family="Segoe UI")
-    f_title = _load_font(int(round(52 * sc)), bold=True, family=fam)
-    f_sub = _load_font(int(round(26 * sc)), italic=True, family=fam)
-    f_key = _load_font(int(round(27 * sc)), bold=True, family="Segoe UI")
-    f_val = _load_font(int(round(27 * sc)), bold=False, family="Segoe UI")
-    f_foot = _load_font(int(round(20 * sc)), bold=False, family="Segoe UI")
+    accent = pal["accent"]
+    left_x = int(round(96 * sc))
+    left_w = split_x - left_x - int(round(64 * sc))
+    y = int(round(118 * sc))
 
-    inner_x = pad_x + int(round(68 * sc))
-    inner_w = (W - pad_x - int(round(68 * sc))) - inner_x
-    y = pad_y + int(round(48 * sc))
+    # ── LEFT ANCHOR COLUMN: Direct monumental display type (ZERO eyebrow pill/badge!) ──
+    title_txt = _strip_emoji_for_pil(str(card.get("title") or "Server Trivia")).replace(" — ", " · ")
+    m_two_nums = re.match(r"^\s*(\d[\d,]*)\s+([^&]+?)\s*&\s*(\d[\d,]*)\s+(.+?)\s*$", title_txt)
+    m_one_num = re.match(r"^\s*(\d[\d,]*)\s+(.+?)\s*$", title_txt)
 
-    # Kicker pill
-    kicker_txt = _strip_emoji_for_pil(str(card.get("kicker") or cat_lbl)).upper()
-    if kicker_txt:
-        bb_k = draw.textbbox((0, 0), kicker_txt, font=f_kicker)
-        kw = (bb_k[2] - bb_k[0]) + int(round(30 * sc))
-        kh = (bb_k[3] - bb_k[1]) + int(round(16 * sc))
-        pill_bg = tuple(max(12, int(accent[c] * 0.22)) for c in range(3))
-        draw.rounded_rectangle([inner_x, y, inner_x + kw, y + kh], radius=max(4, int(round(8 * sc))),
-                               fill=pill_bg, outline=accent, width=max(1, int(round(1.5 * sc))))
-        draw.text((inner_x + int(round(15 * sc)) - bb_k[0], y + (kh - (bb_k[3] - bb_k[1])) // 2 - bb_k[1]),
-                  kicker_txt, fill=accent, font=f_kicker)
-        y += kh + int(round(26 * sc))
+    if m_two_nums:
+        n1, l1, n2, l2 = m_two_nums.group(1), m_two_nums.group(2).strip(), m_two_nums.group(3), m_two_nums.group(4).strip()
+        # First monumental stat
+        bb1 = draw.textbbox((0, 0), n1, font=f_hero_num)
+        draw.text((left_x, y - bb1[1]), n1, fill=accent, font=f_hero_num)
+        y += (bb1[3] - bb1[1]) + int(round(14 * sc))
+        for wl in _wrap_text(draw, l1, f_hero_lbl, left_w)[:2]:
+            bb_l = draw.textbbox((0, 0), wl, font=f_hero_lbl)
+            draw.text((left_x, y - bb_l[1]), wl, fill=pal["title"], font=f_hero_lbl)
+            y += int(round(44 * sc))
+        # Quiet hairline divider between the two hero figures
+        y += int(round(22 * sc))
+        draw.line([(left_x, y), (left_x + int(round(110 * sc)), y)], fill=pal["rule"], width=max(1, int(round(2 * sc))))
+        y += int(round(32 * sc))
+        # Second monumental stat
+        bb2 = draw.textbbox((0, 0), n2, font=f_hero_num)
+        draw.text((left_x, y - bb2[1]), n2, fill=pal["title"], font=f_hero_num)
+        y += (bb2[3] - bb2[1]) + int(round(14 * sc))
+        for wl in _wrap_text(draw, l2, f_hero_lbl, left_w)[:2]:
+            bb_l = draw.textbbox((0, 0), wl, font=f_hero_lbl)
+            draw.text((left_x, y - bb_l[1]), wl, fill=pal["sub"], font=f_hero_lbl)
+            y += int(round(44 * sc))
+    elif m_one_num:
+        n1, rest_t = m_one_num.group(1), m_one_num.group(2).strip()
+        bb1 = draw.textbbox((0, 0), n1, font=f_hero_num)
+        draw.text((left_x, y - bb1[1]), n1, fill=accent, font=f_hero_num)
+        y += (bb1[3] - bb1[1]) + int(round(24 * sc))
+        f_t_med = _load_font(int(round(48 * sc)), bold=True, family=fam_disp)
+        for tl in _wrap_text(draw, rest_t, f_t_med, left_w)[:3]:
+            bb_t = draw.textbbox((0, 0), tl, font=f_t_med)
+            draw.text((left_x, y - bb_t[1]), tl, fill=pal["title"], font=f_t_med)
+            y += int(round(58 * sc))
+    else:
+        # Start directly with bold architectural display heading
+        t_lines = _wrap_text(draw, title_txt, f_title_lg, left_w)
+        if len(t_lines) > 3:
+            f_title_lg = _load_font(int(round(54 * sc)), bold=True, family=fam_disp)
+            t_lines = _wrap_text(draw, title_txt, f_title_lg, left_w)
+            t_step = int(round(64 * sc))
+        else:
+            t_step = int(round(76 * sc))
+        for tl in t_lines[:4]:
+            bb_t = draw.textbbox((0, 0), tl, font=f_title_lg)
+            draw.text((left_x, y - bb_t[1]), tl, fill=pal["title"], font=f_title_lg)
+            y += t_step
 
-    # Title
-    title_txt = _strip_emoji_for_pil(str(card.get("title") or "Server Trivia"))
-    for tl in _wrap_text(draw, title_txt, f_title, inner_w)[:2]:
-        bb_t = draw.textbbox((0, 0), tl, font=f_title)
-        draw.text((inner_x, y - bb_t[1]), tl, fill=pal["title"], font=f_title)
-        y += int(round(62 * sc))
-
-    # Subtitle
-    sub_txt = _strip_emoji_for_pil(str(card.get("subtitle") or ""))
-    if sub_txt:
-        y += int(round(4 * sc))
-        for sl in _wrap_text(draw, sub_txt, f_sub, inner_w)[:2]:
-            bb_s = draw.textbbox((0, 0), sl, font=f_sub)
-            draw.text((inner_x, y - bb_s[1]), sl, fill=pal["sub"], font=f_sub)
-            y += int(round(34 * sc))
-
-    # Clean horizontal divider
-    y += int(round(16 * sc))
-    draw.rectangle([inner_x, y, inner_x + int(round(160 * sc)), y + max(2, int(round(3 * sc)))], fill=accent)
-    draw.rectangle([inner_x + int(round(168 * sc)), y + 1, inner_x + inner_w, y + max(2, int(round(2 * sc)))], fill=pal["border"])
+    # Single understated accent rule beneath display headline
+    y += int(round(28 * sc))
+    draw.rectangle([left_x, y, left_x + int(round(84 * sc)), y + max(2, int(round(3 * sc)))], fill=accent)
     y += int(round(34 * sc))
 
-    # Bullet / Key-Value Lines (adaptive font size if many lines so everything fits cleanly above footer)
-    raw_lines = [str(ln).strip() for ln in (card.get("lines") or []) if str(ln).strip()]
-    max_body_y = H - pad_y - int(round(78 * sc))
-    avail_h = max(80, max_body_y - y)
-    if len(raw_lines) >= 8:
-        f_key = _load_font(int(round(23 * sc)), bold=True, family="Segoe UI")
-        f_val = _load_font(int(round(23 * sc)), bold=False, family="Segoe UI")
-        line_step = int(round(34 * sc))
-        row_gap = int(round(10 * sc))
-    else:
-        line_step = int(round(39 * sc))
-        row_gap = int(round(14 * sc))
+    # Concise supporting subtitle (sentence case, readable body scale)
+    sub_txt = _strip_emoji_for_pil(str(card.get("subtitle") or "")).replace(" — ", ", ")
+    if sub_txt:
+        for sl in _wrap_text(draw, sub_txt, f_sub, left_w)[:3]:
+            bb_s = draw.textbbox((0, 0), sl, font=f_sub)
+            draw.text((left_x, y - bb_s[1]), sl, fill=pal["sub"], font=f_sub)
+            y += int(round(38 * sc))
 
-    dot_r = max(3, int(round(5 * sc)))
-    bullet_indent = int(round(28 * sc))
-    for ln in raw_lines:
-        if y + line_step > max_body_y:
-            break
-        clean_ln = _strip_emoji_for_pil(ln)
-        if not clean_ln:
-            continue
-        # Accent bullet dot
-        cy_dot = y + int(round(14 * sc))
-        draw.ellipse([inner_x, cy_dot - dot_r, inner_x + dot_r * 2, cy_dot + dot_r], fill=accent)
+    # Quiet plain-text metadata footer anchored at bottom-left (sentence case, zero badge chrome)
+    raw_foot = _strip_emoji_for_pil(str(card.get("footer") or "")).replace(" — ", " · ")
+    world_part = raw_foot.split("·")[0].strip() if raw_foot else ""
+    foot_txt = f"{world_part}  ·  {cat_lbl}" if world_part else cat_lbl
+    fy = H - int(round(98 * sc))
+    draw.text((left_x, fy), foot_txt, fill=pal["muted"], font=f_foot)
 
-        if ":" in clean_ln and clean_ln.index(":") <= 38:
-            k_part, v_part = clean_ln.split(":", 1)
-            k_draw = k_part.strip() + ": "
-            v_draw = v_part.strip()
-            bb_k = draw.textbbox((0, 0), k_draw, font=f_key)
-            kw_px = bb_k[2] - bb_k[0]
-            if kw_px < inner_w * 0.52:
-                draw.text((inner_x + bullet_indent, y), k_draw, fill=pal["key"], font=f_key)
-                # Wrap value starting after key, continuation aligned cleanly
-                first_w = max(120, inner_w - bullet_indent - kw_px)
-                v_words = v_draw.split()
-                first_line = ""
-                rest_words: list[str] = []
-                for wi, w in enumerate(v_words):
-                    cand = f"{first_line} {w}".strip()
-                    if (draw.textbbox((0, 0), cand, font=f_val)[2]) <= first_w or not first_line:
-                        first_line = cand
-                    else:
-                        rest_words = v_words[wi:]
-                        break
-                draw.text((inner_x + bullet_indent + kw_px, y), first_line, fill=pal["body"], font=f_val)
-                y += line_step
-                if rest_words:
-                    for cont in _wrap_text(draw, " ".join(rest_words), f_val, inner_w - bullet_indent)[:2]:
-                        if y + line_step > max_body_y:
-                            break
-                        draw.text((inner_x + bullet_indent, y), cont, fill=pal["body"], font=f_val)
-                        y += line_step
-                y += row_gap
-                continue
+    # ── RIGHT LEDGER COLUMN: Balanced full-height editorial rows (NO bullet dots, NO dead void!) ──
+    raw_lines = [
+        _strip_emoji_for_pil(str(ln).strip()).replace(" — ", ", ")
+        for ln in (card.get("lines") or [])
+        if _strip_emoji_for_pil(str(ln).strip())
+    ]
+    rx = split_x + int(round(78 * sc))
+    rw = W - rx - int(round(96 * sc))
+    ry_top = int(round(108 * sc))
+    ry_bot = H - int(round(96 * sc))
+    avail_h = max(160, ry_bot - ry_top)
 
-        # Plain wrapped bullet
-        for wln in _wrap_text(draw, clean_ln, f_val, inner_w - bullet_indent)[:2]:
-            if y + line_step > max_body_y:
-                break
-            draw.text((inner_x + bullet_indent, y), wln, fill=pal["body"], font=f_val)
-            y += line_step
-        y += row_gap
+    if raw_lines:
+        rows = raw_lines[:8]
+        n_rows = len(rows)
 
-    # Footer
-    foot_txt = _strip_emoji_for_pil(str(card.get("footer") or ""))
-    if foot_txt:
-        bb_f = draw.textbbox((0, 0), foot_txt, font=f_foot)
-        fy = H - pad_y - int(round(44 * sc))
-        draw.text((inner_x, fy), foot_txt, fill=pal["muted"], font=f_foot)
+        # Parse each row into (key, value, optional_metric)
+        parsed_rows: list[tuple[str, str, float]] = []
+        for ln in rows:
+            if ":" in ln and ln.index(":") <= 40:
+                kp, vp = ln.split(":", 1)
+                kp, vp = kp.strip(), vp.strip()
+                parsed_rows.append((kp, vp, _parse_row_metric(vp)))
+            else:
+                parsed_rows.append(("", ln, 0.0))
+
+        metrics = [m for _k, _v, m in parsed_rows if m > 0]
+        show_bars = len(metrics) >= 3 and max(metrics) > 0
+        max_metric = max(metrics) if show_bars else 1.0
+
+        # Compute clean, harmonious slot height filling the full vertical column evenly!
+        slot_h = min(int(round(148 * sc)), max(int(round(88 * sc)), avail_h // n_rows))
+        total_block_h = slot_h * n_rows
+        y_cur = ry_top + max(0, (avail_h - total_block_h) // 2)
+
+        # Determine if keys are short enough for crisp side-by-side tabular layout vs stacked editorial layout
+        max_key_px = 0
+        for kp, _vp, _m in parsed_rows:
+            if kp:
+                bb_k = draw.textbbox((0, 0), kp, font=f_row_key)
+                max_key_px = max(max_key_px, bb_k[2] - bb_k[0])
+        side_by_side = (max_key_px > 0) and (max_key_px <= int(rw * 0.36))
+        key_col_w = max_key_px + int(round(36 * sc)) if side_by_side else 0
+
+        # Top hairline closing the editorial table cleanly
+        draw.line([(rx, y_cur), (rx + rw, y_cur)], fill=pal["rule"], width=max(1, int(round(1 * sc))))
+
+        for idx_r, (kp, vp, met) in enumerate(parsed_rows):
+            row_top = y_cur
+            row_bot = y_cur + slot_h
+            inner_pad_y = max(int(round(14 * sc)), (slot_h - int(round(62 * sc))) // 2)
+
+            if kp and side_by_side:
+                # Reserve subtle right-aligned total figure when proportional bars are active
+                tot_lbl = str(int(met)) if (show_bars and met > 0 and met == int(met)) else ""
+                tot_w = 0
+                if tot_lbl:
+                    bb_tot = draw.textbbox((0, 0), tot_lbl, font=f_row_key)
+                    tot_w = (bb_tot[2] - bb_tot[0]) + int(round(28 * sc))
+                val_w = max(200, rw - key_col_w - tot_w)
+                v_wrapped = _wrap_text(draw, vp, f_row_val, val_w)[:2]
+                text_h = len(v_wrapped) * int(round(34 * sc))
+                vy = row_top + max(int(round(14 * sc)), (slot_h - text_h) // 2 - (int(round(4 * sc)) if show_bars else 0))
+                # Draw bold key aligned with first value line
+                bb_k = draw.textbbox((0, 0), kp, font=f_row_key)
+                draw.text((rx, vy - int(round(2 * sc)) - bb_k[1]), kp, fill=pal["key"], font=f_row_key)
+                # Highlight champion / player lead before first comma on record cards (when no bar total)
+                if not show_bars and len(v_wrapped) == 1 and "," in v_wrapped[0] and v_wrapped[0].index(",") <= 22:
+                    lead_p, tail_p = v_wrapped[0].split(",", 1)
+                    bb_lp = draw.textbbox((0, 0), lead_p, font=f_row_key)
+                    draw.text((rx + key_col_w, vy - int(round(2 * sc)) - bb_lp[1]), lead_p, fill=accent, font=f_row_key)
+                    bb_tp = draw.textbbox((0, 0), "," + tail_p, font=f_row_val)
+                    draw.text((rx + key_col_w + (bb_lp[2] - bb_lp[0]), vy - bb_tp[1]), "," + tail_p, fill=pal["body"], font=f_row_val)
+                else:
+                    for wl in v_wrapped:
+                        bb_v = draw.textbbox((0, 0), wl, font=f_row_val)
+                        draw.text((rx + key_col_w, vy - bb_v[1]), wl, fill=pal["body"], font=f_row_val)
+                        vy += int(round(34 * sc))
+                if tot_lbl:
+                    bb_tot = draw.textbbox((0, 0), tot_lbl, font=f_row_key)
+                    tx_tot = rx + rw - (bb_tot[2] - bb_tot[0])
+                    ty_tot = row_top + max(int(round(14 * sc)), (slot_h - (bb_tot[3] - bb_tot[1])) // 2 - int(round(4 * sc)))
+                    draw.text((tx_tot, ty_tot - bb_tot[1]), tot_lbl, fill=accent, font=f_row_key)
+            elif kp:
+                # Stacked editorial row: Key on line 1, body value cleanly right beneath
+                v_wrapped = _wrap_text(draw, vp, f_row_val, rw)[:2]
+                tot_h = int(round(36 * sc)) + len(v_wrapped) * int(round(32 * sc))
+                ty = row_top + max(int(round(10 * sc)), (slot_h - tot_h) // 2)
+                bb_k = draw.textbbox((0, 0), kp, font=f_row_key)
+                draw.text((rx, ty - bb_k[1]), kp, fill=accent if idx_r == 0 else pal["key"], font=f_row_key)
+                ty += int(round(36 * sc))
+                for wl in v_wrapped:
+                    bb_v = draw.textbbox((0, 0), wl, font=f_row_val)
+                    draw.text((rx, ty - bb_v[1]), wl, fill=pal["body"], font=f_row_val)
+                    ty += int(round(32 * sc))
+            else:
+                # Plain editorial statement row
+                v_wrapped = _wrap_text(draw, vp, f_row_val, rw)[:2]
+                tot_h = len(v_wrapped) * int(round(34 * sc))
+                ty = row_top + max(int(round(12 * sc)), (slot_h - tot_h) // 2)
+                for wl in v_wrapped:
+                    bb_v = draw.textbbox((0, 0), wl, font=f_row_val)
+                    draw.text((rx, ty - bb_v[1]), wl, fill=pal["body"], font=f_row_val)
+                    ty += int(round(34 * sc))
+
+            # Subtle bottom rule + optional minimalist proportional accent hairline bar
+            draw.line([(rx, row_bot), (rx + rw, row_bot)], fill=pal["rule"], width=max(1, int(round(1 * sc))))
+            if show_bars and met > 0:
+                bar_w = max(int(round(14 * sc)), int(round(rw * (met / max_metric))))
+                bar_h = max(2, int(round(3 * sc)))
+                draw.rectangle([rx, row_bot - bar_h + 1, rx + bar_w, row_bot + 1], fill=accent)
+
+            y_cur = row_bot
 
     return im
 
