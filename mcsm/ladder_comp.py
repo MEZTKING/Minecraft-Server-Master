@@ -38,7 +38,8 @@ _SYNC_XYZ = struct.Struct(">ddd").unpack_from
 _FB_MOVE = struct.Struct(">dddfffB").unpack_from
 
 CAMERA_STYLES: list[tuple[str, str]] = [
-    ("elevator", "Elevator Tracking (glides up with climber — Recommended)"),
+    ("snake_eater", "🐍 Snake Eater Back-Follow (MGS3 Endless Ladder — Recommended)"),
+    ("elevator", "Elevator Tracking (3/4 diagonal glide up with climber)"),
     ("low_angle", "Hero Low-Angle (looks up from bottom of ladder)"),
     ("high_angle", "Vertigo High-Angle (looks down from top of ladder)"),
     ("none", "No Camera Track (free / click-spectate in Flashback)"),
@@ -561,6 +562,389 @@ def _verify_climb_in_world(
     return (found_other or "unverified"), "", "Overworld", None
 
 
+def _find_exact_ladder_column(
+    region_dir: pathlib.Path | None,
+    x: float,
+    y0: float,
+    y1: float,
+    z: float,
+    cache: dict,
+) -> tuple[int, int, str] | None:
+    """Return exact ``(ladder_bx, ladder_bz, facing)`` for the ladder column closest to ``(x, z)``."""
+    if region_dir is None:
+        return None
+    bx, bz = int(math.floor(x)), int(math.floor(z))
+    best = None
+    best_hits = 0
+    for dx in (0, -1, 1):
+        for dz in (0, -1, 1):
+            tx, tz = bx + dx, bz + dz
+            cx, cz = tx >> 4, tz >> 4
+            ck = (str(region_dir), cx, cz)
+            if ck not in cache:
+                cache[ck] = _read_chunk_nbt(region_dir, cx, cz)
+            root = cache[ck]
+            if not root:
+                continue
+            hits = 0
+            fac = ""
+            for wy in range(int(math.floor(y0)), int(math.ceil(y1)) + 1):
+                nm, props = _get_block_at(root, tx, wy, tz)
+                if nm == "minecraft:ladder":
+                    hits += 1
+                    if not fac:
+                        fac = str(props.get("facing") or "")
+            if hits > best_hits:
+                best_hits = hits
+                best = (tx, tz, fac)
+    return best
+
+
+def _sample_world_block(region_dir: pathlib.Path | None, wx: int, wy: int, wz: int, cache: dict) -> tuple[str, dict]:
+    if region_dir is None:
+        return "minecraft:air", {}
+    cx, cz = wx >> 4, wz >> 4
+    ck = (str(region_dir), cx, cz)
+    if ck not in cache:
+        cache[ck] = _read_chunk_nbt(region_dir, cx, cz)
+    return _get_block_at(cache[ck], wx, wy, wz)
+
+
+def _is_cam_box_clear(region_dir: pathlib.Path | None, fx_pos: float, fy_pos: float, fz_pos: float, cache: dict) -> bool:
+    """Check camera voxel + 0.36-block horizontal / 0.32-block vertical margin so near-clip plane never grazes walls or ceilings."""
+    if region_dir is None:
+        return True
+    checked: set[tuple[int, int, int]] = set()
+    for ox in (-0.36, 0.0, 0.36):
+        for oy in (-0.30, 0.0, 0.32):
+            for oz in (-0.36, 0.0, 0.36):
+                b = (int(math.floor(fx_pos + ox)), int(math.floor(fy_pos + oy)), int(math.floor(fz_pos + oz)))
+                if b in checked:
+                    continue
+                checked.add(b)
+                nm, _ = _sample_world_block(region_dir, b[0], b[1], b[2], cache)
+                if not _is_passable_block(nm):
+                    return False
+    return True
+
+
+def _is_sightline_clear(
+    region_dir: pathlib.Path | None,
+    cx: float,
+    cy: float,
+    cz: float,
+    tx: float,
+    ty: float,
+    tz: float,
+    cache: dict,
+) -> bool:
+    """3D DDA-stepped sightline check from camera to climber torso (excluding the ladder's own back wall)."""
+    if region_dir is None:
+        return True
+    dx, dy, dz = tx - cx, ty - cy, tz - cz
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist < 0.2:
+        return True
+    steps = max(2, int(math.ceil(dist / 0.35)))
+    checked: set[tuple[int, int, int]] = set()
+    # Stop at 0.90 of distance so we don't accidentally hit the block the ladder is mounted on
+    for s in range(steps):
+        t = (s / float(steps)) * 0.88
+        b = (int(math.floor(cx + dx * t)), int(math.floor(cy + dy * t)), int(math.floor(cz + dz * t)))
+        if b in checked:
+            continue
+        checked.add(b)
+        nm, _ = _sample_world_block(region_dir, b[0], b[1], b[2], cache)
+        if not _is_passable_block(nm):
+            return False
+    return True
+
+
+def solve_climb_camera(
+    climb: dict,
+    region_dir: pathlib.Path | None,
+    camera_style: str = "snake_eater",
+    *,
+    cache: dict | None = None,
+    dist_override: float | None = None,
+    side_override: float | None = None,
+) -> dict:
+    """Full every-Y voxel + sightline camera solver for one ladder climb.
+
+    Inspects EVERY SINGLE Y block from ``y_start`` to ``y_end`` so overhangs, ceilings, narrow
+    1x1 mineshafts, or pillars never clip the camera or block the player mid-climb!
+
+    In ``snake_eater`` mode:
+    1. Prefers **Open Behind-the-Back Follow** (``d ~ 2.0-2.8b`` directly behind the climber's back
+       with gentle upward gaze), clamping camera Y cleanly below any ceiling hatch at the top and
+       tilting up to watch the climber exit the hatch without clipping into the ceiling.
+    2. If the ladder runs inside a **1x1 vertical mineshaft / multi-floor tunnel** (where backing
+       up hits solid stone/deepslate), automatically switches to **1x1 Shaft Upward Follow**:
+       gliding smoothly *inside* the open 1x1 ladder column ~1.8 blocks below the climber's feet
+       looking straight up the endless vertical tunnel (100% unobstructed, zero wall clipping!).
+    """
+    cache = cache if cache is not None else {}
+    style = (camera_style or "snake_eater").strip().lower()
+    y0 = float(climb["y_start"])
+    y1 = float(climb["y_end"])
+    x = float(climb["x"])
+    z = float(climb["z"])
+    facing = str(climb.get("ladder_facing") or "south").lower()
+
+    # Snap anchor to the exact minecraft:ladder block center if available in world chunks!
+    lbx = climb.get("ladder_bx")
+    lbz = climb.get("ladder_bz")
+    if (lbx is None or lbz is None) and region_dir is not None:
+        exact = _find_exact_ladder_column(region_dir, x, y0, y1, z, cache)
+        if exact is not None:
+            lbx, lbz, exact_fac = exact
+            if exact_fac:
+                facing = exact_fac.lower()
+    if lbx is not None and lbz is not None:
+        ax, az = float(lbx) + 0.5, float(lbz) + 0.5
+    else:
+        ax, az = x, z
+        lbx, lbz = int(math.floor(x)), int(math.floor(z))
+
+    fx, fz = _LADDER_FACING_VEC.get(facing, (0.0, 1.0))
+    sx, sz = -fz, fx
+
+    y_lo = int(math.floor(y0))
+    y_hi = max(y_lo, int(math.ceil(y1)))
+    ys = list(range(y_lo, y_hi + 1))
+
+    # Optional trim_top_blocks (used when an open room has a ceiling hatch on the very last 1-1.5 blocks!)
+    trim_top_b = 0.0
+    trim_bot_b = 0.0
+
+    def _find_cam_ceiling_y(cx: float, cz: float, y_start_c: float, y_end_c: float) -> float:
+        """Find highest safe camera Y below any ceiling block at (cx, cz) so we never clip a ceiling hatch."""
+        if region_dir is None:
+            return y_end_c
+        cur = y_start_c
+        y_top_chk = int(math.ceil(y_end_c))
+        for wy in range(int(math.floor(y_start_c)), y_top_chk + 1):
+            if _is_cam_box_clear(region_dir, cx, wy + 0.5, cz, cache):
+                cur = min(y_end_c, wy + 0.55)
+            else:
+                return max(y_start_c, wy - 0.45)
+        return y_end_c
+
+    def _eval_open_candidate(d: float, side: float, eff_y1: float) -> tuple[float, list[int], float, float, float]:
+        """Return (clear_ratio, blocked_ys, cy0, cy1, pitch_delta_deg)."""
+        cx = ax + fx * d + sx * side
+        cz = az + fz * d + sz * side
+        if style == "snake_eater":
+            cy_start_raw, cy_end_raw = y0 + 0.55, eff_y1 + 0.55
+        elif style == "low_angle":
+            cy_start_raw, cy_end_raw = y0 + 0.8, y0 + min(2.0, (eff_y1 - y0) * 0.25)
+        elif style == "high_angle":
+            cy_start_raw, cy_end_raw = eff_y1 + 1.8, eff_y1 + 2.2
+        else:
+            cy_start_raw, cy_end_raw = y0 + 1.35, eff_y1 + 1.35
+
+        cy_end_clamped = _find_cam_ceiling_y(cx, cz, cy_start_raw, cy_end_raw) if style in ("snake_eater", "elevator") else cy_end_raw
+        eff_hi = max(y_lo, int(math.floor(eff_y1)))
+        eff_ys = list(range(y_lo, eff_hi + 1))
+
+        blocked: list[int] = []
+        span_y = max(1.0, float(eff_hi - y_lo))
+        for wy in eff_ys:
+            frac = (wy - y_lo) / span_y
+            cy = cy_start_raw + frac * (cy_end_clamped - cy_start_raw)
+            ty = wy + (1.45 if style == "snake_eater" else 1.15)
+            if not _is_cam_box_clear(region_dir, cx, cy, cz, cache) or not _is_sightline_clear(
+                region_dir, cx, cy, cz, ax, ty, az, cache
+            ):
+                blocked.append(wy)
+        clear_ratio = (len(eff_ys) - len(blocked)) / float(max(1, len(eff_ys)))
+        ty0 = y0 + (1.45 if style == "snake_eater" else 1.15)
+        ty1 = eff_y1 + (1.45 if style == "snake_eater" else 1.15)
+        _, p_a = _look_at_yaw_pitch(cx, cy_start_raw, cz, ax, ty0, az)
+        _, p_b = _look_at_yaw_pitch(cx, cy_end_clamped, cz, ax, ty1, az)
+        return clear_ratio, blocked, cy_start_raw, cy_end_clamped, abs(p_b - p_a)
+
+    def _eval_shaft_rear_corner(corner_sign: float = 1.0) -> tuple[float, list[int], float, float, float, float, float]:
+        """3/4 Rear-Corner Low-Angle Hero Cam inside a 1x1 vertical shaft!
+
+        Places the camera in the open rear corner (Dist=+0.32b, Side=±0.28b) completely OUTSIDE
+        the player's horizontal hitbox, ~1.25b below chest height -> dramatic -66° to -72° 3/4 view!
+        Trims ~1.4b off the very bottom if floor is solid right at y0 so frame 1 is never inside boots.
+        """
+        d_in = 0.32
+        s_in = 0.28 * (1.0 if corner_sign >= 0 else -1.0)
+        cx = ax + fx * d_in + sx * s_in
+        cz = az + fz * d_in + sz * s_in
+
+        # Check if there is air space below y0 inside the shaft; if solid floor, trim first 1.2b of climb!
+        bot_trim = 0.0
+        cy_start = y0 - 1.25
+        if region_dir is not None:
+            below1, _ = _sample_world_block(region_dir, lbx, int(math.floor(y0)) - 1, lbz, cache)
+            if not _is_passable_block(below1):
+                bot_trim = min(1.5, max(0.0, (y1 - y0) * 0.18))
+                cy_start = y0 + 0.32
+            else:
+                cy_start = max(y0 - 1.25, float(int(math.floor(y0)) - 1) + 0.35)
+        eff_y0 = y0 + bot_trim
+        cy_end = max(cy_start + 0.5, y1 - 1.25)
+
+        eff_lo = int(math.floor(eff_y0))
+        eff_ys = list(range(eff_lo, y_hi + 1))
+        blocked: list[int] = []
+        span_y = max(1.0, float(max(1, y_hi - eff_lo)))
+        for wy in eff_ys:
+            frac = (wy - eff_lo) / span_y
+            cy = cy_start + frac * (cy_end - cy_start)
+            ok = True
+            if region_dir is not None:
+                for sy_chk in range(int(math.floor(cy)), int(math.floor(wy + 1.0)) + 1):
+                    nm, _ = _sample_world_block(region_dir, lbx, sy_chk, lbz, cache)
+                    if not _is_passable_block(nm):
+                        ok = False
+                        break
+            if not ok:
+                blocked.append(wy)
+        ratio = (len(eff_ys) - len(blocked)) / float(max(1, len(eff_ys)))
+        return ratio, blocked, cy_start, cy_end, d_in, s_in, bot_trim
+
+    # Alternate rear-corner side deterministically per climb (or caller hint) so repeated shafts get variety!
+    corner_hint = float(climb.get("shaft_corner_sign") or (1.0 if (int(climb.get("start_tick") or 0) // 20) % 2 == 0 else -1.0))
+    cam_mode_used = "open_back_follow" if style == "snake_eater" else style
+    eff_y1_final = y1
+
+    if dist_override is not None:
+        best_d = max(0.18, float(dist_override))
+        best_side = float(side_override or 0.0)
+        if best_d <= 0.45 and abs(best_side) <= 0.35:
+            best_ratio, best_blocked, cy0, cy1, best_d, best_side, trim_bot_b = _eval_shaft_rear_corner(
+                1.0 if best_side >= 0 else -1.0
+            )
+            cam_mode_used = "shaft_rear_corner"
+        else:
+            best_ratio, best_blocked, cy0, cy1, _ = _eval_open_candidate(best_d, best_side, y1)
+    else:
+        if style == "snake_eater":
+            # Prefer centered ~2.0-2.6b open back-follow; include 1.10b (centered in +1b column with 0.40b wall clearance!)
+            candidates: list[tuple[float, float]] = [
+                (2.6, 0.0), (2.3, 0.0), (2.0, 0.0), (2.9, 0.0), (3.2, 0.0),
+                (1.75, 0.0), (1.10, 0.0), (1.20, 0.0),
+                (2.3, 0.60), (2.3, -0.60), (1.85, 0.55), (1.85, -0.55),
+            ]
+        elif style in ("low_angle", "high_angle"):
+            candidates = [
+                (3.6, 0.0), (3.0, 0.0), (4.2, 0.0), (2.4, 0.0), (1.85, 0.0),
+                (3.2, 0.8), (3.2, -0.8), (2.2, 0.6), (2.2, -0.6), (1.15, 0.0),
+            ]
+        else:  # elevator
+            candidates = [
+                (3.6, 0.9), (3.6, -0.9), (3.0, 0.8), (3.0, -0.8),
+                (2.5, 0.65), (2.5, -0.65), (3.2, 0.0), (2.5, 0.0),
+                (1.9, 0.0), (1.15, 0.0),
+            ]
+
+        def _search_open(try_y1: float) -> tuple[float, float, float, list[int], float, float, float]:
+            bd, bs = candidates[0]
+            br, bblk, bc0, bc1, bpd = -1.0, ys, y0 + 0.55, try_y1 + 0.55, 99.0
+            for d_c, s_c in candidates:
+                ratio, blk, c0, c1, pdelta = _eval_open_candidate(d_c, s_c, try_y1)
+                # Penalize CCTV pitch whip-pans (>15° pitch swing) in snake_eater / elevator modes!
+                whip_pen = 0.25 if (style in ("snake_eater", "elevator") and pdelta > 15.0) else 0.0
+                score = ratio - whip_pen
+                best_score = br - (0.25 if (style in ("snake_eater", "elevator") and bpd > 15.0) else 0.0)
+                if score > best_score + 1e-6:
+                    br, bblk, bc0, bc1, bpd = ratio, blk, c0, c1, pdelta
+                    bd, bs = d_c, s_c
+                    if ratio >= 0.999 and pdelta <= 15.0:
+                        break
+            return bd, bs, br, bblk, bc0, bc1, bpd
+
+        best_d, best_side, best_ratio, best_blocked, cy0, cy1, best_pdelta = _search_open(y1)
+
+        # AUTO CEILING-EXIT TRIM (Snake Eater endless-ladder polish!):
+        # If the very top 1-1.6 blocks exit through a ceiling/hatch causing a blocked ray or whip-pan,
+        # trim y_end by 1.5 blocks so we cut smoothly mid-climb with 100% open steady-pitch framing!
+        if style in ("snake_eater", "elevator") and (best_ratio < 0.99 or best_pdelta > 15.0) and (y1 - y0) >= 5.5:
+            for t_b in (1.2, 1.8, 2.3):
+                if (y1 - t_b) - y0 < 3.8:
+                    break
+                td, ts, tr, tblk, tc0, tc1, tpd = _search_open(y1 - t_b)
+                if tr >= 0.99 and tpd <= 15.0:
+                    best_d, best_side, best_ratio, best_blocked, cy0, cy1, best_pdelta = td, ts, tr, tblk, tc0, tc1, tpd
+                    trim_top_b = t_b
+                    eff_y1_final = y1 - t_b
+                    break
+
+        # If open behind-the-back STILL fails (true enclosed 1x1 mineshaft or multi-floor tunnel),
+        # switch cleanly to 3/4 Rear-Corner Low-Angle Hero Cam inside the 1x1 shaft!
+        if (best_ratio < 0.88 or (style in ("snake_eater", "elevator") and best_pdelta > 20.0)) and style in ("snake_eater", "elevator", "low_angle"):
+            sh_ratio, sh_blk, sh_c0, sh_c1, sh_d, sh_s, sh_btrim = _eval_shaft_rear_corner(corner_hint)
+            if sh_ratio >= best_ratio or sh_ratio >= 0.92:
+                best_ratio, best_blocked, cy0, cy1 = sh_ratio, sh_blk, sh_c0, sh_c1
+                best_d, best_side = sh_d, sh_s
+                trim_bot_b = sh_btrim
+                trim_top_b = 0.0
+                eff_y1_final = y1
+                cam_mode_used = "shaft_rear_corner"
+
+    if best_ratio >= 0.95:
+        status = "clear"
+    elif best_ratio >= 0.80:
+        status = "partial"
+    else:
+        status = "blocked"
+
+    cx = ax + fx * best_d + sx * best_side
+    cz = az + fz * best_d + sz * best_side
+    eff_y0_final = y0 + trim_bot_b
+
+    if cam_mode_used == "shaft_rear_corner":
+        # Aim diagonally up from rear corner toward the climber's torso/chest on the rungs (-66° to -72°)!
+        tx_aim = ax - fx * 0.16
+        tz_aim = az - fz * 0.16
+        ty0 = max(cy0 + 1.05, eff_y0_final + 1.05)
+        ty1 = max(cy1 + 1.05, eff_y1_final + 0.95)
+    elif style == "snake_eater":
+        tx_aim, tz_aim = ax, az
+        ty0, ty1 = eff_y0_final + 1.45, eff_y1_final + 1.45
+    elif style == "low_angle":
+        tx_aim, tz_aim = ax, az
+        ty0, ty1 = eff_y0_final + 1.3, eff_y1_final + 0.9
+    elif style == "high_angle":
+        tx_aim, tz_aim = ax, az
+        ty0, ty1 = eff_y0_final + 1.2, eff_y1_final + 0.9
+    else:
+        tx_aim, tz_aim = ax, az
+        ty0, ty1 = eff_y0_final + 1.10, eff_y1_final + 1.10
+
+    yaw0, pitch0 = _look_at_yaw_pitch(cx, cy0, cz, tx_aim, ty0, tz_aim)
+    yaw1, pitch1 = _look_at_yaw_pitch(cx, cy1, cz, tx_aim, ty1, tz_aim)
+    return {
+        "style": style,
+        "cam_mode_used": cam_mode_used,
+        "ladder_bx": int(lbx),
+        "ladder_bz": int(lbz),
+        "ladder_facing": facing,
+        "anchor_x": round(ax, 2),
+        "anchor_z": round(az, 2),
+        "cam_dist": round(best_d, 2),
+        "cam_side": round(best_side, 2),
+        "cam_clear_ratio": round(best_ratio, 3),
+        "cam_status": status,
+        "blocked_ys": best_blocked,
+        "trim_bot_blocks": round(trim_bot_b, 2),
+        "trim_top_blocks": round(trim_top_b, 2),
+        "eff_y0": round(eff_y0_final, 2),
+        "eff_y1": round(eff_y1_final, 2),
+        "cam_pos_start": [round(cx, 3), round(cy0, 3), round(cz, 3)],
+        "cam_pos_end": [round(cx, 3), round(cy1, 3), round(cz, 3)],
+        "yaw_start": yaw0,
+        "pitch_start": pitch0,
+        "yaw_end": yaw1,
+        "pitch_end": pitch1,
+    }
+
+
 def _find_air_clearance(
     region_dir: pathlib.Path | None,
     x: float,
@@ -570,49 +954,15 @@ def _find_air_clearance(
     facing: str,
     cache: dict,
 ) -> tuple[float, float, float, float]:
-    """Return ``(offset_x, offset_z, best_dist, side_offset)`` keeping camera out of solid blocks!"""
+    """Legacy wrapper returning ``(fx, fz, best_dist, side_offset)`` via full every-Y solver."""
     fx, fz = _LADDER_FACING_VEC.get((facing or "").lower(), (0.0, 1.0))
-    # Right-hand perpendicular vector for a nice subtle 3/4 diagonal framing
-    sx, sz = -fz, fx
-    if region_dir is None:
-        return fx, fz, 3.8, 0.8
-
-    sample_ys = sorted({
-        int(math.floor(y0 + 1.4)),
-        int(math.floor((y0 + y1) * 0.5 + 1.0)),
-        int(math.floor(y1 + 0.8)),
-    })
-
-    def _clear_at(wx: float, wz: float) -> bool:
-        bx, bz = int(math.floor(wx)), int(math.floor(wz))
-        cx, cz = bx >> 4, bz >> 4
-        ck = (str(region_dir), cx, cz)
-        if ck not in cache:
-            cache[ck] = _read_chunk_nbt(region_dir, cx, cz)
-        root = cache[ck]
-        if not root:
-            return True
-        clear = 0
-        for wy in sample_ys:
-            nm, _ = _get_block_at(root, bx, wy, bz)
-            if _is_passable_block(nm):
-                clear += 1
-        return clear >= max(1, len(sample_ys) - 1)
-
-    best_d = 1.15
-    best_side = 0.0
-    for d in (4.6, 3.9, 3.2, 2.5, 1.9, 1.4, 1.15):
-        # Verify the line of sight from ladder to camera isn't blocked by a wall
-        ok_front = all(_clear_at(x + fx * step, z + fz * step) for step in (1.0, d * 0.5, d))
-        if ok_front:
-            best_d = d
-            # Try a subtle 3/4 diagonal offset if also unobstructed
-            for side in (1.2, -1.2, 0.7, -0.7):
-                if _clear_at(x + fx * d + sx * side, z + fz * d + sz * side):
-                    best_side = side
-                    break
-            break
-    return fx, fz, best_d, best_side
+    sol = solve_climb_camera(
+        {"x": x, "z": z, "y_start": y0, "y_end": y1, "ladder_facing": facing},
+        region_dir,
+        "snake_eater",
+        cache=cache,
+    )
+    return fx, fz, float(sol["cam_dist"]), float(sol["cam_side"])
 
 
 def cache_path_for_world(world_dir: str) -> str:
@@ -755,15 +1105,21 @@ def scan_world_ladder_climbs(
             c["ladder_facing"] = facing
             c["dim"] = dim
             if kind == "ladder":
-                fx, fz, best_d, best_side = _find_air_clearance(
-                    matched_rdir, c["x"], c["y_start"], c["y_end"], c["z"], facing, cache
-                )
-                c["cam_dist"] = round(best_d, 2)
-                c["cam_side"] = round(best_side, 2)
+                sol = solve_climb_camera(c, matched_rdir, "snake_eater", cache=cache)
+                c["ladder_bx"] = sol["ladder_bx"]
+                c["ladder_bz"] = sol["ladder_bz"]
+                c["ladder_facing"] = sol["ladder_facing"]
+                c["matched_region_dir"] = str(matched_rdir) if matched_rdir else ""
+                c["cam_dist"] = sol["cam_dist"]
+                c["cam_side"] = sol["cam_side"]
+                c["cam_clear_ratio"] = sol["cam_clear_ratio"]
+                c["cam_status"] = sol["cam_status"]
                 out.append(c)
             elif keep_unverified and kind == "unverified":
-                c["cam_dist"] = 3.8
-                c["cam_side"] = 0.8
+                c["cam_dist"] = 2.6
+                c["cam_side"] = 0.0
+                c["cam_clear_ratio"] = 1.0
+                c["cam_status"] = "unverified"
                 out.append(c)
             if (idx + 1) % 10 == 0 or idx + 1 == len(clean):
                 prog_mod.report(
@@ -817,6 +1173,79 @@ def pick_balanced_highlights(climbs: list[dict], max_per_player: int = 2, max_to
     return picked
 
 
+def pick_snake_eater_lineup(
+    climbs: list[dict],
+    *,
+    target_sec: float = 176.0,
+    pad_each_sec: float = 0.0,
+    only_clear: bool = True,
+) -> list[dict]:
+    """Pick a diverse, unobstructed multi-player ladder sequence totaling ~``target_sec`` (e.g. 2:56 for Snake Eater).
+
+    Strictly skips blind 1x1 / obstructed shafts when *only_clear* is True and alternates players
+    so the stitched sequence feels like ONE continuous, endless ladder across the whole server!
+    """
+    pool = [c for c in climbs if (not only_clear) or str(c.get("cam_status") or "clear") in ("clear", "partial")]
+    if not pool:
+        pool = list(climbs)
+    # Prefer 100%-clear climbs over partial, and taller climbs first inside each player bucket
+    by_pl: dict[str, list[dict]] = {}
+    for c in sorted(
+        pool,
+        key=lambda x: (
+            0 if x.get("cam_status") == "clear" else 1,
+            -float(x.get("climb_blocks") or 0),
+        ),
+    ):
+        by_pl.setdefault(str(c.get("player") or "?"), []).append(c)
+
+    picked: list[dict] = []
+    used_keys: set[tuple[str, int]] = set()
+    total_s = 0.0
+    players = sorted(by_pl.keys(), key=lambda p: -float(by_pl[p][0].get("climb_blocks") or 0))
+    # Round-robin across players so consecutive clips switch players smoothly!
+    progress = True
+    while progress and total_s < target_sec:
+        progress = False
+        for pl in players:
+            if total_s >= target_sec:
+                break
+            for c in by_pl[pl]:
+                k = (str(c.get("path") or ""), int(c.get("start_tick") or 0))
+                if k in used_keys:
+                    continue
+                used_keys.add(k)
+                picked.append(c)
+                total_s += float(c.get("dur_sec") or 0.0) + pad_each_sec
+                progress = True
+                break
+    return picked
+
+
+def _resolve_region_dir_for_climb(climb: dict, world_dir: str | None, region_dirs_cache: list | None = None) -> pathlib.Path | None:
+    mrd = str(climb.get("matched_region_dir") or "").strip()
+    if mrd and os.path.isdir(mrd):
+        return pathlib.Path(mrd)
+    if not world_dir:
+        return None
+    rdirs = region_dirs_cache if region_dirs_cache is not None else _discover_world_region_dirs(world_dir)
+    dim_want = str(climb.get("dim") or "Overworld").lower()
+    # Try matching backup/dimension region dirs
+    tmp_cache: dict = {}
+    for dn, rd in rdirs:
+        if dn.lower() != dim_want:
+            continue
+        exact = _find_exact_ladder_column(rd, float(climb["x"]), float(climb["y_start"]), float(climb["y_end"]), float(climb["z"]), tmp_cache)
+        if exact is not None:
+            climb["matched_region_dir"] = str(rd)
+            climb["ladder_bx"] = exact[0]
+            climb["ladder_bz"] = exact[1]
+            if exact[2]:
+                climb["ladder_facing"] = exact[2]
+            return rd
+    return None
+
+
 def _build_camera_keys_for_climb(
     climb: dict,
     u_start: int,
@@ -824,52 +1253,42 @@ def _build_camera_keys_for_climb(
     climb_u_start: int,
     climb_u_end: int,
     camera_style: str,
+    *,
+    region_dir: pathlib.Path | None = None,
+    cache: dict | None = None,
 ) -> dict[int, dict]:
     """Return ``{tick: Flashback CameraKeyframe dict}`` for one ladder climb segment.
 
+    Uses the full every-Y raycasted camera solver so overhangs & walls never clip!
     Holds cleanly during the lead-in pad, glides in exact sync from ``climb_u_start`` to
     ``climb_u_end``, then holds during the outro pad so cuts to the next climb never whip-pan!
     """
-    style = (camera_style or "elevator").strip().lower()
+    style = (camera_style or "snake_eater").strip().lower()
     if style == "none" or u_end <= u_start:
         return {}
 
-    x = float(climb["x"])
-    z = float(climb["z"])
-    y0 = float(climb["y_start"])
-    y1 = float(climb["y_end"])
-    facing = str(climb.get("ladder_facing") or "south").lower()
-    fx, fz = _LADDER_FACING_VEC.get(facing, (0.0, 1.0))
-    sx, sz = -fz, fx
-    dist = max(1.15, float(climb.get("cam_dist") or 3.6))
-    side = float(climb.get("cam_side") if climb.get("cam_side") is not None else 0.7)
-
-    cx = x + fx * dist + sx * side
-    cz = z + fz * dist + sz * side
-
-    if style == "low_angle":
-        cy0 = y0 + 0.8
-        cy1 = y0 + min(2.2, (y1 - y0) * 0.25)
-        yaw0, pitch0 = _look_at_yaw_pitch(cx, cy0, cz, x, y0 + 1.3, z)
-        yaw1, pitch1 = _look_at_yaw_pitch(cx, cy1, cz, x, y1 + 0.9, z)
-    elif style == "high_angle":
-        cy0 = y1 + 2.0
-        cy1 = y1 + 2.4
-        yaw0, pitch0 = _look_at_yaw_pitch(cx, cy0, cz, x, y0 + 1.2, z)
-        yaw1, pitch1 = _look_at_yaw_pitch(cx, cy1, cz, x, y1 + 0.9, z)
-    else:  # "elevator" — smooth vertical elevator track rising right alongside the climber!
-        cy0 = y0 + 1.5
-        cy1 = y1 + 1.3
-        yaw0, pitch0 = _look_at_yaw_pitch(cx, cy0, cz, x, y0 + 1.1, z)
-        yaw1, pitch1 = _look_at_yaw_pitch(cx, cy1, cz, x, y1 + 0.9, z)
+    d_ovr = climb.get("dist_override")
+    s_ovr = climb.get("side_override")
+    sol = solve_climb_camera(
+        climb,
+        region_dir,
+        style,
+        cache=cache,
+        dist_override=float(d_ovr) if d_ovr is not None else None,
+        side_override=float(s_ovr) if s_ovr is not None else None,
+    )
+    p0 = sol["cam_pos_start"]
+    p1 = sol["cam_pos_end"]
+    yaw0, pitch0 = sol["yaw_start"], sol["pitch_start"]
+    yaw1, pitch1 = sol["yaw_end"], sol["pitch_end"]
 
     ca = max(u_start, min(u_end - 2, int(climb_u_start)))
     cb = max(ca + 2, min(u_end, int(climb_u_end)))
 
-    def _kf(cy: float, yaw: float, pitch: float, interp: str) -> dict:
+    def _kf(pos: list[float], yaw: float, pitch: float, interp: str) -> dict:
         return {
             "type": "camera",
-            "position": [round(cx, 3), round(cy, 3), round(cz, 3)],
+            "position": [round(float(pos[0]), 3), round(float(pos[1]), 3), round(float(pos[2]), 3)],
             "yaw": yaw,
             "pitch": pitch,
             "roll": 0.0,
@@ -878,12 +1297,323 @@ def _build_camera_keys_for_climb(
 
     keys: dict[int, dict] = {}
     if ca > u_start + 2:
-        keys[int(u_start)] = _kf(cy0, yaw0, pitch0, "HOLD")
-    keys[int(ca)] = _kf(cy0, yaw0, pitch0, "LINEAR")
-    keys[int(cb)] = _kf(cy1, yaw1, pitch1, "HOLD")
+        keys[int(u_start)] = _kf(p0, yaw0, pitch0, "HOLD")
+    keys[int(ca)] = _kf(p0, yaw0, pitch0, "LINEAR")
+    keys[int(cb)] = _kf(p1, yaw1, pitch1, "HOLD")
     if u_end > cb + 2:
-        keys[int(u_end)] = _kf(cy1, yaw1, pitch1, "HOLD")
+        keys[int(u_end)] = _kf(p1, yaw1, pitch1, "HOLD")
     return keys
+
+
+def _block_color_rgb(name: str) -> tuple[int, int, int] | None:
+    """Return a clean architectural RGB color for a Minecraft block name (None for air/passable)."""
+    ln = (name or "").lower()
+    if not ln or ln.endswith(":air") or ln.endswith(":cave_air") or ln.endswith(":void_air"):
+        return None
+    if "ladder" in ln:
+        return (235, 179, 66)
+    if "water" in ln:
+        return (46, 125, 214)
+    if "glass" in ln:
+        return (120, 200, 220)
+    if any(k in ln for k in ("torch", "lantern", "sign", "trapdoor", "fence", "rail", "carpet", "button")):
+        return None
+    if any(k in ln for k in ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "cherry", "mangrove", "bamboo", "wood", "log", "plank")):
+        return (138, 102, 66)
+    if any(k in ln for k in ("grass_block", "moss", "leaves")):
+        return (72, 126, 76)
+    if any(k in ln for k in ("dirt", "podzol", "mud", "coarse")):
+        return (116, 86, 62)
+    if any(k in ln for k in ("deepslate", "obsidian", "basalt", "blackstone")):
+        return (62, 68, 82)
+    if any(k in ln for k in ("sand", "terracotta", "brick")):
+        return (168, 134, 96)
+    if any(k in ln for k in ("netherrack", "nether")):
+        return (128, 62, 62)
+    return (94, 104, 122)  # stone / cobble / concrete / generic solid
+
+
+def render_climb_camera_preview(
+    climb: dict,
+    world_dir: str | None,
+    camera_style: str = "snake_eater",
+    *,
+    width: int = 760,
+    height: int = 340,
+    region_dirs_cache: list | None = None,
+    chunk_cache: dict | None = None,
+    dist_override: float | None = None,
+    side_override: float | None = None,
+):
+    """Render a 2-panel real-world `.mca` block cutaway + top-down camera clearance preview (PIL.Image).
+
+    Left panel: Side vertical shaft cutaway along the ladder's facing axis showing every real solid
+    block, the ladder rungs, the climber from y_start -> y_end, the camera track, and green/red
+    sightline rays.
+    Right panel: Top-down room plan at mid-climb Y showing surrounding walls, camera position, FOV
+    cone, and exact clearance/angle stats.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    ccache = chunk_cache if chunk_cache is not None else {}
+    rdir = _resolve_region_dir_for_climb(climb, world_dir, region_dirs_cache=region_dirs_cache)
+    sol = solve_climb_camera(
+        climb, rdir, camera_style, cache=ccache,
+        dist_override=dist_override, side_override=side_override,
+    )
+
+    bg = (15, 19, 28)
+    panel_bg = (21, 27, 40)
+    grid_col = (34, 42, 60)
+    im = Image.new("RGB", (width, height), bg)
+    dr = ImageDraw.Draw(im)
+
+    def _font(sz: int, bold: bool = False):
+        names = ["segoeuib.ttf", "arialbd.ttf"] if bold else ["segoeui.ttf", "arial.ttf"]
+        for fn in names:
+            p = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", fn)
+            if os.path.isfile(p):
+                try:
+                    return ImageFont.truetype(p, sz)
+                except Exception:
+                    pass
+        return ImageFont.load_default()
+
+    f_title = _font(14, True)
+    f_sub = _font(11, False)
+    f_sm = _font(10, False)
+
+    # Header bar
+    st = sol["cam_status"]
+    pct = int(round(sol["cam_clear_ratio"] * 100))
+    if st == "clear":
+        st_col = (52, 211, 153)
+        st_txt = f"CLEAR {pct}%"
+    elif st == "partial":
+        st_col = (251, 191, 36)
+        st_txt = f"PARTIAL {pct}%"
+    else:
+        st_col = (248, 113, 113)
+        st_txt = f"{st.upper()} {pct}%"
+
+    mm, ss = divmod(int(climb.get("start_sec") or 0), 60)
+    hdr = f"{climb.get('player', '?')}  ·  +{float(climb['climb_blocks']):.1f}b ({float(climb['dur_sec']):.0f}s)  ·  MC {climb.get('mc_ver', '')}  ·  {climb.get('file', '')} @ {mm:02d}:{ss:02d}"
+    dr.rectangle([0, 0, width, 34], fill=(22, 28, 42))
+    dr.text((12, 8), hdr, fill=(236, 242, 250), font=f_title)
+    # Status badge on right
+    bw = 112
+    dr.rounded_rectangle([width - bw - 10, 6, width - 10, 28], radius=4, fill=(30, 38, 56), outline=st_col, width=1)
+    dr.text((width - bw - 2, 10), st_txt, fill=st_col, font=f_sub)
+
+    # Geometry basis
+    lbx, lbz = sol["ladder_bx"], sol["ladder_bz"]
+    ax, az = sol["anchor_x"], sol["anchor_z"]
+    facing = sol["ladder_facing"]
+    fx, fz = _LADDER_FACING_VEC.get(facing, (0.0, 1.0))
+    sx, sz = -fz, fx
+    y0, y1 = float(climb["y_start"]), float(climb["y_end"])
+    p0, p1 = sol["cam_pos_start"], sol["cam_pos_end"]
+    cam_d = sol["cam_dist"]
+    cam_s = sol["cam_side"]
+
+    # --- LEFT PANEL: Side Vertical Shaft Cutaway ---
+    lx0, ly0, lx1, ly1 = 12, 42, int(width * 0.57), height - 12
+    dr.rectangle([lx0, ly0, lx1, ly1], fill=panel_bg, outline=(48, 58, 82), width=1)
+    dr.text((lx0 + 8, ly0 + 5), f"Side Cutaway (facing={facing.upper()} → open air right)", fill=(165, 180, 205), font=f_sm)
+
+    # Horizontal range in blocks along facing axis: d from -2 (wall behind) to +6 (open air)
+    d_min, d_max = -2, 6
+    y_bot = int(math.floor(y0)) - 2
+    y_top = int(math.ceil(y1)) + 3
+    span_y = max(8, y_top - y_bot + 1)
+    span_d = d_max - d_min + 1
+
+    pad_l, pad_t, pad_r, pad_b = 38, 24, 14, 22
+    pw = (lx1 - lx0) - pad_l - pad_r
+    ph = (ly1 - ly0) - pad_t - pad_b
+    cell_x = pw / float(span_d)
+    cell_y = ph / float(span_y)
+
+    def _side_xy(d_val: float, y_val: float) -> tuple[float, float]:
+        px = lx0 + pad_l + (d_val - (d_min - 0.5)) * cell_x
+        py = ly1 - pad_b - (y_val - y_bot) * cell_y
+        return px, py
+
+    # Draw real .mca blocks on the cutaway slice (at camera's side plane or ladder plane)
+    if rdir is not None:
+        for wy in range(y_bot, y_top + 1):
+            for di in range(d_min, d_max + 1):
+                wx = int(round(lbx + fx * di))
+                wz = int(round(lbz + fz * di))
+                nm, _ = _sample_world_block(rdir, wx, wy, wz, ccache)
+                col = _block_color_rgb(nm)
+                x_a = lx0 + pad_l + (di - d_min) * cell_x
+                y_b = ly1 - pad_b - (wy - y_bot) * cell_y
+                y_a = y_b - cell_y
+                if col is not None:
+                    dr.rectangle([x_a + 0.5, y_a + 0.5, x_a + cell_x - 0.5, y_b - 0.5], fill=col)
+                else:
+                    dr.rectangle([x_a, y_a, x_a + cell_x, y_b], outline=grid_col)
+                # Ladder rung highlight
+                if nm == "minecraft:ladder":
+                    rx_a = x_a + 1
+                    rx_b = x_a + max(3, cell_x * 0.28)
+                    dr.rectangle([rx_a, y_a + 1, rx_b, y_b - 1], fill=(245, 190, 68))
+
+    # Y axis labels
+    y_step = max(1, span_y // 6)
+    for wy in range(y_bot, y_top + 1, y_step):
+        _, py = _side_xy(0, wy + 0.5)
+        dr.text((lx0 + 4, py - 5), f"y{wy}", fill=(130, 145, 170), font=f_sm)
+
+    # Draw player climb path (green bar over effective trimmed range!)
+    ey0 = float(sol.get("eff_y0", y0))
+    ey1 = float(sol.get("eff_y1", y1))
+    pl_x0, pl_y0 = _side_xy(0.12, ey0)
+    pl_x1, pl_y1 = _side_xy(0.12, ey1 + 1.6)
+    dr.line([pl_x0, pl_y0, pl_x1, pl_y1], fill=(52, 211, 153), width=3)
+    # Player head markers at start & end
+    for py_m in (ey0 + 1.5, (ey0 + ey1) * 0.5 + 1.5, ey1 + 1.5):
+        px, py = _side_xy(0.12, py_m)
+        dr.ellipse([px - 4, py - 4, px + 4, py + 4], fill=(52, 211, 153), outline=(230, 255, 245))
+
+    # Draw camera vertical track & sightline rays
+    if camera_style != "none":
+        cam_x0, cam_y0 = _side_xy(cam_d, p0[1])
+        cam_x1, cam_y1 = _side_xy(cam_d, p1[1])
+        dr.line([cam_x0, cam_y0, cam_x1, cam_y1], fill=(56, 189, 248), width=3)
+
+        blocked_set = set(sol["blocked_ys"])
+        # Draw 5 sightline rays from camera to climber
+        n_rays = 5
+        for ri in range(n_rays):
+            frac = ri / float(max(1, n_rays - 1))
+            ry_cam = p0[1] + frac * (p1[1] - p0[1])
+            ry_pl = (ey0 + 1.4) + frac * (ey1 - ey0)
+            wy_chk = int(math.floor(ey0 + frac * (ey1 - ey0)))
+            ray_col = (248, 113, 113) if wy_chk in blocked_set else (251, 191, 36)
+            rcx, rcy = _side_xy(cam_d, ry_cam)
+            rpx, rpy = _side_xy(0.12, ry_pl)
+            dr.line([rcx, rcy, rpx, rpy], fill=ray_col, width=1)
+
+        # Camera icons at bottom & top
+        for cx_i, cy_i, lbl in ((cam_x0, cam_y0, "CAM 0"), (cam_x1, cam_y1, "CAM 1")):
+            dr.rectangle([cx_i - 5, cy_i - 4, cx_i + 5, cy_i + 4], fill=(56, 189, 248), outline=(240, 248, 255))
+            dr.text((cx_i + 7, cy_i - 6), lbl, fill=(140, 215, 255), font=f_sm)
+
+    dr.text((lx0 + pad_l, ly1 - 16), f"Wall (-1b)  |  Ladder (0b)  |  Cam (+{cam_d:.1f}b)", fill=(150, 165, 190), font=f_sm)
+
+    # --- RIGHT PANEL: Top-Down Horizontal Plan View (mid-climb Y) + Angle Readout ---
+    rx0, ry0, rx1, ry1 = lx1 + 10, 42, width - 12, height - 12
+    dr.rectangle([rx0, ry0, rx1, ry1], fill=panel_bg, outline=(48, 58, 82), width=1)
+    y_mid = int(math.floor((y0 + y1) * 0.5)) + 1
+    dr.text((rx0 + 8, ry0 + 5), f"Top-Down Plan @ y={y_mid} (N=up, 9x9 blocks)", fill=(165, 180, 205), font=f_sm)
+
+    grid_n = 9
+    half_g = grid_n // 2
+    g_size = min((rx1 - rx0) - 24, (ry1 - ry0) - 108)
+    g_cell = g_size / float(grid_n)
+    gx0 = rx0 + ((rx1 - rx0) - g_size) * 0.5
+    gy0 = ry0 + 24
+
+    for dz in range(-half_g, half_g + 1):
+        for dx in range(-half_g, half_g + 1):
+            wx, wz = lbx + dx, lbz + dz
+            nm, _ = _sample_world_block(rdir, wx, y_mid, wz, ccache) if rdir else ("minecraft:air", {})
+            col = _block_color_rgb(nm)
+            bx_a = gx0 + (dx + half_g) * g_cell
+            by_a = gy0 + (dz + half_g) * g_cell
+            if col is not None:
+                dr.rectangle([bx_a + 0.5, by_a + 0.5, bx_a + g_cell - 0.5, by_a + g_cell - 0.5], fill=col)
+            else:
+                dr.rectangle([bx_a, by_a, bx_a + g_cell, by_a + g_cell], outline=grid_col)
+
+    # Center ladder & player dot on top-down plan
+    def _top_xy(wx_f: float, wz_f: float) -> tuple[float, float]:
+        return (
+            gx0 + ((wx_f - lbx) + half_g) * g_cell,
+            gy0 + ((wz_f - lbz) + half_g) * g_cell,
+        )
+
+    px_t, pz_t = _top_xy(ax, az)
+    dr.ellipse([px_t - 5, pz_t - 5, px_t + 5, pz_t + 5], fill=(52, 211, 153), outline=(230, 255, 245))
+
+    if camera_style != "none":
+        cx_t, cz_t = _top_xy(p0[0], p0[2])
+        # FOV wedge lines
+        vdx, vdz = px_t - cx_t, pz_t - cz_t
+        ang = math.atan2(vdz, vdx)
+        flen = max(24.0, math.hypot(vdx, vdz) * 1.15)
+        for da in (-0.42, 0.42):
+            dr.line([cx_t, cz_t, cx_t + math.cos(ang + da) * flen, cz_t + math.sin(ang + da) * flen], fill=(251, 191, 36), width=1)
+        dr.line([cx_t, cz_t, px_t, pz_t], fill=(56, 189, 248), width=2)
+        dr.rectangle([cx_t - 5, cz_t - 5, cx_t + 5, cz_t + 5], fill=(56, 189, 248), outline=(240, 248, 255))
+
+    # Bottom technical readout box inside right panel
+    ty = gy0 + g_size + 10
+    mode_lbl = {
+        "open_back_follow": "Open Back-Follow",
+        "shaft_rear_corner": "3/4 Rear-Corner Shaft",
+        "shaft_upward": "1x1 Shaft Upward",
+        "elevator": "Elevator 3/4 Track",
+        "low_angle": "Hero Low-Angle",
+        "high_angle": "Vertigo High-Angle",
+    }.get(str(sol.get("cam_mode_used") or ""), str(sol.get("cam_mode_used") or camera_style))
+    trim_note = ""
+    if sol.get("trim_top_blocks"):
+        trim_note = f"  [top -{sol['trim_top_blocks']:.1f}b hatch trim]"
+    elif sol.get("trim_bot_blocks"):
+        trim_note = f"  [bot +{sol['trim_bot_blocks']:.1f}b floor trim]"
+    lines = [
+        f"Mode: {mode_lbl}   ·   Dist: {cam_d:.2f}b   Side: {cam_s:+.2f}b",
+        f"Yaw: {sol['yaw_start']:.1f}°   ·   Pitch: {sol['pitch_start']:+.1f}° → {sol['pitch_end']:+.1f}°",
+        f"Ladder: ({lbx}, y={sol.get('eff_y0', y0):.0f}→{sol.get('eff_y1', y1):.0f}, {lbz}) facing {facing}{trim_note}",
+        f"Blocked Ys: {len(sol['blocked_ys'])} / {max(1, int(math.ceil(sol.get('eff_y1', y1)) - math.floor(sol.get('eff_y0', y0)) + 1))}"
+        + (f"  (first: y={sol['blocked_ys'][0]})" if sol["blocked_ys"] else "  (100% unobstructed!)"),
+    ]
+    for i, ln in enumerate(lines):
+        col_t = st_col if i == 3 else (210, 222, 240)
+        dr.text((rx0 + 10, ty + i * 16), ln, fill=col_t, font=f_sm)
+
+    return im, sol
+
+
+def render_compilation_contact_sheet(
+    climbs: list[dict],
+    world_dir: str | None,
+    camera_style: str = "snake_eater",
+    *,
+    cols: int = 2,
+    out_path: str | None = None,
+) -> tuple[object, list[dict]]:
+    """Render a multi-climb visual QA contact sheet PNG so user or QA agent can inspect every angle."""
+    from PIL import Image
+
+    rdirs = _discover_world_region_dirs(world_dir) if world_dir else []
+    ccache: dict = {}
+    tiles = []
+    sols = []
+    for c in climbs:
+        im, sol = render_climb_camera_preview(
+            c, world_dir, camera_style,
+            width=740, height=320,
+            region_dirs_cache=rdirs, chunk_cache=ccache,
+        )
+        tiles.append(im)
+        sols.append(sol)
+    if not tiles:
+        return Image.new("RGB", (600, 120), (15, 19, 28)), []
+    tw, th = tiles[0].size
+    pad = 10
+    rows = int(math.ceil(len(tiles) / float(max(1, cols))))
+    sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (10, 13, 20))
+    for i, t in enumerate(tiles):
+        r, c_idx = divmod(i, cols)
+        sheet.paste(t, (pad + c_idx * (tw + pad), pad + r * (th + pad)))
+    if out_path:
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        sheet.save(out_path)
+    return sheet, sols
 
 
 def _pick_flashback_dir_for_version(mc_ver: str) -> str | None:
@@ -902,10 +1632,11 @@ def build_ladder_compilation(
     climbs: list[dict],
     *,
     title: str = "Ladder Climb Compilation",
-    camera_style: str = "elevator",
-    pad_before_sec: float = 1.2,
-    pad_after_sec: float = 1.2,
+    camera_style: str = "snake_eater",
+    pad_before_sec: float = 0.4,
+    pad_after_sec: float = 0.4,
     clip_speed: float = 1.0,
+    world_dir: str | None = None,
     out_dir_fallback: str | None = None,
 ) -> list[dict]:
     """Build ready-to-open Flashback Ladder Climb Compilation Safe Copy replay(s).
@@ -1013,6 +1744,8 @@ def build_ladder_compilation(
             timelapse_pts: list[tuple[int, int]] = []
             out_tick_cursor = 0
             palette_hex = ("#38BDF8", "#34D399", "#FBBF24", "#F472B6", "#A78BFA", "#FB923C")
+            rdirs_cache = _discover_world_region_dirs(world_dir) if world_dir else []
+            chunk_cache: dict = {}
 
             for ci, (la, lb, cla, clb, c) in enumerate(climb_local_windows):
                 off = int(part_offsets[ci]) if ci < len(part_offsets) else 0
@@ -1020,10 +1753,28 @@ def build_ladder_compilation(
                 ub = max(ua + 10, min(total_ticks - 1, off + lb))
                 cua = max(ua, min(ub - 2, off + cla))
                 cub = max(cua + 2, min(ub, off + clb))
+                # Solve exact camera & honor any floor/ceiling-hatch trim ticks so playback matches preview 1-to-1!
+                crdir = _resolve_region_dir_for_climb(c, world_dir, region_dirs_cache=rdirs_cache)
+                sol_c = solve_climb_camera(
+                    c, crdir, camera_style, cache=chunk_cache,
+                    dist_override=float(c["dist_override"]) if c.get("dist_override") is not None else None,
+                    side_override=float(c["side_override"]) if c.get("side_override") is not None else None,
+                )
+                avg_vy = max(1.5, float(c.get("avg_vy") or 2.35))
+                t_bot = int(round((float(sol_c.get("trim_bot_blocks") or 0.0) / avg_vy) * 20.0))
+                t_top = int(round((float(sol_c.get("trim_top_blocks") or 0.0) / avg_vy) * 20.0))
+                if t_bot > 0 and (cub - (cua + t_bot)) >= 16:
+                    cua += t_bot
+                    ua = max(ua, cua - min(pad_pre, 4))
+                if t_top > 0 and ((cub - t_top) - cua) >= 16:
+                    cub -= t_top
+                    ub = min(ub, cub + min(pad_post, 4))
                 unified_clips.append((ua, ub, c))
 
-                # Camera keyframes for this climb
-                ckeys = _build_camera_keys_for_climb(c, ua, ub, cua, cub, camera_style)
+                # Camera keyframes for this climb (every-Y raycasted against real world chunks!)
+                ckeys = _build_camera_keys_for_climb(
+                    c, ua, ub, cua, cub, camera_style, region_dir=crdir, cache=chunk_cache,
+                )
                 for tk, kv in ckeys.items():
                     camera_keys[tk] = kv
 

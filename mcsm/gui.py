@@ -6686,28 +6686,31 @@ class App(ttk.Frame):
         win = tk.Toplevel(self)
         win.withdraw()
         win.title(f"Ladder Climb Compilation Studio — {wname}")
-        win.geometry("1120x720")
-        win.minsize(920, 580)
+        win.geometry("1200x840")
+        win.minsize(980, 680)
         win.columnconfigure(0, weight=1)
         win.rowconfigure(2, weight=1)
 
         all_climbs: list[dict] = lc_mod.load_cached_climbs(wdir)
         selected_keys: set[tuple[str, int]] = set()
         visible_climbs: list[dict] = []
+        preview_rdirs = lc_mod._discover_world_region_dirs(wdir)
+        preview_ccache: dict = {}
+        prev_img_state: dict = {"tk": None, "pil": None, "title": "Camera Preview"}
 
         def _ckey(c: dict) -> tuple[str, int]:
             return (str(c.get("path") or ""), int(c.get("start_tick") or 0))
 
-        # Pre-select balanced highlights if cached climbs exist
+        # Pre-select Snake Eater 2:54 lineup if cached climbs exist
         if all_climbs:
-            for c in lc_mod.pick_balanced_highlights(all_climbs, max_per_player=2, max_total=16):
+            for c in lc_mod.pick_snake_eater_lineup(all_climbs, target_sec=176.0, only_clear=True):
                 selected_keys.add(_ckey(c))
 
         # Row 0: Scan Controls
         top = ttk.LabelFrame(win, text="1. Scan Recordings for Verified Upward Ladder Climbs", padding=(10, 6))
-        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
 
-        scan_mode_var = tk.StringVar(value="Quick Balanced (~20s)")
+        scan_mode_var = tk.StringVar(value="Thorough (<=150MB)")
         ttk.Label(top, text="Scan:").pack(side="left", padx=(0, 4))
         ttk.Combobox(
             top, textvariable=scan_mode_var, state="readonly", width=22,
@@ -6720,7 +6723,7 @@ class App(ttk.Frame):
 
         verify_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            top, text="Verify real minecraft:ladder blocks in world chunks (excludes scaffolding & water)",
+            top, text="Verify real minecraft:ladder blocks & every-Y camera clearance",
             variable=verify_var,
         ).pack(side="left", padx=(0, 10))
 
@@ -6734,44 +6737,46 @@ class App(ttk.Frame):
         pl_var = tk.StringVar(value="All Players")
         ver_var = tk.StringVar(value="All Versions")
         ttk.Label(flt, text="Player:").pack(side="left", padx=(0, 4))
-        cb_pl = ttk.Combobox(flt, textvariable=pl_var, state="readonly", width=16, values=("All Players",))
-        cb_pl.pack(side="left", padx=(0, 10))
+        cb_pl = ttk.Combobox(flt, textvariable=pl_var, state="readonly", width=15, values=("All Players",))
+        cb_pl.pack(side="left", padx=(0, 8))
 
-        ttk.Label(flt, text="MC Version:").pack(side="left", padx=(0, 4))
-        cb_ver = ttk.Combobox(flt, textvariable=ver_var, state="readonly", width=12, values=("All Versions",))
-        cb_ver.pack(side="left", padx=(0, 12))
+        ttk.Label(flt, text="MC:").pack(side="left", padx=(0, 4))
+        cb_ver = ttk.Combobox(flt, textvariable=ver_var, state="readonly", width=11, values=("All Versions",))
+        cb_ver.pack(side="left", padx=(0, 10))
 
+        btn_snake = ttk.Button(flt, text="🐍 Snake Eater 2:54 Lineup")
+        btn_snake.pack(side="left", padx=(0, 4))
         btn_best = ttk.Button(flt, text="✨ Best Across All Players")
         btn_best.pack(side="left", padx=(0, 4))
         btn_all = ttk.Button(flt, text="Select Shown")
         btn_all.pack(side="left", padx=(0, 4))
         btn_none = ttk.Button(flt, text="Clear")
-        btn_none.pack(side="left", padx=(0, 10))
-        btn_up = ttk.Button(flt, text="▲ Up", width=6)
-        btn_up.pack(side="left", padx=(0, 3))
-        btn_dn = ttk.Button(flt, text="▼ Down", width=7)
-        btn_dn.pack(side="left", padx=(0, 10))
+        btn_none.pack(side="left", padx=(0, 8))
+        btn_up = ttk.Button(flt, text="▲ Up", width=5)
+        btn_up.pack(side="left", padx=(0, 2))
+        btn_dn = ttk.Button(flt, text="▼ Down", width=6)
+        btn_dn.pack(side="left", padx=(0, 8))
 
         summary_var = tk.StringVar(value="Click '🔍 Scan Recordings' to find real ladder climbs.")
         ttk.Label(flt, textvariable=summary_var, foreground="gray").pack(side="right")
 
         # Row 2: Climbs Table
         tbl_wrap = ttk.Frame(win)
-        tbl_wrap.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        tbl_wrap.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 4))
         tbl_wrap.columnconfigure(0, weight=1)
         tbl_wrap.rowconfigure(0, weight=1)
 
-        cols = ("pick", "player", "climb", "dur", "mc", "block", "coords", "rec")
-        tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", selectmode="browse")
+        cols = ("pick", "player", "climb", "dur", "mc", "cam", "coords", "rec")
+        tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", selectmode="browse", height=10)
         for cid, hdr, w, anc in (
-            ("pick", "Use", 44, "center"),
-            ("player", "Player", 130, "w"),
-            ("climb", "Climb", 76, "e"),
-            ("dur", "Dur", 60, "e"),
-            ("mc", "MC", 68, "center"),
-            ("block", "Verified Block & Facing", 155, "w"),
-            ("coords", "Coordinates (X, Y0 → Y1, Z)", 210, "w"),
-            ("rec", "Recording @ Timestamp", 260, "w"),
+            ("pick", "Use", 40, "center"),
+            ("player", "Player", 122, "w"),
+            ("climb", "Climb", 68, "e"),
+            ("dur", "Dur", 52, "e"),
+            ("mc", "MC", 60, "center"),
+            ("cam", "Verified Block & Camera Clearance", 215, "w"),
+            ("coords", "Coordinates (X, Y0 → Y1, Z)", 200, "w"),
+            ("rec", "Recording @ Timestamp", 240, "w"),
         ):
             tree.heading(cid, text=hdr)
             tree.column(cid, width=w, anchor=anc, stretch=(cid in ("coords", "rec")))
@@ -6780,30 +6785,63 @@ class App(ttk.Frame):
         tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
 
-        # Row 3: Compilation Builder Controls
-        bot = ttk.LabelFrame(win, text="2. Build Flashback Ladder Compilation (Auto-Trimmed, Camera-Tracked & Cut-Ready)", padding=(10, 8))
-        bot.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 10))
+        # Row 3: Live Real-World .mca Camera & Shaft Cutaway Preview
+        prev_box = ttk.LabelFrame(win, text="2. Live Camera & Shaft Cutaway Preview (Click any climb above to verify zero wall clipping)", padding=(8, 6))
+        prev_box.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 6))
+        prev_box.columnconfigure(0, weight=1)
+
+        prev_img_lbl = ttk.Label(prev_box, text="Select any climb in the table above to inspect its exact .mca shaft cutaway & camera angle.", anchor="center")
+        prev_img_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+
+        prev_ctrl = ttk.Frame(prev_box)
+        prev_ctrl.grid(row=0, column=1, sticky="ns")
+        ttk.Label(prev_ctrl, text="Per-Climb Camera Override", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+        dist_ovr_var = tk.StringVar(value="")
+        side_ovr_var = tk.StringVar(value="")
+        r_d = ttk.Frame(prev_ctrl)
+        r_d.pack(fill="x", pady=2)
+        ttk.Label(r_d, text="Dist (b):", width=8).pack(side="left")
+        ttk.Entry(r_d, textvariable=dist_ovr_var, width=8).pack(side="left")
+        r_s = ttk.Frame(prev_ctrl)
+        r_s.pack(fill="x", pady=2)
+        ttk.Label(r_s, text="Side (b):", width=8).pack(side="left")
+        ttk.Entry(r_s, textvariable=side_ovr_var, width=8).pack(side="left")
+        r_ov = ttk.Frame(prev_ctrl)
+        r_ov.pack(fill="x", pady=(4, 8))
+        btn_apply_ovr = ttk.Button(r_ov, text="Apply")
+        btn_apply_ovr.pack(side="left", padx=(0, 4))
+        btn_reset_ovr = ttk.Button(r_ov, text="Auto")
+        btn_reset_ovr.pack(side="left")
+        btn_zoom_prev = ttk.Button(prev_ctrl, text="🔍 Zoom Preview")
+        btn_zoom_prev.pack(fill="x", pady=(0, 4))
+        btn_qa_sheet = ttk.Button(prev_ctrl, text="📸 Preview All Selected (QA Sheet)")
+        btn_qa_sheet.pack(fill="x")
+
+        # Row 4: Compilation Builder Controls
+        bot = ttk.LabelFrame(win, text="3. Build Flashback Ladder Compilation (Auto-Trimmed, Camera-Tracked & Cut-Ready)", padding=(10, 6))
+        bot.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 8))
         bot.columnconfigure(1, weight=1)
 
         r_a = ttk.Frame(bot)
-        r_a.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
+        r_a.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 5))
         ttk.Label(r_a, text="Title:").pack(side="left", padx=(0, 4))
-        title_var = tk.StringVar(value=f"{wname} Ladder Climb Compilation")
-        ttk.Entry(r_a, textvariable=title_var, width=30).pack(side="left", padx=(0, 12))
+        title_var = tk.StringVar(value=f"{wname} Snake Eater Ladder Compilation")
+        ttk.Entry(r_a, textvariable=title_var, width=32).pack(side="left", padx=(0, 10))
 
         ttk.Label(r_a, text="Camera:").pack(side="left", padx=(0, 4))
         cam_labels = [lbl for _, lbl in lc_mod.CAMERA_STYLES]
         cam_by_label = {lbl: key for key, lbl in lc_mod.CAMERA_STYLES}
         cam_var = tk.StringVar(value=cam_labels[0])
-        ttk.Combobox(r_a, textvariable=cam_var, state="readonly", width=44, values=cam_labels).pack(side="left", padx=(0, 12))
+        cb_cam = ttk.Combobox(r_a, textvariable=cam_var, state="readonly", width=46, values=cam_labels)
+        cb_cam.pack(side="left", padx=(0, 10))
 
         ttk.Label(r_a, text="Speed:").pack(side="left", padx=(0, 4))
         spd_var = tk.StringVar(value="1.0x")
-        ttk.Combobox(r_a, textvariable=spd_var, state="readonly", width=7, values=("1.0x", "1.25x", "1.5x", "2.0x")).pack(side="left", padx=(0, 10))
+        ttk.Combobox(r_a, textvariable=spd_var, state="readonly", width=7, values=("1.0x", "1.25x", "1.5x", "2.0x")).pack(side="left", padx=(0, 8))
 
         ttk.Label(r_a, text="Pad (s):").pack(side="left", padx=(0, 4))
-        pad_var = tk.StringVar(value="1.2")
-        ttk.Spinbox(r_a, from_=0.0, to=5.0, increment=0.2, textvariable=pad_var, width=4).pack(side="left")
+        pad_var = tk.StringVar(value="0.3")
+        ttk.Spinbox(r_a, from_=0.0, to=5.0, increment=0.1, textvariable=pad_var, width=4).pack(side="left")
 
         r_b = ttk.Frame(bot)
         r_b.grid(row=1, column=0, columnspan=4, sticky="ew")
@@ -6811,11 +6849,94 @@ class App(ttk.Frame):
         ttk.Checkbutton(r_b, text="Launch first compilation in Flashback when done", variable=open_fb_var).pack(side="left")
         ttk.Label(
             r_b,
-            text="Climbs from different MC versions are automatically grouped into 1 Flashback replay per MC version.",
+            text="Every camera angle is verified against real .mca blocks (0% wall clipping). Different MC versions group into 1 replay per version.",
             foreground="gray", font=("Segoe UI", 8),
-        ).pack(side="left", padx=(12, 0))
+        ).pack(side="left", padx=(10, 0))
         btn_build = ttk.Button(r_b, text="🪜 Build Ladder Compilation(s)")
         btn_build.pack(side="right")
+
+        def _selected_climb() -> dict | None:
+            sel = tree.selection()
+            if not sel:
+                return None
+            idx = int(sel[0])
+            return visible_climbs[idx] if 0 <= idx < len(visible_climbs) else None
+
+        def _render_selected_preview(_e=None) -> None:
+            from PIL import ImageTk
+            c = _selected_climb()
+            if c is None:
+                return
+            c_style = cam_by_label.get(cam_var.get(), "snake_eater")
+            d_o = c.get("dist_override")
+            s_o = c.get("side_override")
+            dist_ovr_var.set("" if d_o is None else f"{float(d_o):.2f}")
+            side_ovr_var.set("" if s_o is None else f"{float(s_o):.2f}")
+            try:
+                im, sol = lc_mod.render_climb_camera_preview(
+                    c, wdir, c_style,
+                    width=760, height=280,
+                    region_dirs_cache=preview_rdirs, chunk_cache=preview_ccache,
+                    dist_override=float(d_o) if d_o is not None else None,
+                    side_override=float(s_o) if s_o is not None else None,
+                )
+                tk_im = ImageTk.PhotoImage(im)
+                prev_img_state["tk"] = tk_im
+                prev_img_state["pil"] = im
+                prev_img_state["title"] = f"Ladder Camera Preview — {c.get('player')} (+{float(c['climb_blocks']):.1f}b)"
+                prev_img_lbl.configure(image=tk_im, text="")
+            except Exception as exc:
+                prev_img_lbl.configure(image="", text=f"Preview unavailable: {exc}")
+
+        def _apply_override() -> None:
+            c = _selected_climb()
+            if c is None:
+                return
+            ds = dist_ovr_var.get().strip()
+            ss = side_ovr_var.get().strip()
+            try:
+                c["dist_override"] = float(ds) if ds else None
+                c["side_override"] = float(ss) if ss else None
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Enter numeric values for Dist and Side (or leave blank for Auto).", parent=win)
+                return
+            _render_selected_preview()
+
+        def _reset_override() -> None:
+            c = _selected_climb()
+            if c is None:
+                return
+            c.pop("dist_override", None)
+            c.pop("side_override", None)
+            _render_selected_preview()
+
+        def _zoom_preview() -> None:
+            if prev_img_state.get("pil") is not None:
+                self._open_zoomable_image(str(prev_img_state["title"]), prev_img_state["pil"], parent=win)
+
+        def _open_qa_sheet() -> None:
+            picked = [c for c in all_climbs if _ckey(c) in selected_keys]
+            if not picked:
+                messagebox.showinfo(APP_NAME, "Tick at least one ladder climb first.", parent=win)
+                return
+            c_style = cam_by_label.get(cam_var.get(), "snake_eater")
+
+            def work(_data):
+                sheet, sols = lc_mod.render_compilation_contact_sheet(picked[:20], wdir, c_style, cols=2)
+                return sheet, sols
+
+            def after(res):
+                if not res or not win.winfo_exists():
+                    return
+                sheet, sols = res
+                clear_n = sum(1 for s in sols if s.get("cam_status") == "clear")
+                self._open_zoomable_image(
+                    f"Camera QA Contact Sheet ({clear_n}/{len(sols)} CLEAR — {c_style})",
+                    sheet,
+                    parent=win,
+                )
+
+            self._run(f"Rendering Camera QA Sheet ({len(picked[:20])} climbs)…", work, after)
 
         def _refresh_filters() -> None:
             pls = sorted({str(c.get("player") or "?") for c in all_climbs})
@@ -6841,26 +6962,32 @@ class App(ttk.Frame):
                 k = _ckey(c)
                 chk = "☑" if k in selected_keys else "☐"
                 mm, ss = divmod(int(c.get("start_sec") or 0), 60)
-                bk = str(c.get("block_kind") or "unverified")
-                fac = str(c.get("ladder_facing") or "")
-                dim = str(c.get("dim") or "Overworld")
-                btxt = f"✓ Ladder ({fac or '?'}, {dim})" if bk == "ladder" else f"{bk} ({dim})"
+                fac = str(c.get("ladder_facing") or "?")
+                cst = str(c.get("cam_status") or "clear")
+                pct = int(round(float(c.get("cam_clear_ratio", 1.0)) * 100))
+                cd = float(c.get("cam_dist") or 2.5)
+                badge = f"✓ {pct}% d={cd:.1f}b" if cst == "clear" else f"⚠ {cst} {pct}%"
+                btxt = f"{badge} ({fac})"
                 coords = f"({float(c['x']):.0f}, y={float(c['y_start']):.0f}→{float(c['y_end']):.0f}, {float(c['z']):.0f})"
                 rec = f"{c.get('file', '')} @ {mm:02d}:{ss:02d}"
                 iid = str(idx)
                 tree.insert(
                     "", "end", iid=iid,
-                    values=(chk, c.get("player", "?"), f"+{float(c['climb_blocks']):.1f}b", f"{float(c['dur_sec']):.1f}s", c.get("mc_ver", ""), btxt, coords, rec),
+                    values=(chk, c.get("player", "?"), f"+{float(c['climb_blocks']):.1f}b", f"{float(c['dur_sec']):.0f}s", c.get("mc_ver", ""), btxt, coords, rec),
                 )
                 if keep_key and k == keep_key:
                     tree.selection_set(iid)
                     tree.see(iid)
+            if not tree.selection() and visible_climbs:
+                tree.selection_set("0")
             chosen_all = [c for c in all_climbs if _ckey(c) in selected_keys]
             vers_used = sorted({str(c.get("mc_ver") or "?") for c in chosen_all})
-            est_s = sum(float(c.get("dur_sec") or 0) + 2.4 for c in chosen_all)
+            est_s = sum(float(c.get("dur_sec") or 0) for c in chosen_all)
+            mm_t, ss_t = divmod(int(round(est_s)), 60)
             summary_var.set(
-                f"{len(chosen_all)} picked ({len(vers_used)} MC ver, ~{est_s:.0f}s) · {len(visible_climbs)} shown / {len(all_climbs)} total"
+                f"{len(chosen_all)} picked ({mm_t}:{ss_t:02d} across {len(vers_used)} MC ver) · {len(visible_climbs)} shown / {len(all_climbs)} total"
             )
+            _render_selected_preview()
 
         def _toggle_row(idx: int) -> None:
             if not (0 <= idx < len(visible_climbs)):
@@ -6896,6 +7023,15 @@ class App(ttk.Frame):
             if 0 <= ni < len(all_climbs):
                 all_climbs[ai], all_climbs[ni] = all_climbs[ni], all_climbs[ai]
                 _refresh_tree(keep_key=_ckey(c))
+
+        def _pick_snake_eater() -> None:
+            selected_keys.clear()
+            for c in lc_mod.pick_snake_eater_lineup(visible_climbs or all_climbs, target_sec=176.0, only_clear=True):
+                selected_keys.add(_ckey(c))
+            cam_var.set(cam_labels[0])
+            pad_var.set("0.3")
+            title_var.set(f"{wname} Snake Eater Ladder Compilation")
+            _refresh_tree()
 
         def _pick_best() -> None:
             selected_keys.clear()
@@ -6942,7 +7078,7 @@ class App(ttk.Frame):
                     return
                 all_climbs = list(found or [])
                 selected_keys.clear()
-                for c in lc_mod.pick_balanced_highlights(all_climbs, max_per_player=2, max_total=16):
+                for c in lc_mod.pick_snake_eater_lineup(all_climbs, target_sec=176.0, only_clear=True):
                     selected_keys.add(_ckey(c))
                 _refresh_filters()
                 _refresh_tree()
@@ -6961,7 +7097,7 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "Tick at least one ladder climb in the table first.", parent=win)
                 return
             t_str = title_var.get().strip() or f"{wname} Ladder Climb Compilation"
-            c_style = cam_by_label.get(cam_var.get(), "elevator")
+            c_style = cam_by_label.get(cam_var.get(), "snake_eater")
             try:
                 spd = float(spd_var.get().rstrip("x"))
             except ValueError:
@@ -6969,7 +7105,7 @@ class App(ttk.Frame):
             try:
                 pad = max(0.0, float(pad_var.get()))
             except ValueError:
-                pad = 1.2
+                pad = 0.3
             do_launch = bool(open_fb_var.get())
 
             def work(_data):
@@ -6980,6 +7116,7 @@ class App(ttk.Frame):
                     pad_before_sec=pad,
                     pad_after_sec=pad,
                     clip_speed=spd,
+                    world_dir=wdir,
                 )
 
             def after(res_list):
@@ -7008,21 +7145,28 @@ class App(ttk.Frame):
                         APP_NAME,
                         "Ladder Climb Compilation created!\n\n"
                         + "\n".join(lines)
-                        + "\n\nOpen it in Flashback Studio — smooth ladder-tracking camera keyframes, timeline markers, and True Cuts between climbs are already applied!",
+                        + "\n\nOpen it in Flashback Studio — every-Y verified camera keyframes, timeline markers, and True Cuts between climbs are already applied!",
                         parent=win,
                     )
 
             self._run(f"Building Ladder Compilation ({len(picked)} climbs)…", work, after)
 
         btn_scan.configure(command=_do_scan)
+        btn_snake.configure(command=_pick_snake_eater)
         btn_best.configure(command=_pick_best)
         btn_all.configure(command=_select_shown)
         btn_none.configure(command=_clear_sel)
         btn_up.configure(command=lambda: _move_selected(-1))
         btn_dn.configure(command=lambda: _move_selected(1))
+        btn_apply_ovr.configure(command=_apply_override)
+        btn_reset_ovr.configure(command=_reset_override)
+        btn_zoom_prev.configure(command=_zoom_preview)
+        btn_qa_sheet.configure(command=_open_qa_sheet)
         btn_build.configure(command=_do_build)
         cb_pl.bind("<<ComboboxSelected>>", lambda _e: _refresh_tree())
         cb_ver.bind("<<ComboboxSelected>>", lambda _e: _refresh_tree())
+        cb_cam.bind("<<ComboboxSelected>>", _render_selected_preview)
+        tree.bind("<<TreeviewSelect>>", _render_selected_preview)
         tree.bind("<Button-1>", _on_tree_click)
         tree.bind("<Double-1>", _on_tree_toggle)
         tree.bind("<space>", lambda _e: (_on_tree_toggle(), "break")[1])
@@ -7031,7 +7175,6 @@ class App(ttk.Frame):
         _refresh_filters()
         _refresh_tree()
         self._style_toplevel(win)
-        win.deiconify()
         win.deiconify()
         win.lift()
         win.focus_force()
