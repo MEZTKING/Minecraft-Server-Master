@@ -710,6 +710,62 @@ public class McsmLink implements ClientModInitializer {
         return FabricLoader.getInstance().getGameDir().resolve("flashback").resolve("mcsm").resolve("auto_open.json");
     }
 
+    private static boolean hasLoadingOverlay(Minecraft mc) {
+        if (mc == null) return false;
+        try {
+            java.lang.reflect.Method m = mc.getClass().getMethod("getOverlay");
+            return m.invoke(mc) != null;
+        } catch (Throwable ignored) {
+            // MC 26.2+ renamed/removed getOverlay() — inspect declared Overlay-typed field safely
+            try {
+                for (java.lang.reflect.Field f : mc.getClass().getDeclaredFields()) {
+                    if (f.getType().getSimpleName().contains("Overlay")) {
+                        f.setAccessible(true);
+                        return f.get(mc) != null;
+                    }
+                }
+            } catch (Throwable ignored2) {}
+            return false;
+        }
+    }
+
+    private static boolean hasCurrentScreen(Minecraft mc) {
+        if (mc == null) return false;
+        try {
+            java.lang.reflect.Field f = mc.getClass().getField("screen");
+            return f.get(mc) != null;
+        } catch (Throwable ignored) {
+            try {
+                for (String mname : new String[]{"getScreen", "currentScreen", "screen"}) {
+                    try {
+                        java.lang.reflect.Method m = mc.getClass().getMethod(mname);
+                        return m.invoke(mc) != null;
+                    } catch (Throwable ignored2) {}
+                }
+                for (java.lang.reflect.Field f : mc.getClass().getDeclaredFields()) {
+                    if (f.getType().getSimpleName().equals("Screen")) {
+                        f.setAccessible(true);
+                        return f.get(mc) != null;
+                    }
+                }
+            } catch (Throwable ignored3) {}
+            // MC 26.2+ moved Screen into Gui/ScreenManager — once client tick runs with no loading overlay, treat as ready!
+            return true;
+        }
+    }
+
+    private static void safeSetTitleScreen(Minecraft mc) {
+        try {
+            mc.getClass().getMethod("setScreen", net.minecraft.client.gui.screens.Screen.class)
+                    .invoke(mc, new net.minecraft.client.gui.screens.TitleScreen());
+        } catch (Throwable ignored) {
+            try {
+                mc.getClass().getMethod("setScreenAndShow", net.minecraft.client.gui.screens.Screen.class)
+                        .invoke(mc, new net.minecraft.client.gui.screens.TitleScreen());
+            } catch (Throwable ignored2) {}
+        }
+    }
+
     private static void checkAutoOpen(Minecraft mc) {
         if (mc == null || autoOpening.get()) return;
         Path trigger = autoOpenTriggerFile();
@@ -736,8 +792,8 @@ public class McsmLink implements ClientModInitializer {
         mc.execute(() -> {
             try {
                 // Wait until Mojang splash overlay finishes and title screen (or world) is ready
-                if (mc.getOverlay() != null) return;
-                if (mc.screen == null && mc.level == null) return;
+                if (hasLoadingOverlay(mc)) return;
+                if (!hasCurrentScreen(mc) && mc.level == null) return;
                 // Consume trigger immediately so we never loop
                 try { Files.deleteIfExists(trigger); } catch (IOException ignored) {}
                 // Never kick the user out of a live multiplayer server
@@ -920,8 +976,8 @@ public class McsmLink implements ClientModInitializer {
 
             mc.execute(() -> {
                 try {
-                    if (mc.getOverlay() != null) return;
-                    if (mc.screen == null && mc.level == null) return;
+                    if (hasLoadingOverlay(mc)) return;
+                    if (!hasCurrentScreen(mc) && mc.level == null) return;
                     if (mc.getCurrentServer() != null) {
                         pendingExportQueue.clear();
                         activeAutoExport = null;
@@ -1098,7 +1154,7 @@ public class McsmLink implements ClientModInitializer {
                             .invoke(mc, new net.minecraft.client.gui.screens.TitleScreen());
                 } catch (Throwable ignored) {}
             }
-            mc.setScreen(new net.minecraft.client.gui.screens.TitleScreen());
+            safeSetTitleScreen(mc);
         } catch (Throwable ignored) {}
     }
 
