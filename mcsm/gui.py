@@ -6279,18 +6279,25 @@ class App(ttk.Frame):
             summary_var.set("Scanning world backups, pets, books, signs, named gear & stats…")
             cur_deck = collect_deck()
 
-            def work():
-                return st_mod.scan_world_trivia(wdir, data=getattr(self, "data", None))
+            def work(data):
+                return st_mod.scan_world_trivia(wdir, data=data or getattr(self, "data", None))
 
-            def after(res, err):
+            def on_cancel():
+                try:
+                    if win.winfo_exists():
+                        scan_btn.configure(state="normal")
+                        refresh_summary_and_counts()
+                except Exception:
+                    pass
+
+            def after(res):
                 try:
                     if not win.winfo_exists():
                         return
                 except Exception:
                     return
                 scan_btn.configure(state="normal")
-                if err:
-                    messagebox.showerror(APP_NAME, f"Server Trivia scan failed:\n{err}", parent=win)
+                if not isinstance(res, dict):
                     refresh_summary_and_counts()
                     return
                 merged = st_mod.merge_scanned_cards(cur_deck, res.get("cards") or [])
@@ -6309,7 +6316,7 @@ class App(ttk.Frame):
                 save_deck()
                 rebuild_tree(0 if cards else None)
 
-            self._run(f"Scanning Server Trivia ({wname})…", work, after)
+            self._run(f"Scanning Server Trivia ({wname})…", work, after, cancelled=on_cancel)
 
         def do_render_mp4(add_to_montage: bool = False) -> None:
             save_deck()
@@ -6325,7 +6332,7 @@ class App(ttk.Frame):
                 if not out_path:
                     return
 
-            def work():
+            def work(_data):
                 return st_mod.render_trivia_video(
                     cards,
                     out_path,
@@ -6342,10 +6349,10 @@ class App(ttk.Frame):
                     normalize_audio=cur["normalize_audio"],
                 )
 
-            def after(res, err):
-                if err:
-                    messagebox.showerror(APP_NAME, f"Movie render failed:\n{err}", parent=win)
+            def after(res):
+                if not isinstance(res, dict):
                     return
+                par = win if win.winfo_exists() else self.root
                 extra_msg = ""
                 if add_to_montage and getattr(self, "mon_current", None):
                     try:
@@ -6375,7 +6382,7 @@ class App(ttk.Frame):
                     f"End Credits: {'Yes' if res.get('has_credits') else 'No'}\n"
                     f"Length: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
                     f"{extra_msg}\n\nOpen the video now?",
-                    parent=win,
+                    parent=par,
                 ):
                     try:
                         os.startfile(res["out_path"])
@@ -6392,7 +6399,7 @@ class App(ttk.Frame):
                 messagebox.showinfo(APP_NAME, "Check at least one trivia category/card, Movie Intro, or End Credits first!", parent=win)
                 return
 
-            def work():
+            def work(_data):
                 return st_mod.export_trivia_cards_to_credits(
                     wdir, cards,
                     theme=cur["theme"],
@@ -6401,10 +6408,10 @@ class App(ttk.Frame):
                     credits=cur["credits"],
                 )
 
-            def after(res, err):
-                if err:
-                    messagebox.showerror(APP_NAME, f"Failed to send to End Credits:\n{err}", parent=win)
+            def after(res):
+                if not isinstance(res, dict):
                     return
+                par = win if win.winfo_exists() else self.root
                 if callable(on_credits_updated):
                     try:
                         on_credits_updated()
@@ -6414,7 +6421,7 @@ class App(ttk.Frame):
                     APP_NAME,
                     f"Sent {res['total_exported']} selected slide(s) to End Credits!\n"
                     f"(+{res['added']} added, {res['updated']} updated — your existing Discord picks were kept untouched.)",
-                    parent=win,
+                    parent=par,
                 )
 
             self._run("Exporting Movie Slides to End Credits…", work, after)
