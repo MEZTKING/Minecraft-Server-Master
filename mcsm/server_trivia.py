@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from . import credits_montage as cm_mod
 from . import discord_timeline as dt_mod
+from . import ignore as ignore_mod
 from . import nbt as nbt_mod
 from . import progress as prog_mod
 
@@ -615,20 +616,88 @@ def _iter_mca_chunks(mca_path: str, prefilter_needles: tuple[bytes, ...]) -> lis
     return out
 
 
-def _scan_stats(latest_backup: str, umap: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Scan ``players/stats/*.json`` (MC 26.x) or ``stats/*.json`` (legacy)."""
+def _load_ignored_sets(umap: dict[str, str] | None = None, data: Any = None) -> tuple[set[str], set[str]]:
+    """Return ``(ignored_names_lower, ignored_uuids_no_hyphen_lower)`` from MCSM's Ignore Players list."""
+    items = ignore_mod.load()
+    ign_names, ign_uuids = ignore_mod.names_of(items) if items else (set(), set())
+    if data is not None:
+        for nm in (getattr(data, "ignored", None) or []):
+            if nm:
+                ign_names.add(str(nm).strip().lower())
+    if umap:
+        for uid, nm in umap.items():
+            uid_c = str(uid).replace("-", "").strip().lower()
+            nm_c = str(nm).strip().lower()
+            if nm_c in ign_names or uid_c in ign_uuids:
+                if nm_c:
+                    ign_names.add(nm_c)
+                if uid_c:
+                    ign_uuids.add(uid_c)
+    return ign_names, ign_uuids
+
+
+def _is_ignored_player(name: str, uid: str, ign_names: set[str], ign_uuids: set[str]) -> bool:
+    if name and str(name).strip().lower() in ign_names:
+        return True
+    if uid and str(uid).replace("-", "").strip().lower() in ign_uuids:
+        return True
+    return False
+
+
+def deck_contains_ignored_players(deck: dict[str, Any]) -> bool:
+    """Return True if any card or credits script in *deck* still mentions a currently ignored player."""
+    ign_names, _ign_uuids = _load_ignored_sets()
+    if not ign_names:
+        return False
+    pats = [re.compile(rf"(?<![A-Za-z0-9_]){re.escape(nm)}(?![A-Za-z0-9_])", re.I) for nm in ign_names if nm]
+    for c in (deck.get("cards") or []):
+        blob = " ".join([
+            str(c.get("id") or ""),
+            str(c.get("title") or ""),
+            str(c.get("subtitle") or ""),
+            " ".join(str(x) for x in (c.get("lines") or [])),
+        ])
+        if any(p.search(blob) for p in pats):
+            return True
+    cred_txt = str((deck.get("credits") or {}).get("lines") or "")
+    if any(p.search(cred_txt) for p in pats):
+        return True
+    return False
+
+
+def strip_ignored_from_credits_script(script: str) -> str:
+    """Remove any lines mentioning an ignored player from an End Credits roll script."""
+    ign_names, _ign_uuids = _load_ignored_sets()
+    if not ign_names:
+        return script
+    pats = [re.compile(rf"(?<![A-Za-z0-9_]){re.escape(nm)}(?![A-Za-z0-9_])", re.I) for nm in ign_names if nm]
+    kept = [ln for ln in (script or "").splitlines() if not any(p.search(ln) for p in pats)]
+    return "\n".join(kept)
+
+
+def _scan_stats(
+    latest_backup: str,
+    umap: dict[str, str],
+    ign_names: set[str] | None = None,
+    ign_uuids: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Scan ``players/stats/*.json`` (MC 26.x) or ``stats/*.json`` (legacy), respecting Ignore Players."""
     sdir = os.path.join(latest_backup, "players", "stats")
     if not os.path.isdir(sdir):
         sdir = os.path.join(latest_backup, "stats")
     if not os.path.isdir(sdir):
         return {}
 
+    ig_n = ign_names or set()
+    ig_u = ign_uuids or set()
     results: dict[str, dict[str, Any]] = {}
     for fn in sorted(os.listdir(sdir)):
         if not fn.endswith(".json"):
             continue
         uid = fn[:-5].strip().lower()
         name = umap.get(uid) or uid[:8]
+        if _is_ignored_player(name, uid, ig_n, ig_u):
+            continue
         try:
             with open(os.path.join(sdir, fn), encoding="utf-8") as fh:
                 doc = json.load(fh)
@@ -751,7 +820,12 @@ def _extract_item_info(item: dict[str, Any], owner: str, location: str,
     })
 
 
-def _scan_playerdata(latest_backup: str, umap: dict[str, str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, float, float, str]]]:
+def _scan_playerdata(
+    latest_backup: str,
+    umap: dict[str, str],
+    ign_names: set[str] | None = None,
+    ign_uuids: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, float, float, str]]]:
     """Scan player inventories/equipped/ender chests for named gear, books, and player positions."""
     pdir = os.path.join(latest_backup, "players", "data")
     if not os.path.isdir(pdir):
@@ -759,6 +833,8 @@ def _scan_playerdata(latest_backup: str, umap: dict[str, str]) -> tuple[list[dic
     if not os.path.isdir(pdir):
         return [], [], []
 
+    ig_n = ign_names or set()
+    ig_u = ign_uuids or set()
     gear: list[dict[str, Any]] = []
     books: list[dict[str, Any]] = []
     positions: list[tuple[str, float, float, str]] = []
@@ -767,6 +843,8 @@ def _scan_playerdata(latest_backup: str, umap: dict[str, str]) -> tuple[list[dic
             continue
         uid = fn[:-4].strip().lower()
         owner = umap.get(uid) or uid[:8]
+        if _is_ignored_player(owner, uid, ig_n, ig_u):
+            continue
         try:
             root = nbt_mod.load(os.path.join(pdir, fn))
         except Exception:
@@ -826,10 +904,18 @@ def _nearest_owner(x: float, z: float, dim: str, bases: list[tuple[str, float, f
     return best_pl
 
 
-def _scan_pets(latest_backup: str, umap: dict[str, str], bases: list[tuple[str, float, float, str]]) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
+def _scan_pets(
+    latest_backup: str,
+    umap: dict[str, str],
+    bases: list[tuple[str, float, float, str]],
+    ign_names: set[str] | None = None,
+    ign_uuids: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
     """Fast scan of chunk ``entities/*.mca`` for named pets/companions and unnamed tamed counts."""
     named_pets: list[dict[str, Any]] = []
     unnamed_tamed: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    ig_n = ign_names or set()
+    ig_u = ign_uuids or set()
 
     pet_needles = (b"CustomName", b"Owner", b"Tame")
     for dim_lbl, edir in _dim_dirs(latest_backup, "entities"):
@@ -847,6 +933,8 @@ def _scan_pets(latest_backup: str, umap: dict[str, str], bases: list[tuple[str, 
                     cname = _unwrap_text(ent.get("CustomName"))
                     owner_uid = _uuid_from_int_array(ent.get("Owner"))
                     owner_name = umap.get(owner_uid.lower(), "") if owner_uid else ""
+                    if _is_ignored_player(owner_name, owner_uid, ig_n, ig_u):
+                        continue
                     pos = ent.get("Pos") or [0, 0, 0]
                     try:
                         px, py, pz = int(round(float(pos[0]))), int(round(float(pos[1]))), int(round(float(pos[2])))
@@ -854,6 +942,8 @@ def _scan_pets(latest_backup: str, umap: dict[str, str], bases: list[tuple[str, 
                         px, py, pz = 0, 0, 0
                     if not owner_name:
                         owner_name = _nearest_owner(px, pz, dim_lbl, bases)
+                    if _is_ignored_player(owner_name, owner_uid, ig_n, ig_u):
+                        continue
 
                     if cname:
                         # Skip boring item/text_display entities unless clearly a named boat/mob
@@ -1103,21 +1193,25 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
     latest_lbl, latest_root = backups[-1]
     earliest_lbl = backups[0][0]
     umap = _build_uuid_name_map(wdir, backups, data=data)
-    bases = _load_known_bases(wdir)
+    ign_names, ign_uuids = _load_ignored_sets(umap, data=data)
+    bases = [b for b in _load_known_bases(wdir) if not _is_ignored_player(b[0], "", ign_names, ign_uuids)]
 
     prog_mod.report(1, 6, "Scanning player stats & leaderboards…")
-    stats = _scan_stats(latest_root, umap)
+    stats = _scan_stats(latest_root, umap, ign_names=ign_names, ign_uuids=ign_uuids)
 
     prog_mod.report(2, 6, "Scanning player inventories & signed books…")
-    pd_gear, pd_books, pd_pos = _scan_playerdata(latest_root, umap)
+    pd_gear, pd_books, pd_pos = _scan_playerdata(latest_root, umap, ign_names=ign_names, ign_uuids=ign_uuids)
     all_bases = list(bases) + list(pd_pos)
 
     prog_mod.report(3, 6, "Scanning everyone's pets & companions…")
-    named_pets, unnamed_tamed = _scan_pets(latest_root, umap, all_bases)
+    named_pets, unnamed_tamed = _scan_pets(latest_root, umap, all_bases, ign_names=ign_names, ign_uuids=ign_uuids)
 
     prog_mod.report(4, 6, "Scanning base chests, lecterns & world signs…")
     pet_pts = [(p["pos"][0], p["pos"][2], p["dim"]) for p in named_pets if abs(p["pos"][0]) < 50000]
     w_books, w_signs, w_gear = _scan_world_books_signs_gear(latest_root, all_bases, pet_pts)
+    w_books = [b for b in w_books if not _is_ignored_player(str(b.get("author") or ""), "", ign_names, ign_uuids)]
+    w_signs = [sg for sg in w_signs if not _is_ignored_player(str(sg.get("owner") or ""), "", ign_names, ign_uuids)]
+    w_gear = [g for g in w_gear if not _is_ignored_player(str(g.get("owner") or ""), "", ign_names, ign_uuids)]
 
     prog_mod.report(5, 6, "Scanning server logs for fallen pets & milestones…")
     fallen, geyser_info = _scan_logs_for_memorial_and_milestones(wdir, backups=backups)
@@ -1443,7 +1537,7 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
         say(f"Scanned {wname}: {len(cards)} trivia card(s) across {len({c['category'] for c in cards})} categories.")
     sorted_players = [
         pl for pl, _d in sorted(stats.items(), key=lambda kv: -float(kv[1].get("play_hours") or 0))
-    ] if stats else sorted(set(umap.values()))
+    ] if stats else [nm for nm in sorted(set(umap.values())) if not _is_ignored_player(nm, "", ign_names, ign_uuids)]
     return {
         "world_name": wname,
         "cards": cards,

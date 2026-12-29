@@ -6101,19 +6101,20 @@ class App(ttk.Frame):
             on_movie_setting_change()
 
         def autofill_credits_cast() -> None:
-            # Pull active players from scanned trivia cards (or loaded world data)
+            # Pull active players from scanned trivia cards (or loaded world data), excluding ignored players
+            ign_names, _ign_uuids = st_mod._load_ignored_sets(data=getattr(self, "data", None))
             pl_names: list[str] = []
             for c in cards:
                 if str(c.get("id") or "") == "pets_overview":
                     for ln in (c.get("lines") or []):
                         if ":" in ln:
                             nm = ln.split(":", 1)[0].strip()
-                            if nm and nm.lower() != "unassigned" and nm not in pl_names:
+                            if nm and nm.lower() != "unassigned" and nm.lower() not in ign_names and nm not in pl_names:
                                 pl_names.append(nm)
             if not pl_names and getattr(self, "data", None) is not None:
                 for p in getattr(self.data, "players", None) or []:
                     nm = str(getattr(p, "name", "") or "").strip()
-                    if nm and nm not in pl_names:
+                    if nm and nm.lower() not in ign_names and nm not in pl_names:
                         pl_names.append(nm)
             named_cnt = 0
             for c in cards:
@@ -6294,15 +6295,15 @@ class App(ttk.Frame):
                     return
                 merged = st_mod.merge_scanned_cards(cur_deck, res.get("cards") or [])
                 cards[:] = merged.get("cards") or []
-                # Auto-seed credits cast if still generic placeholder
-                cur_script = cred_txt.get("1.0", "end").strip()
-                if res.get("players") and ("Everyone who built this world" in cur_script or not cur_script):
-                    new_s = st_mod.default_credits_script(
+                # Strip any ignored players from existing credits script, or auto-seed cast if placeholder
+                cur_script = st_mod.strip_ignored_from_credits_script(cred_txt.get("1.0", "end").rstrip("\n"))
+                if res.get("players") and ("Everyone who built this world" in cur_script or not cur_script.strip()):
+                    cur_script = st_mod.default_credits_script(
                         wname, players=res.get("players"),
                         named_pets=int((res.get("summary") or {}).get("named_pets") or 0),
                     )
-                    cred_txt.delete("1.0", "end")
-                    cred_txt.insert("1.0", new_s)
+                cred_txt.delete("1.0", "end")
+                cred_txt.insert("1.0", cur_script)
                 if res.get("date_span") and v_in_year.get().strip() in ("", "2025 · 2026"):
                     v_in_year.set(str(res["date_span"]))
                 save_deck()
@@ -6463,10 +6464,16 @@ class App(ttk.Frame):
         win.protocol("WM_DELETE_WINDOW", lambda: (save_deck(), win.destroy()))
 
         if cards:
-            # Populate real world cast into End Credits automatically if still on generic template
+            # Strip ignored players from credits & auto-rescan if deck predates Ignore Players list
+            cleaned_cr = st_mod.strip_ignored_from_credits_script(cred_txt.get("1.0", "end").rstrip("\n"))
+            if cleaned_cr != cred_txt.get("1.0", "end").rstrip("\n"):
+                cred_txt.delete("1.0", "end")
+                cred_txt.insert("1.0", cleaned_cr)
             if "Everyone who built this world" in cred_txt.get("1.0", "end"):
                 autofill_credits_cast()
             rebuild_tree(0)
+            if st_mod.deck_contains_ignored_players(deck):
+                win.after(150, do_scan_world)
         else:
             rebuild_tree(None)
             win.after(120, do_scan_world)
