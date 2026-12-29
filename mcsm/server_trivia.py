@@ -555,8 +555,12 @@ def _load_known_bases(world_dir: str) -> list[tuple[str, float, float, str]]:
                 pl = str(b.get("player") or b.get("builder") or "").strip()
                 dim = str(b.get("dimension") or b.get("dim") or "Overworld")
                 try:
-                    x = float(b.get("x") or 0)
-                    z = float(b.get("z") or 0)
+                    raw_x = b.get("center_x") if b.get("center_x") is not None else b.get("x")
+                    raw_z = b.get("center_z") if b.get("center_z") is not None else b.get("z")
+                    if raw_x is None or raw_z is None:
+                        continue
+                    x = float(raw_x)
+                    z = float(raw_z)
                 except (TypeError, ValueError):
                     continue
                 if pl:
@@ -968,8 +972,10 @@ def _scan_world_books_signs_gear(
     latest_backup: str,
     bases: list[tuple[str, float, float, str]],
     pet_positions: list[tuple[float, float, str]],
+    owner_bases: list[tuple[str, float, float, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Scan targeted base/spawn region ``.mca`` files for written books, notable signs, and stored named gear."""
+    attr_bases = owner_bases if owner_bases is not None else bases
     target_regions: dict[str, set[tuple[int, int]]] = defaultdict(set)
     # Always include spawn neighborhood
     for rx in (-1, 0):
@@ -1016,7 +1022,7 @@ def _scan_world_books_signs_gear(
                         continue
                     bid = str(be.get("id") or "").replace("minecraft:", "")
                     bx, by, bz = int(be.get("x") or 0), int(be.get("y") or 0), int(be.get("z") or 0)
-                    owner = _nearest_owner(bx, bz, dim_lbl, bases) or "World"
+                    owner = _nearest_owner(bx, bz, dim_lbl, attr_bases) or "World"
 
                     if bid in ("sign", "hanging_sign"):
                         lines: list[str] = []
@@ -1201,14 +1207,17 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
 
     prog_mod.report(2, 6, "Scanning player inventories & signed books…")
     pd_gear, pd_books, pd_pos = _scan_playerdata(latest_root, umap, ign_names=ign_names, ign_uuids=ign_uuids)
-    all_bases = list(bases) + list(pd_pos)
+    # Use configured home bases for pet/chest ownership; only fall back to logout pos for players with no configured base
+    known_pl_lower = {b[0].lower() for b in bases}
+    owner_bases = list(bases) + [p for p in pd_pos if p[0].lower() not in known_pl_lower]
+    scan_bases = list(bases) + list(pd_pos)
 
     prog_mod.report(3, 6, "Scanning everyone's pets & companions…")
-    named_pets, unnamed_tamed = _scan_pets(latest_root, umap, all_bases, ign_names=ign_names, ign_uuids=ign_uuids)
+    named_pets, unnamed_tamed = _scan_pets(latest_root, umap, owner_bases, ign_names=ign_names, ign_uuids=ign_uuids)
 
     prog_mod.report(4, 6, "Scanning base chests, lecterns & world signs…")
     pet_pts = [(p["pos"][0], p["pos"][2], p["dim"]) for p in named_pets if abs(p["pos"][0]) < 50000]
-    w_books, w_signs, w_gear = _scan_world_books_signs_gear(latest_root, all_bases, pet_pts)
+    w_books, w_signs, w_gear = _scan_world_books_signs_gear(latest_root, scan_bases, pet_pts, owner_bases=owner_bases)
     w_books = [b for b in w_books if not _is_ignored_player(str(b.get("author") or ""), "", ign_names, ign_uuids)]
     w_signs = [sg for sg in w_signs if not _is_ignored_player(str(sg.get("owner") or ""), "", ign_names, ign_uuids)]
     w_gear = [g for g in w_gear if not _is_ignored_player(str(g.get("owner") or ""), "", ign_names, ign_uuids)]
@@ -1295,7 +1304,7 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
                 "kicker": "🐾 PLAYER PETS",
                 "title": f"{ow}'s Companions",
                 "subtitle": f"{len(plist)} named companion(s)" + (f" · {sum(un_d.values())} unnamed tamed" if un_d else ""),
-                "lines": lines[:7],
+                "lines": lines[:8],
                 "footer": footer,
                 "hold_sec": 6.0,
             })
