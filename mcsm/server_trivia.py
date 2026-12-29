@@ -275,6 +275,9 @@ def default_trivia_deck(world_name: str = "Main_world") -> dict[str, Any]:
         "style_overrides": default_style_overrides(),
         "intro": default_movie_intro(world_name),
         "credits": default_movie_credits(world_name),
+        "pet_owner_overrides": {},
+        "pets_catalog": [],
+        "unnamed_tamed": {},
         "categories_enabled": {k: True for k, *_ in TRIVIA_CATEGORIES},
         "cards": [],
     }
@@ -303,6 +306,16 @@ def load_trivia_deck(world_dir: str, *, world_name: str = "") -> dict[str, Any]:
                     deck["intro"].update({k: v for k, v in raw["intro"].items() if v is not None})
                 if isinstance(raw.get("credits"), dict):
                     deck["credits"].update({k: v for k, v in raw["credits"].items() if v is not None})
+                if isinstance(raw.get("pet_owner_overrides"), dict):
+                    deck["pet_owner_overrides"] = {
+                        str(k).strip().lower(): str(v).strip()
+                        for k, v in raw["pet_owner_overrides"].items()
+                        if str(k).strip() and str(v).strip()
+                    }
+                if isinstance(raw.get("pets_catalog"), list):
+                    deck["pets_catalog"] = [x for x in raw["pets_catalog"] if isinstance(x, dict)]
+                if isinstance(raw.get("unnamed_tamed"), dict):
+                    deck["unnamed_tamed"] = dict(raw["unnamed_tamed"])
                 cats = raw.get("categories_enabled")
                 if isinstance(cats, dict):
                     for ck, *_ in TRIVIA_CATEGORIES:
@@ -908,18 +921,85 @@ def _nearest_owner(x: float, z: float, dim: str, bases: list[tuple[str, float, f
     return best_pl
 
 
+def _infer_owner_from_name(pet_name: str, known_players: list[str]) -> str:
+    """Match explicit possessive clues like \"Human's Boat\" -> D_HumanCrafter."""
+    low = (pet_name or "").lower()
+    if not low:
+        return ""
+    for pl in known_players:
+        pl_l = pl.lower()
+        # Exact username or clear possessive prefix (e.g. "human's" -> D_HumanCrafter)
+        if re.search(rf"\b{re.escape(pl_l)}(?:'s|s)?\b", low):
+            return pl
+        for tok in re.split(r"[_\s]+", pl_l):
+            if len(tok) >= 5 and re.search(rf"\b{re.escape(tok)}'s\b", low):
+                return pl
+    return ""
+
+
+def _find_earliest_pet_positions(
+    backups: list[tuple[str, str]],
+    target_names_lower: set[str],
+) -> dict[str, tuple[str, int, int, str]]:
+    """Fast scan of earlier backups (byte pre-filtered by pet name!) to find where untamed pets first appeared."""
+    if not backups or not target_names_lower or len(backups) <= 1:
+        return {}
+    needles = tuple(nm.encode("utf-8") for nm in target_names_lower if len(nm) >= 3)
+    if not needles:
+        return {}
+    # Sample up to 6 chronological earlier backups (earliest + evenly spaced) so scan stays <1.5s!
+    earlier = backups[:-1]
+    if len(earlier) > 6:
+        step = (len(earlier) - 1) / 5.0
+        sampled = [earlier[int(round(i * step))] for i in range(6)]
+    else:
+        sampled = earlier
+
+    found: dict[str, tuple[str, int, int, str]] = {}
+    remaining = set(target_names_lower)
+    for lbl, broot in sampled:
+        if not remaining:
+            break
+        rem_needles = tuple(nm.encode("utf-8") for nm in remaining if len(nm) >= 3)
+        rem_needles_cap = tuple(nm.title().encode("utf-8") for nm in remaining if len(nm) >= 3)
+        all_nd = rem_needles + rem_needles_cap
+        for dim_lbl, edir in _dim_dirs(broot, "entities"):
+            for fn in os.listdir(edir):
+                if not fn.endswith(".mca"):
+                    continue
+                for ch in _iter_mca_chunks(os.path.join(edir, fn), all_nd):
+                    for ent in (ch.get("Entities") or []):
+                        if not isinstance(ent, dict):
+                            continue
+                        cname = _unwrap_text(ent.get("CustomName"))
+                        cl = cname.lower() if cname else ""
+                        if cl in remaining:
+                            pos = ent.get("Pos") or [0, 0, 0]
+                            try:
+                                px, pz = int(round(float(pos[0]))), int(round(float(pos[2])))
+                            except Exception:
+                                px, pz = 0, 0
+                            found[cl] = (dim_lbl, px, pz, lbl[:10])
+                            remaining.discard(cl)
+    return found
+
+
 def _scan_pets(
     latest_backup: str,
     umap: dict[str, str],
     bases: list[tuple[str, float, float, str]],
     ign_names: set[str] | None = None,
     ign_uuids: set[str] | None = None,
+    backups: list[tuple[str, str]] | None = None,
+    pet_owner_overrides: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
-    """Fast scan of chunk ``entities/*.mca`` for named pets/companions and unnamed tamed counts."""
+    """Fast scan of chunk ``entities/*.mca`` using exact Owner UUID -> manual override -> earliest backup -> name clue -> nearest base."""
     named_pets: list[dict[str, Any]] = []
     unnamed_tamed: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     ig_n = ign_names or set()
     ig_u = ign_uuids or set()
+    ov_map = {str(k).strip().lower(): str(v).strip() for k, v in (pet_owner_overrides or {}).items()}
+    known_players = sorted({b[0] for b in bases} | {nm for nm in umap.values() if not _is_ignored_player(nm, "", ig_n, ig_u)})
 
     pet_needles = (b"CustomName", b"Owner", b"Tame")
     for dim_lbl, edir in _dim_dirs(latest_backup, "entities"):
@@ -944,28 +1024,166 @@ def _scan_pets(
                         px, py, pz = int(round(float(pos[0]))), int(round(float(pos[1]))), int(round(float(pos[2])))
                     except Exception:
                         px, py, pz = 0, 0, 0
-                    if not owner_name:
-                        owner_name = _nearest_owner(px, pz, dim_lbl, bases)
-                    if _is_ignored_player(owner_name, owner_uid, ig_n, ig_u):
-                        continue
 
                     if cname:
-                        # Skip boring item/text_display entities unless clearly a named boat/mob
                         if eid in ("item", "text_display", "block_display", "item_display", "armor_stand", "item_frame", "glow_item_frame", "interaction"):
+                            continue
+                        if owner_name:
+                            src_lbl = "Exact UUID"
+                        else:
+                            owner_name = _infer_owner_from_name(cname, known_players)
+                            src_lbl = "Name Clue" if owner_name else ""
+                            if not owner_name:
+                                owner_name = _nearest_owner(px, pz, dim_lbl, bases)
+                                src_lbl = "Inferred (Base)" if owner_name else "Unassigned"
+                        if _is_ignored_player(owner_name, owner_uid, ig_n, ig_u):
                             continue
                         named_pets.append({
                             "name": cname,
                             "type": eid.replace("_", " ").title(),
                             "raw_type": eid,
                             "owner": owner_name or "Unassigned",
+                            "owner_source": src_lbl or "Inferred (Base)",
                             "dim": dim_lbl,
                             "pos": [px, py, pz],
                         })
                     elif owner_uid and eid in ("wolf", "cat", "parrot", "horse", "donkey", "mule", "llama", "camel", "skeleton_horse", "nautilus", "happy_ghast"):
                         pl = umap.get(owner_uid.lower()) or owner_name or owner_uid[:8]
-                        unnamed_tamed[pl][eid] += 1
+                        if not _is_ignored_player(pl, owner_uid, ig_n, ig_u):
+                            unnamed_tamed[pl][eid] += 1
+
+    # Upgrade untamed / base-inferred non-villager pets using First-Appearance Backup Location!
+    inferred_names = {
+        p["name"].lower() for p in named_pets
+        if p["raw_type"] != "villager" and p["owner_source"] == "Inferred (Base)"
+    }
+    if backups and inferred_names:
+        earliest_pos = _find_earliest_pet_positions(backups, inferred_names)
+        for p in named_pets:
+            if p["raw_type"] != "villager" and p["owner_source"] == "Inferred (Base)":
+                ep = earliest_pos.get(p["name"].lower())
+                if ep:
+                    edim, epx, epz, edate = ep
+                    e_owner = _nearest_owner(epx, epz, edim, bases)
+                    if e_owner and not _is_ignored_player(e_owner, "", ig_n, ig_u):
+                        if e_owner != p["owner"]:
+                            p["owner"] = e_owner
+                            p["owner_source"] = f"First Backup ({edate})"
+                        else:
+                            p["owner_source"] = f"Base & First Backup ({edate})"
+
+    # Apply any explicit user manual overrides last (always highest priority!)
+    for p in named_pets:
+        ov = ov_map.get(f"{p['name'].lower()}|{p['raw_type']}") or ov_map.get(p["name"].lower())
+        if ov:
+            p["owner"] = ov
+            p["owner_source"] = "Manual Override"
 
     return named_pets, {k: dict(v) for k, v in unnamed_tamed.items()}
+
+
+def build_pet_cards(
+    wname: str,
+    named_pets: list[dict[str, Any]],
+    unnamed_tamed: dict[str, dict[str, int]],
+    pet_owner_overrides: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build the categorized Pets & Companions trivia cards from *named_pets* + *unnamed_tamed* + overrides."""
+    ov_map = {str(k).strip().lower(): str(v).strip() for k, v in (pet_owner_overrides or {}).items()}
+    footer = f"{wname}  ·  Server Trivia"
+
+    pets_by_owner: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    vils_by_owner: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for raw_p in named_pets:
+        p = dict(raw_p)
+        ov = ov_map.get(f"{str(p.get('name') or '').lower()}|{str(p.get('raw_type') or '').lower()}") or ov_map.get(str(p.get("name") or "").lower())
+        if ov:
+            p["owner"] = ov
+            p["owner_source"] = "Manual Override"
+        if str(p.get("owner") or "") == "__exclude__":
+            continue
+        if p.get("raw_type") == "villager":
+            vils_by_owner[p["owner"]].append(p)
+        else:
+            pets_by_owner[p["owner"]].append(p)
+
+    cards: list[dict[str, Any]] = []
+    total_named_pets = sum(len(v) for v in pets_by_owner.values())
+    total_unnamed = sum(sum(d.values()) for d in unnamed_tamed.values())
+    if not (total_named_pets or total_unnamed):
+        return cards
+
+    all_owners = sorted(
+        set(pets_by_owner.keys()) | set(unnamed_tamed.keys()),
+        key=lambda o: (len(pets_by_owner.get(o, [])) * 3 + sum(unnamed_tamed.get(o, {}).values())),
+        reverse=True,
+    )
+    top_lines: list[str] = []
+    for ow in all_owners[:8]:
+        np_cnt = len(pets_by_owner.get(ow, []))
+        un_d = unnamed_tamed.get(ow, {})
+        un_cnt = sum(un_d.values())
+        bits = []
+        if np_cnt:
+            bits.append(f"{np_cnt} named")
+        if un_cnt:
+            top_sp = ", ".join(f"{cnt} {_pluralize_mob(sp, cnt)}" for sp, cnt in sorted(un_d.items(), key=lambda kv: -kv[1])[:2])
+            prefix = "+ " if np_cnt else ""
+            bits.append(f"{prefix}{un_cnt} unnamed ({top_sp})")
+        if bits:
+            top_lines.append(f"{ow}: {' '.join(bits)}")
+    cards.append({
+        "id": "pets_overview",
+        "category": "pets",
+        "enabled": True,
+        "kicker": "Server Pet Census",
+        "title": f"{total_named_pets} Named Companions & {total_unnamed} Tamed Animals",
+        "subtitle": f"Every wolf, cat, horse, parrot, bee, sniffer & copper golem on {wname}",
+        "lines": top_lines,
+        "footer": footer,
+        "hold_sec": 6.5,
+    })
+
+    for ow in all_owners:
+        plist = sorted(pets_by_owner.get(ow, []), key=lambda x: (x["type"], x["name"].lower()))
+        un_d = unnamed_tamed.get(ow, {})
+        if not plist and sum(un_d.values()) < 4:
+            continue
+        by_t: dict[str, list[str]] = defaultdict(list)
+        for p in plist:
+            by_t[p["type"]].append(p["name"])
+        lines: list[str] = []
+        for mtype, names in sorted(by_t.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            n_str = ", ".join(names[:15])
+            if len(names) > 15:
+                n_str += f" (+{len(names) - 15} more)"
+            plural = _pluralize_mob(mtype, len(names))
+            lines.append(f"{plural} ({len(names)}): {n_str}")
+        if ow in vils_by_owner and len(vils_by_owner[ow]) >= 4:
+            vnames = sorted(x["name"] for x in vils_by_owner[ow])
+            lines.append(f"Named Villagers ({len(vnames)}): {', '.join(vnames[:8])}" + (f" … +{len(vnames) - 8} more" if len(vnames) > 8 else ""))
+        if un_d:
+            un_txt = ", ".join(f"{cnt} {_pluralize_mob(sp, cnt)}" for sp, cnt in sorted(un_d.items(), key=lambda kv: -kv[1]))
+            lines.append(f"Unnamed Tamed: {un_txt}")
+        slug = re.sub(r"[^a-z0-9]+", "_", ow.lower()).strip("_") or "player"
+        if plist and un_d:
+            sub_t = f"{len(plist)} named companion(s) · {sum(un_d.values())} unnamed tamed"
+        elif plist:
+            sub_t = f"{len(plist)} named companion(s)"
+        else:
+            sub_t = f"{sum(un_d.values())} unnamed tamed companion(s)"
+        cards.append({
+            "id": f"pets_player_{slug}",
+            "category": "pets",
+            "enabled": True,
+            "kicker": "Player Pets",
+            "title": f"{ow}'s Companions",
+            "subtitle": sub_t,
+            "lines": lines[:8],
+            "footer": footer,
+            "hold_sec": 6.0,
+        })
+    return cards
 
 
 def _scan_world_books_signs_gear(
@@ -1188,13 +1406,22 @@ def _clean_item_label(raw: str) -> str:
 # Build Categorized Trivia Cards from Live Scan
 # ---------------------------------------------------------------------------
 
-def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """Scan *world_dir* and return ``{"world_name", "cards", "summary"}`` across all 6 trivia categories."""
+def scan_world_trivia(
+    world_dir: str,
+    *,
+    data: Any = None,
+    pet_owner_overrides: dict[str, str] | None = None,
+    say: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Scan *world_dir* and return ``{"world_name", "cards", "pets_catalog", "unnamed_tamed", "summary"}``."""
     wdir = dt_mod.resolve_world_dir(world_dir)
     wname = os.path.basename(wdir.rstrip("\\/")) or "Main_world"
     backups = _find_backup_roots(wdir)
     if not backups:
         raise FileNotFoundError(f"No world backups or level.dat found under {wdir}")
+
+    if pet_owner_overrides is None:
+        pet_owner_overrides = load_trivia_deck(wdir, world_name=wname).get("pet_owner_overrides") or {}
 
     latest_lbl, latest_root = backups[-1]
     earliest_lbl = backups[0][0]
@@ -1212,8 +1439,12 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
     owner_bases = list(bases) + [p for p in pd_pos if p[0].lower() not in known_pl_lower]
     scan_bases = list(bases) + list(pd_pos)
 
-    prog_mod.report(3, 6, "Scanning everyone's pets & companions…")
-    named_pets, unnamed_tamed = _scan_pets(latest_root, umap, owner_bases, ign_names=ign_names, ign_uuids=ign_uuids)
+    prog_mod.report(3, 6, "Scanning everyone's pets (UUIDs + first-appearance history)…")
+    named_pets, unnamed_tamed = _scan_pets(
+        latest_root, umap, owner_bases,
+        ign_names=ign_names, ign_uuids=ign_uuids,
+        backups=backups, pet_owner_overrides=pet_owner_overrides,
+    )
 
     prog_mod.report(4, 6, "Scanning base chests, lecterns & world signs…")
     pet_pts = [(p["pos"][0], p["pos"][2], p["dim"]) for p in named_pets if abs(p["pos"][0]) < 50000]
@@ -1230,84 +1461,10 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
     footer = f"{wname}  ·  Server Trivia"
 
     # ── 1. PETS & COMPANIONS ──────────────────────────────────────────────
-    # Group named pets by owner, separating villager halls if >8 villagers
-    pets_by_owner: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    vils_by_owner: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in named_pets:
-        if p["raw_type"] == "villager":
-            vils_by_owner[p["owner"]].append(p)
-        else:
-            pets_by_owner[p["owner"]].append(p)
-
-    total_named_pets = sum(len(v) for v in pets_by_owner.values())
+    pet_cards = build_pet_cards(wname, named_pets, unnamed_tamed, pet_owner_overrides=pet_owner_overrides)
+    cards.extend(pet_cards)
+    total_named_pets = sum(1 for p in named_pets if p.get("raw_type") != "villager" and p.get("owner") != "__exclude__")
     total_unnamed = sum(sum(d.values()) for d in unnamed_tamed.values())
-    if total_named_pets or total_unnamed:
-        # Overview card
-        top_lines: list[str] = []
-        all_owners = sorted(
-            set(pets_by_owner.keys()) | set(unnamed_tamed.keys()),
-            key=lambda o: (len(pets_by_owner.get(o, [])) * 3 + sum(unnamed_tamed.get(o, {}).values())),
-            reverse=True,
-        )
-        for ow in all_owners[:8]:
-            np_cnt = len(pets_by_owner.get(ow, []))
-            un_d = unnamed_tamed.get(ow, {})
-            un_cnt = sum(un_d.values())
-            bits = []
-            if np_cnt:
-                bits.append(f"{np_cnt} named")
-            if un_cnt:
-                top_sp = ", ".join(f"{cnt} {_pluralize_mob(sp, cnt)}" for sp, cnt in sorted(un_d.items(), key=lambda kv: -kv[1])[:2])
-                bits.append(f"+ {un_cnt} unnamed ({top_sp})")
-            if bits:
-                top_lines.append(f"{ow}: {' '.join(bits)}")
-        cards.append({
-            "id": "pets_overview",
-            "category": "pets",
-            "enabled": True,
-            "kicker": "🐾 SERVER PET CENSUS",
-            "title": f"{total_named_pets} Named Companions & {total_unnamed} Tamed Animals",
-            "subtitle": f"Every wolf, cat, horse, parrot, bee, sniffer & copper golem on {wname}",
-            "lines": top_lines,
-            "footer": footer,
-            "hold_sec": 6.5,
-        })
-
-        # Per-player pet cards
-        for ow in all_owners:
-            plist = sorted(pets_by_owner.get(ow, []), key=lambda x: (x["type"], x["name"].lower()))
-            un_d = unnamed_tamed.get(ow, {})
-            if not plist and sum(un_d.values()) < 4:
-                continue
-            # Group by mob type for clean readable bullets
-            by_t: dict[str, list[str]] = defaultdict(list)
-            for p in plist:
-                by_t[p["type"]].append(p["name"])
-            lines: list[str] = []
-            for mtype, names in sorted(by_t.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                n_str = ", ".join(names[:15])
-                if len(names) > 15:
-                    n_str += f" (+{len(names) - 15} more)"
-                plural = _pluralize_mob(mtype, len(names))
-                lines.append(f"{plural} ({len(names)}): {n_str}")
-            if ow in vils_by_owner and len(vils_by_owner[ow]) >= 4:
-                vnames = sorted(x["name"] for x in vils_by_owner[ow])
-                lines.append(f"Named Villagers ({len(vnames)}): {', '.join(vnames[:8])}" + (f" … +{len(vnames) - 8} more" if len(vnames) > 8 else ""))
-            if un_d:
-                un_txt = ", ".join(f"{cnt} {_pluralize_mob(sp, cnt)}" for sp, cnt in sorted(un_d.items(), key=lambda kv: -kv[1]))
-                lines.append(f"Unnamed Tamed: {un_txt}")
-            slug = re.sub(r"[^a-z0-9]+", "_", ow.lower()).strip("_") or "player"
-            cards.append({
-                "id": f"pets_player_{slug}",
-                "category": "pets",
-                "enabled": True,
-                "kicker": "🐾 PLAYER PETS",
-                "title": f"{ow}'s Companions",
-                "subtitle": f"{len(plist)} named companion(s)" + (f" · {sum(un_d.values())} unnamed tamed" if un_d else ""),
-                "lines": lines[:8],
-                "footer": footer,
-                "hold_sec": 6.0,
-            })
 
     # ── 2. FALLEN PETS MEMORIAL ───────────────────────────────────────────
     if fallen:
@@ -1551,6 +1708,8 @@ def scan_world_trivia(world_dir: str, *, data: Any = None, say: Callable[[str], 
         "world_name": wname,
         "cards": cards,
         "players": sorted_players,
+        "pets_catalog": named_pets,
+        "unnamed_tamed": unnamed_tamed,
         "date_span": f"{earliest_lbl[:4]} · {latest_lbl[:4]}" if earliest_lbl[:4] != latest_lbl[:4] else earliest_lbl[:4],
         "summary": {
             "backups": len(backups),

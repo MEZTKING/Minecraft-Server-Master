@@ -5514,6 +5514,9 @@ class App(ttk.Frame):
 
         deck = st_mod.load_trivia_deck(wdir, world_name=wname)
         cards: list[dict] = list(deck.get("cards") or [])
+        pet_owner_overrides: dict[str, str] = dict(deck.get("pet_owner_overrides") or {})
+        pets_catalog: list[dict] = list(deck.get("pets_catalog") or [])
+        unnamed_tamed_map: dict[str, dict] = dict(deck.get("unnamed_tamed") or {})
 
         win = tk.Toplevel(self.root)
         win.withdraw()
@@ -5534,6 +5537,7 @@ class App(ttk.Frame):
         win._mcsm_fs_btn = fs_btn
         scan_btn = ttk.Button(top, text="↻ Scan World Now", command=lambda: do_scan_world())
         scan_btn.pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="🐾 Pet Owners…", command=lambda: open_pet_owners_dialog()).pack(side="right", padx=(6, 0))
 
         # 1. Category Selector Strip (e.g. pick ONLY Pets, or mix any categories!)
         cat_frm = ttk.LabelFrame(
@@ -5970,6 +5974,9 @@ class App(ttk.Frame):
                 "style_overrides": collect_style_overrides(),
                 "intro": collect_intro(),
                 "credits": collect_credits(),
+                "pet_owner_overrides": dict(pet_owner_overrides),
+                "pets_catalog": list(pets_catalog),
+                "unnamed_tamed": dict(unnamed_tamed_map),
                 "categories_enabled": {k: bool(var.get()) for k, var in cat_vars.items()},
                 "cards": cards,
             }
@@ -6274,13 +6281,186 @@ class App(ttk.Frame):
             if p:
                 v_out.set(p)
 
+        def open_pet_owners_dialog() -> None:
+            """Inspect how every pet's owner was detected (Exact UUID vs First Backup vs Inferred) & override any pet."""
+            if not pets_catalog:
+                if messagebox.askyesno(
+                    APP_NAME,
+                    "Scan the world once first so MCSM can list every named pet & its detection source?\n(Takes ~5 seconds.)",
+                    parent=win,
+                ):
+                    do_scan_world()
+                return
+
+            dlg = tk.Toplevel(win)
+            dlg.withdraw()
+            dlg.title(f"Pet Ownership & Overrides — {wname}")
+            dlg.geometry("940x580")
+            dlg.minsize(760, 440)
+            dlg.transient(win)
+
+            wrap = ttk.Frame(dlg, padding=10)
+            wrap.pack(fill="both", expand=True)
+            wrap.columnconfigure(0, weight=1)
+            wrap.rowconfigure(1, weight=1)
+
+            hdr = ttk.Frame(wrap)
+            hdr.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+            ttk.Label(
+                hdr,
+                text="Tameable pets (wolves, cats, parrots, horses, nautiluses) use Minecraft's exact Owner UUID. "
+                     "Untamed mobs (copper golems, happy ghasts, sniffers, boats, etc.) are inferred from First Backup / Base — reassign any below!",
+                wraplength=680, foreground="gray", font=("Segoe UI", 8),
+            ).pack(side="left", fill="x", expand=True)
+            v_only_inf = tk.BooleanVar(value=True)
+            ttk.Checkbutton(
+                hdr, text="Show untamed / inferred only", variable=v_only_inf,
+                command=lambda: _fill_pet_rows(),
+            ).pack(side="right", padx=(8, 0))
+
+            tvf = ttk.Frame(wrap)
+            tvf.grid(row=1, column=0, sticky="nsew")
+            tvf.columnconfigure(0, weight=1)
+            tvf.rowconfigure(0, weight=1)
+            ptree = ttk.Treeview(
+                tvf, columns=("name", "type", "owner", "source", "pos"),
+                show="headings", selectmode="extended", height=16,
+            )
+            for cid, htxt, cw, stc in (
+                ("name", "Pet Name", 170, True),
+                ("type", "Mob Type", 130, False),
+                ("owner", "Assigned Owner", 150, False),
+                ("source", "How Detected", 190, False),
+                ("pos", "Location", 170, False),
+            ):
+                ptree.heading(cid, text=htxt)
+                ptree.column(cid, width=cw, stretch=stc, anchor="w")
+            ptree.grid(row=0, column=0, sticky="nsew")
+            psb = ttk.Scrollbar(tvf, orient="vertical", command=ptree.yview)
+            psb.grid(row=0, column=1, sticky="ns")
+            ptree.configure(yscrollcommand=psb.set)
+
+            # Collect known active player names for the owner picker dropdown
+            ign_n, _ign_u = st_mod._load_ignored_sets(data=getattr(self, "data", None))
+            owner_choices = sorted({
+                str(p.get("owner") or "") for p in pets_catalog
+                if str(p.get("owner") or "") not in ("", "Unassigned", "__exclude__")
+                and str(p.get("owner") or "").lower() not in ign_n
+            } | {
+                k for k in unnamed_tamed_map.keys() if k.lower() not in ign_n
+            })
+            if not owner_choices:
+                owner_choices = ["MEZTKING"]
+            owner_choices = owner_choices + ["Shared / Server", "__exclude__ (Hide from Pet Cards)"]
+
+            row_map: list[dict] = []
+
+            def _eff_owner_and_src(p: dict) -> tuple[str, str]:
+                k1 = f"{str(p.get('name') or '').lower()}|{str(p.get('raw_type') or '').lower()}"
+                k2 = str(p.get("name") or "").lower()
+                ov = pet_owner_overrides.get(k1) or pet_owner_overrides.get(k2)
+                if ov:
+                    return ("(Hidden)" if ov == "__exclude__" else ov), "★ Manual Override"
+                src = str(p.get("owner_source") or "Inferred (Base)")
+                if src == "Exact UUID":
+                    return str(p.get("owner") or ""), "✓ Exact UUID"
+                return str(p.get("owner") or "Unassigned"), src
+
+            def _fill_pet_rows() -> None:
+                ptree.delete(*ptree.get_children())
+                row_map.clear()
+                only_inf = bool(v_only_inf.get())
+                shown = [p for p in pets_catalog if p.get("raw_type") != "villager"]
+                shown.sort(key=lambda x: (0 if str(x.get("owner_source") or "") != "Exact UUID" else 1, str(x.get("owner") or "").lower(), str(x.get("name") or "").lower()))
+                for p in shown:
+                    ow, src = _eff_owner_and_src(p)
+                    if only_inf and src == "✓ Exact UUID":
+                        continue
+                    idx_r = len(row_map)
+                    row_map.append(p)
+                    pos = p.get("pos") or [0, 0, 0]
+                    ptree.insert("", "end", iid=str(idx_r), values=(
+                        p.get("name") or "",
+                        p.get("type") or "",
+                        ow,
+                        src,
+                        f"{p.get('dim') or 'Overworld'} ({pos[0]}, {pos[1]}, {pos[2]})",
+                    ))
+
+            def _rebuild_pet_cards_live() -> None:
+                new_pet_cards = st_mod.build_pet_cards(
+                    wname, pets_catalog, unnamed_tamed_map, pet_owner_overrides=pet_owner_overrides,
+                )
+                # Preserve non-pet cards and user enabled/hold settings on existing pet cards
+                old_pet_map = {str(c.get("id") or ""): c for c in cards if c.get("category") == "pets"}
+                non_pet = [c for c in cards if c.get("category") != "pets"]
+                pets_enabled_default = bool(cat_vars.get("pets").get()) if "pets" in cat_vars else True
+                rebuilt_pets: list[dict] = []
+                for nc in new_pet_cards:
+                    prev = old_pet_map.get(str(nc.get("id") or ""))
+                    c_out = dict(nc)
+                    c_out["enabled"] = bool(prev.get("enabled", pets_enabled_default)) if prev else pets_enabled_default
+                    if prev and prev.get("hold_sec"):
+                        c_out["hold_sec"] = float(prev["hold_sec"])
+                    rebuilt_pets.append(c_out)
+                cards[:] = rebuilt_pets + non_pet
+                save_deck()
+                rebuild_tree(0 if cards else None)
+
+            act = ttk.Frame(wrap)
+            act.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+            ttk.Label(act, text="Assign selected pet(s) to:").pack(side="left", padx=(0, 6))
+            v_new_ow = tk.StringVar(value=owner_choices[0])
+            ttk.Combobox(act, textvariable=v_new_ow, values=owner_choices, width=24).pack(side="left", padx=(0, 6))
+
+            def _assign_selected() -> None:
+                sel = ptree.selection()
+                if not sel:
+                    return
+                chosen = v_new_ow.get().strip()
+                if not chosen:
+                    return
+                if chosen.startswith("__exclude__"):
+                    chosen = "__exclude__"
+                for iid in sel:
+                    p = row_map[int(iid)]
+                    key = f"{str(p.get('name') or '').lower()}|{str(p.get('raw_type') or '').lower()}"
+                    pet_owner_overrides[key] = chosen
+                _fill_pet_rows()
+                _rebuild_pet_cards_live()
+
+            def _reset_selected() -> None:
+                sel = ptree.selection()
+                if not sel:
+                    return
+                for iid in sel:
+                    p = row_map[int(iid)]
+                    k1 = f"{str(p.get('name') or '').lower()}|{str(p.get('raw_type') or '').lower()}"
+                    k2 = str(p.get("name") or "").lower()
+                    pet_owner_overrides.pop(k1, None)
+                    pet_owner_overrides.pop(k2, None)
+                _fill_pet_rows()
+                _rebuild_pet_cards_live()
+
+            ttk.Button(act, text="Assign Owner", command=_assign_selected).pack(side="left", padx=(0, 4))
+            ttk.Button(act, text="Reset to Auto", command=_reset_selected).pack(side="left", padx=(0, 8))
+            ttk.Button(act, text="Done", command=dlg.destroy).pack(side="right")
+
+            _fill_pet_rows()
+            self._style_toplevel(dlg)
+            dlg.deiconify()
+            dlg.lift()
+
         def do_scan_world() -> None:
             scan_btn.configure(state="disabled")
             summary_var.set("Scanning world backups, pets, books, signs, named gear & stats…")
             cur_deck = collect_deck()
 
             def work(data):
-                return st_mod.scan_world_trivia(wdir, data=data or getattr(self, "data", None))
+                return st_mod.scan_world_trivia(
+                    wdir, data=data or getattr(self, "data", None),
+                    pet_owner_overrides=dict(pet_owner_overrides),
+                )
 
             def on_cancel():
                 try:
@@ -6300,6 +6480,9 @@ class App(ttk.Frame):
                 if not isinstance(res, dict):
                     refresh_summary_and_counts()
                     return
+                pets_catalog[:] = list(res.get("pets_catalog") or [])
+                unnamed_tamed_map.clear()
+                unnamed_tamed_map.update(res.get("unnamed_tamed") or {})
                 merged = st_mod.merge_scanned_cards(cur_deck, res.get("cards") or [])
                 cards[:] = merged.get("cards") or []
                 # Strip any ignored players from existing credits script, or auto-seed cast if placeholder
