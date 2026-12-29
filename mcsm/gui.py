@@ -2864,6 +2864,7 @@ class App(ttk.Frame):
         tools.grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 2))
         ttk.Button(tools, text="Send sequence → Montage", command=self._vid_send_seq_to_montage).pack(side="left", padx=(0, 8))
         ttk.Button(tools, text="📍 View Markers", command=self._vid_open_markers_tab).pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="🪜 Ladder Compilations…", command=self._open_ladder_compilation_studio).pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="📊 Project Stats", command=self._show_project_stats_dialog).pack(side="left", padx=(0, 10))
         ttk.Label(tools, text="Need Part 2/3 copies, Volume Equaliser, Lyric-Keyframe Sync, Add-on install or Join/Live Editor? See the 'Extra / Niche' tab.",
                   foreground="gray", font=("Segoe UI", 8)).pack(side="left")
@@ -2967,7 +2968,8 @@ class App(ttk.Frame):
         ttk.Button(r5, text="Import Discord JSON…", command=self._discord_import_json).pack(side="left", padx=(0, 6))
         ttk.Button(r5, text="Import screenshot folder…", command=self._discord_import_folder).pack(side="left", padx=(0, 6))
         ttk.Button(r5, text="Open Discord Timeline", command=self._discord_open_timeline).pack(side="left", padx=(0, 6))
-        ttk.Button(r5, text="🎬 Discord Timeline Picker…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 12))
+        ttk.Button(r5, text="🎬 Discord Timeline Picker…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 6))
+        ttk.Button(r5, text="🪜 Ladder Compilations…", command=self._open_ladder_compilation_studio).pack(side="left", padx=(0, 12))
         self.discord_summary_var = tk.StringVar(value="No Discord messages imported yet.")
         ttk.Label(r5, textvariable=self.discord_summary_var, foreground="gray").pack(side="left", fill="x", expand=True)
 
@@ -6668,6 +6670,366 @@ class App(ttk.Frame):
             rebuild_tree(None)
             win.after(120, do_scan_world)
         self._style_toplevel(win)
+
+    def _open_ladder_compilation_studio(self) -> None:
+        """Scan recordings for real minecraft:ladder climbs and stitch them into camera-tracked Flashback compilations."""
+        from . import ladder_comp as lc_mod
+
+        wdir = self._discord_world_dir() if hasattr(self, "_discord_world_dir") else None
+        if not wdir or not os.path.isdir(wdir):
+            messagebox.showinfo(APP_NAME, "Load or select a world folder first so MCSM can scan its recordings for ladder climbs.")
+            return
+        wname = os.path.basename(os.path.normpath(wdir)) or "Main_world"
+
+        win = tk.Toplevel(self)
+        win.withdraw()
+        win.title(f"Ladder Climb Compilation Studio — {wname}")
+        win.geometry("1120x720")
+        win.minsize(920, 580)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        all_climbs: list[dict] = lc_mod.load_cached_climbs(wdir)
+        selected_keys: set[tuple[str, int]] = set()
+        visible_climbs: list[dict] = []
+
+        def _ckey(c: dict) -> tuple[str, int]:
+            return (str(c.get("path") or ""), int(c.get("start_tick") or 0))
+
+        # Pre-select balanced highlights if cached climbs exist
+        if all_climbs:
+            for c in lc_mod.pick_balanced_highlights(all_climbs, max_per_player=2, max_total=16):
+                selected_keys.add(_ckey(c))
+
+        # Row 0: Scan Controls
+        top = ttk.LabelFrame(win, text="1. Scan Recordings for Verified Upward Ladder Climbs", padding=(10, 6))
+        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+
+        scan_mode_var = tk.StringVar(value="Quick Balanced (~20s)")
+        ttk.Label(top, text="Scan:").pack(side="left", padx=(0, 4))
+        ttk.Combobox(
+            top, textvariable=scan_mode_var, state="readonly", width=22,
+            values=("Quick Balanced (~20s)", "Thorough (<=150MB)", "Full Library (All Files)"),
+        ).pack(side="left", padx=(0, 10))
+
+        min_h_var = tk.StringVar(value="5.0")
+        ttk.Label(top, text="Min climb (blocks):").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(top, from_=3.5, to=40.0, increment=1.0, textvariable=min_h_var, width=5).pack(side="left", padx=(0, 10))
+
+        verify_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            top, text="Verify real minecraft:ladder blocks in world chunks (excludes scaffolding & water)",
+            variable=verify_var,
+        ).pack(side="left", padx=(0, 10))
+
+        btn_scan = ttk.Button(top, text="🔍 Scan Recordings")
+        btn_scan.pack(side="right")
+
+        # Row 1: Filters & Presets
+        flt = ttk.Frame(win)
+        flt.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 4))
+
+        pl_var = tk.StringVar(value="All Players")
+        ver_var = tk.StringVar(value="All Versions")
+        ttk.Label(flt, text="Player:").pack(side="left", padx=(0, 4))
+        cb_pl = ttk.Combobox(flt, textvariable=pl_var, state="readonly", width=16, values=("All Players",))
+        cb_pl.pack(side="left", padx=(0, 10))
+
+        ttk.Label(flt, text="MC Version:").pack(side="left", padx=(0, 4))
+        cb_ver = ttk.Combobox(flt, textvariable=ver_var, state="readonly", width=12, values=("All Versions",))
+        cb_ver.pack(side="left", padx=(0, 12))
+
+        btn_best = ttk.Button(flt, text="✨ Best Across All Players")
+        btn_best.pack(side="left", padx=(0, 4))
+        btn_all = ttk.Button(flt, text="Select Shown")
+        btn_all.pack(side="left", padx=(0, 4))
+        btn_none = ttk.Button(flt, text="Clear")
+        btn_none.pack(side="left", padx=(0, 10))
+        btn_up = ttk.Button(flt, text="▲ Up", width=6)
+        btn_up.pack(side="left", padx=(0, 3))
+        btn_dn = ttk.Button(flt, text="▼ Down", width=7)
+        btn_dn.pack(side="left", padx=(0, 10))
+
+        summary_var = tk.StringVar(value="Click '🔍 Scan Recordings' to find real ladder climbs.")
+        ttk.Label(flt, textvariable=summary_var, foreground="gray").pack(side="right")
+
+        # Row 2: Climbs Table
+        tbl_wrap = ttk.Frame(win)
+        tbl_wrap.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        tbl_wrap.columnconfigure(0, weight=1)
+        tbl_wrap.rowconfigure(0, weight=1)
+
+        cols = ("pick", "player", "climb", "dur", "mc", "block", "coords", "rec")
+        tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", selectmode="browse")
+        for cid, hdr, w, anc in (
+            ("pick", "Use", 44, "center"),
+            ("player", "Player", 130, "w"),
+            ("climb", "Climb", 76, "e"),
+            ("dur", "Dur", 60, "e"),
+            ("mc", "MC", 68, "center"),
+            ("block", "Verified Block & Facing", 155, "w"),
+            ("coords", "Coordinates (X, Y0 → Y1, Z)", 210, "w"),
+            ("rec", "Recording @ Timestamp", 260, "w"),
+        ):
+            tree.heading(cid, text=hdr)
+            tree.column(cid, width=w, anchor=anc, stretch=(cid in ("coords", "rec")))
+        sb = ttk.Scrollbar(tbl_wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+
+        # Row 3: Compilation Builder Controls
+        bot = ttk.LabelFrame(win, text="2. Build Flashback Ladder Compilation (Auto-Trimmed, Camera-Tracked & Cut-Ready)", padding=(10, 8))
+        bot.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 10))
+        bot.columnconfigure(1, weight=1)
+
+        r_a = ttk.Frame(bot)
+        r_a.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
+        ttk.Label(r_a, text="Title:").pack(side="left", padx=(0, 4))
+        title_var = tk.StringVar(value=f"{wname} Ladder Climb Compilation")
+        ttk.Entry(r_a, textvariable=title_var, width=30).pack(side="left", padx=(0, 12))
+
+        ttk.Label(r_a, text="Camera:").pack(side="left", padx=(0, 4))
+        cam_labels = [lbl for _, lbl in lc_mod.CAMERA_STYLES]
+        cam_by_label = {lbl: key for key, lbl in lc_mod.CAMERA_STYLES}
+        cam_var = tk.StringVar(value=cam_labels[0])
+        ttk.Combobox(r_a, textvariable=cam_var, state="readonly", width=44, values=cam_labels).pack(side="left", padx=(0, 12))
+
+        ttk.Label(r_a, text="Speed:").pack(side="left", padx=(0, 4))
+        spd_var = tk.StringVar(value="1.0x")
+        ttk.Combobox(r_a, textvariable=spd_var, state="readonly", width=7, values=("1.0x", "1.25x", "1.5x", "2.0x")).pack(side="left", padx=(0, 10))
+
+        ttk.Label(r_a, text="Pad (s):").pack(side="left", padx=(0, 4))
+        pad_var = tk.StringVar(value="1.2")
+        ttk.Spinbox(r_a, from_=0.0, to=5.0, increment=0.2, textvariable=pad_var, width=4).pack(side="left")
+
+        r_b = ttk.Frame(bot)
+        r_b.grid(row=1, column=0, columnspan=4, sticky="ew")
+        open_fb_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(r_b, text="Launch first compilation in Flashback when done", variable=open_fb_var).pack(side="left")
+        ttk.Label(
+            r_b,
+            text="Climbs from different MC versions are automatically grouped into 1 Flashback replay per MC version.",
+            foreground="gray", font=("Segoe UI", 8),
+        ).pack(side="left", padx=(12, 0))
+        btn_build = ttk.Button(r_b, text="🪜 Build Ladder Compilation(s)")
+        btn_build.pack(side="right")
+
+        def _refresh_filters() -> None:
+            pls = sorted({str(c.get("player") or "?") for c in all_climbs})
+            vers = sorted({str(c.get("mc_ver") or "?") for c in all_climbs})
+            cb_pl.configure(values=("All Players", *pls))
+            cb_ver.configure(values=("All Versions", *vers))
+            if pl_var.get() not in ("All Players", *pls):
+                pl_var.set("All Players")
+            if ver_var.get() not in ("All Versions", *vers):
+                ver_var.set("All Versions")
+
+        def _refresh_tree(keep_key: tuple[str, int] | None = None) -> None:
+            nonlocal visible_climbs
+            pf = pl_var.get()
+            vf = ver_var.get()
+            visible_climbs = [
+                c for c in all_climbs
+                if (pf == "All Players" or c.get("player") == pf)
+                and (vf == "All Versions" or c.get("mc_ver") == vf)
+            ]
+            tree.delete(*tree.get_children())
+            for idx, c in enumerate(visible_climbs):
+                k = _ckey(c)
+                chk = "☑" if k in selected_keys else "☐"
+                mm, ss = divmod(int(c.get("start_sec") or 0), 60)
+                bk = str(c.get("block_kind") or "unverified")
+                fac = str(c.get("ladder_facing") or "")
+                dim = str(c.get("dim") or "Overworld")
+                btxt = f"✓ Ladder ({fac or '?'}, {dim})" if bk == "ladder" else f"{bk} ({dim})"
+                coords = f"({float(c['x']):.0f}, y={float(c['y_start']):.0f}→{float(c['y_end']):.0f}, {float(c['z']):.0f})"
+                rec = f"{c.get('file', '')} @ {mm:02d}:{ss:02d}"
+                iid = str(idx)
+                tree.insert(
+                    "", "end", iid=iid,
+                    values=(chk, c.get("player", "?"), f"+{float(c['climb_blocks']):.1f}b", f"{float(c['dur_sec']):.1f}s", c.get("mc_ver", ""), btxt, coords, rec),
+                )
+                if keep_key and k == keep_key:
+                    tree.selection_set(iid)
+                    tree.see(iid)
+            chosen_all = [c for c in all_climbs if _ckey(c) in selected_keys]
+            vers_used = sorted({str(c.get("mc_ver") or "?") for c in chosen_all})
+            est_s = sum(float(c.get("dur_sec") or 0) + 2.4 for c in chosen_all)
+            summary_var.set(
+                f"{len(chosen_all)} picked ({len(vers_used)} MC ver, ~{est_s:.0f}s) · {len(visible_climbs)} shown / {len(all_climbs)} total"
+            )
+
+        def _toggle_row(idx: int) -> None:
+            if not (0 <= idx < len(visible_climbs)):
+                return
+            k = _ckey(visible_climbs[idx])
+            if k in selected_keys:
+                selected_keys.remove(k)
+            else:
+                selected_keys.add(k)
+            _refresh_tree(keep_key=k)
+
+        def _on_tree_click(ev) -> None:
+            iid = tree.identify_row(ev.y)
+            col = tree.identify_column(ev.x)
+            if iid and col == "#1":
+                _toggle_row(int(iid))
+
+        def _on_tree_toggle(_e=None) -> None:
+            sel = tree.selection()
+            if sel:
+                _toggle_row(int(sel[0]))
+
+        def _move_selected(delta: int) -> None:
+            sel = tree.selection()
+            if not sel:
+                return
+            idx = int(sel[0])
+            if not (0 <= idx < len(visible_climbs)):
+                return
+            c = visible_climbs[idx]
+            ai = all_climbs.index(c)
+            ni = ai + delta
+            if 0 <= ni < len(all_climbs):
+                all_climbs[ai], all_climbs[ni] = all_climbs[ni], all_climbs[ai]
+                _refresh_tree(keep_key=_ckey(c))
+
+        def _pick_best() -> None:
+            selected_keys.clear()
+            for c in lc_mod.pick_balanced_highlights(visible_climbs or all_climbs, max_per_player=2, max_total=16):
+                selected_keys.add(_ckey(c))
+            _refresh_tree()
+
+        def _select_shown() -> None:
+            for c in visible_climbs:
+                selected_keys.add(_ckey(c))
+            _refresh_tree()
+
+        def _clear_sel() -> None:
+            selected_keys.clear()
+            _refresh_tree()
+
+        def _do_scan() -> None:
+            mode = scan_mode_var.get()
+            if "Full" in mode:
+                max_mb, max_per = 0.0, 0
+            elif "Thorough" in mode:
+                max_mb, max_per = 150.0, 140
+            else:
+                max_mb, max_per = 95.0, 55
+            try:
+                min_h = max(3.5, float(min_h_var.get()))
+            except ValueError:
+                min_h = 5.0
+            do_ver = bool(verify_var.get())
+
+            def work(_data):
+                return lc_mod.scan_world_ladder_climbs(
+                    wdir,
+                    min_climb_blocks=min_h,
+                    max_file_mb=max_mb,
+                    max_files_per_player=max_per,
+                    verify_ladder_blocks=do_ver,
+                    keep_unverified=not do_ver,
+                )
+
+            def after(found):
+                nonlocal all_climbs
+                if not win.winfo_exists():
+                    return
+                all_climbs = list(found or [])
+                selected_keys.clear()
+                for c in lc_mod.pick_balanced_highlights(all_climbs, max_per_player=2, max_total=16):
+                    selected_keys.add(_ckey(c))
+                _refresh_filters()
+                _refresh_tree()
+                if not all_climbs:
+                    messagebox.showinfo(
+                        APP_NAME,
+                        "No matching ladder climbs were found with those settings. Try lowering Min climb (e.g. 4.0) or using Thorough Scan.",
+                        parent=win,
+                    )
+
+            self._run(f"Scanning ladder climbs ({wname})…", work, after)
+
+        def _do_build() -> None:
+            picked = [c for c in all_climbs if _ckey(c) in selected_keys]
+            if not picked:
+                messagebox.showinfo(APP_NAME, "Tick at least one ladder climb in the table first.", parent=win)
+                return
+            t_str = title_var.get().strip() or f"{wname} Ladder Climb Compilation"
+            c_style = cam_by_label.get(cam_var.get(), "elevator")
+            try:
+                spd = float(spd_var.get().rstrip("x"))
+            except ValueError:
+                spd = 1.0
+            try:
+                pad = max(0.0, float(pad_var.get()))
+            except ValueError:
+                pad = 1.2
+            do_launch = bool(open_fb_var.get())
+
+            def work(_data):
+                return lc_mod.build_ladder_compilation(
+                    picked,
+                    title=t_str,
+                    camera_style=c_style,
+                    pad_before_sec=pad,
+                    pad_after_sec=pad,
+                    clip_speed=spd,
+                )
+
+            def after(res_list):
+                if not res_list:
+                    return
+                self._vid_refresh_panels()
+                lines = []
+                for r in res_list:
+                    loc = "installed in Flashback" if r.get("installed") else r.get("file", "")
+                    lines.append(
+                        f"• MC {r['mc_ver']}: {r['name']} — {r['climbs_count']} climb(s) "
+                        f"({', '.join(r['players'])}) · ~{r['est_output_sec']:.0f}s · {loc}"
+                    )
+                if do_launch and res_list[0].get("installed"):
+                    try:
+                        from . import fbpanel as _fbp, flashback as _fbm
+                        first_r = res_list[0]
+                        _fbp.write_open_request(first_r["flashback_dir"], first_r["uuid"], first_r["name"])
+                        inst = next((f["name"] for f in _fbm.flashback_folders() if os.path.normcase(f["path"]) == os.path.normcase(first_r["flashback_dir"])), None)
+                        if inst:
+                            _fbm.launch_instance(inst)
+                    except Exception:
+                        pass
+                if win.winfo_exists():
+                    messagebox.showinfo(
+                        APP_NAME,
+                        "Ladder Climb Compilation created!\n\n"
+                        + "\n".join(lines)
+                        + "\n\nOpen it in Flashback Studio — smooth ladder-tracking camera keyframes, timeline markers, and True Cuts between climbs are already applied!",
+                        parent=win,
+                    )
+
+            self._run(f"Building Ladder Compilation ({len(picked)} climbs)…", work, after)
+
+        btn_scan.configure(command=_do_scan)
+        btn_best.configure(command=_pick_best)
+        btn_all.configure(command=_select_shown)
+        btn_none.configure(command=_clear_sel)
+        btn_up.configure(command=lambda: _move_selected(-1))
+        btn_dn.configure(command=lambda: _move_selected(1))
+        btn_build.configure(command=_do_build)
+        cb_pl.bind("<<ComboboxSelected>>", lambda _e: _refresh_tree())
+        cb_ver.bind("<<ComboboxSelected>>", lambda _e: _refresh_tree())
+        tree.bind("<Button-1>", _on_tree_click)
+        tree.bind("<Double-1>", _on_tree_toggle)
+        tree.bind("<space>", lambda _e: (_on_tree_toggle(), "break")[1])
+        win.bind("<F11>", lambda _e: self._toggle_fullscreen(win))
+
+        _refresh_filters()
+        _refresh_tree()
+        self._style_toplevel(win)
+        win.deiconify()
         win.deiconify()
         win.lift()
         win.focus_force()
