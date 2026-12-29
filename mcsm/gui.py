@@ -3304,6 +3304,7 @@ class App(ttk.Frame):
         cr_fs_btn.pack(side="right", padx=(6, 0))
         win._mcsm_fs_btn = cr_fs_btn
         ttk.Button(top, text="📸 Open Discord Timeline (Pick Visually)", command=self._discord_open_timeline).pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="🏆 Server Trivia…", command=lambda: self._open_server_trivia_studio(on_credits_updated=reload_from_disk)).pack(side="right", padx=(6, 0))
         ttk.Button(top, text="↻ Reload Picks", command=lambda: reload_from_disk()).pack(side="right", padx=(6, 0))
 
         autofill_btn = ttk.Menubutton(top, text="⚡ Auto-Fill from Discord")
@@ -5480,6 +5481,651 @@ class App(ttk.Frame):
         comm_txt.bind("<FocusOut>", lambda _e: apply_inline_comment(save_disk=True))
 
         rebuild_tree([0] if items else None)
+
+    def _open_server_trivia_studio(self, *, on_credits_updated=None) -> None:
+        """Selectable Server Trivia & Lore Cards Studio for Montages & End Credits.
+
+        Lets the user scan the loaded world for Pets, Fallen Pets, Named Gear, Written Books & Signs,
+        Server Records, and Milestones — then pick by Category (e.g. Pets Only) or card-by-card,
+        preview/edit each 16:9 cinema slide, and render directly to MP4 / Montage / End Credits / Markdown.
+        """
+        from . import montage as mo
+        from . import server_trivia as st_mod
+        from PIL import ImageTk
+
+        wdir = self._vid_world_dir()
+        if not wdir or not os.path.isdir(wdir):
+            messagebox.showinfo(APP_NAME, "Load or select a world folder first so MCSM can scan its backups for Server Trivia.")
+            return
+        wname = os.path.basename(wdir.rstrip("\\/")) or "Main_world"
+
+        existing = getattr(self, "_server_trivia_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return
+            except Exception:
+                pass
+
+        deck = st_mod.load_trivia_deck(wdir, world_name=wname)
+        cards: list[dict] = list(deck.get("cards") or [])
+
+        win = tk.Toplevel(self.root)
+        self._server_trivia_win = win
+        win.title(f"Server Trivia & Lore Cards Studio — {wname}")
+        sw = max(1240, win.winfo_screenwidth())
+        sh = max(780, win.winfo_screenheight())
+        win.geometry(f"{min(1420, sw - 48)}x{min(880, sh - 72)}")
+        win.minsize(1160, 700)
+        try:
+            self._apply_theme_to_toplevel(win)
+        except Exception:
+            pass
+
+        # Top summary & action bar
+        top = ttk.Frame(win, padding=(10, 8, 10, 4))
+        top.pack(fill="x")
+        summary_var = tk.StringVar(value="Scanning or loading Server Trivia deck…")
+        ttk.Label(top, textvariable=summary_var, font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+        fs_btn = ttk.Button(top, text="⛶ Fullscreen (F11)", command=lambda: self._toggle_fullscreen(win))
+        fs_btn.pack(side="right", padx=(6, 0))
+        win._mcsm_fs_btn = fs_btn
+        scan_btn = ttk.Button(top, text="↻ Scan World Now", command=lambda: do_scan_world())
+        scan_btn.pack(side="right", padx=(6, 0))
+
+        # 1. Category Selector Strip (e.g. pick ONLY Pets, or mix any categories!)
+        cat_frm = ttk.LabelFrame(
+            win,
+            text="1. Pick Which Trivia Categories Go Into Your Final Video (check/uncheck any category, or pick card-by-card below)",
+            padding=(8, 6),
+        )
+        cat_frm.pack(fill="x", padx=10, pady=(2, 6))
+
+        cat_row1 = ttk.Frame(cat_frm)
+        cat_row1.pack(fill="x")
+        cat_vars: dict[str, tk.BooleanVar] = {}
+        cat_chk_widgets: dict[str, ttk.Checkbutton] = {}
+        saved_cats = deck.get("categories_enabled") or {}
+        for ck, ic, lbl, _col, _desc in st_mod.TRIVIA_CATEGORIES:
+            v = tk.BooleanVar(value=bool(saved_cats.get(ck, True)))
+            cat_vars[ck] = v
+            cb = ttk.Checkbutton(
+                cat_row1,
+                text=f"{ic} {lbl}",
+                variable=v,
+                command=lambda k=ck: on_toggle_category(k),
+            )
+            cb.pack(side="left", padx=(0, 12))
+            cat_chk_widgets[ck] = cb
+
+        cat_row2 = ttk.Frame(cat_frm)
+        cat_row2.pack(fill="x", pady=(5, 0))
+        ttk.Label(cat_row2, text="Quick picks:", foreground="gray", font=("Segoe UI", 8)).pack(side="left", padx=(0, 6))
+        ttk.Button(cat_row2, text="🐾 Pets Only", command=lambda: apply_category_preset({"pets"})).pack(side="left", padx=(0, 4))
+        ttk.Button(cat_row2, text="🐾 Pets + Memorial", command=lambda: apply_category_preset({"pets", "fallen_pets"})).pack(side="left", padx=(0, 4))
+        ttk.Button(cat_row2, text="🏆 Records + Milestones", command=lambda: apply_category_preset({"records", "milestones"})).pack(side="left", padx=(0, 4))
+        ttk.Button(cat_row2, text="📜 Lore + Gear + Books", command=lambda: apply_category_preset({"named_gear", "books_signs", "milestones"})).pack(side="left", padx=(0, 8))
+        ttk.Button(cat_row2, text="All Categories", command=lambda: apply_category_preset({k for k, *_ in st_mod.TRIVIA_CATEGORIES})).pack(side="left", padx=(0, 4))
+        ttk.Button(cat_row2, text="None", command=lambda: apply_category_preset(set())).pack(side="left")
+
+        # Main split: Left = Cards checklist table, Right = Live 16:9 Cinema Preview + Editor + Render Controls
+        paned = ttk.Panedwindow(win, orient="horizontal")
+        paned.pack(fill="both", expand=True, padx=10, pady=(2, 6))
+        left = ttk.Frame(paned)
+        right = ttk.Frame(paned)
+        paned.add(left, weight=5)
+        paned.add(right, weight=6)
+        try:
+            paned.pane(left, minsize=460)
+            paned.pane(right, minsize=520)
+        except Exception:
+            pass
+
+        # Left: Cards Table
+        list_frm = ttk.LabelFrame(left, text="2. Trivia Cards in Video Order (click ☑ or Space to include/exclude individual cards)", padding=(6, 6))
+        list_frm.pack(fill="both", expand=True)
+        cols = ("use", "cat", "title", "hold")
+        tree = ttk.Treeview(list_frm, columns=cols, show="headings", selectmode="browse", height=16)
+        for cid, hdr, w_col, stretch in (
+            ("use", "Use", 44, False),
+            ("cat", "Category", 148, False),
+            ("title", "Trivia Card Title", 260, True),
+            ("hold", "Hold", 52, False),
+        ):
+            tree.heading(cid, text=hdr)
+            tree.column(cid, width=w_col, stretch=stretch, anchor="center" if cid in ("use", "hold") else "w")
+        ysb = ttk.Scrollbar(list_frm, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ysb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+
+        lbtns = ttk.Frame(left)
+        lbtns.pack(fill="x", pady=(6, 0))
+        ttk.Button(lbtns, text="Toggle ☑", command=lambda: toggle_selected_card()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="▲", width=3, command=lambda: move_selected(-1)).pack(side="left", padx=(0, 2))
+        ttk.Button(lbtns, text="▼", width=3, command=lambda: move_selected(1)).pack(side="left", padx=(0, 8))
+        ttk.Button(lbtns, text="+ Custom Card", command=lambda: add_custom_card()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="Delete Card", command=lambda: delete_selected_card()).pack(side="left", padx=(0, 4))
+        ttk.Button(lbtns, text="Save Picks", command=lambda: save_deck(notify=True)).pack(side="right")
+
+        # Right Top: Live Cinema Preview
+        prev_frm = ttk.LabelFrame(right, text="3. Live 16:9 Cinema Card Preview (click preview to zoom full-size)", padding=(6, 6))
+        prev_frm.pack(fill="x")
+        prev_lbl = tk.Label(prev_frm, bg="#080a0f", cursor="hand2", text="Select a trivia card to preview", fg="#9aa6bf")
+        prev_lbl.pack(fill="x", expand=True)
+        prev_state: dict[str, object] = {"tk_img": None, "pil_img": None, "card_idx": -1}
+
+        def _zoom_preview(_e=None) -> None:
+            im_full = prev_state.get("pil_img")
+            if im_full is None:
+                return
+            idx_c = int(prev_state.get("card_idx") or -1)
+            ttl = cards[idx_c].get("title", "Server Trivia Card") if 0 <= idx_c < len(cards) else "Server Trivia Card"
+            self._open_zoomable_image(im_full, title=f"Server Trivia Preview — {ttl}")
+
+        prev_lbl.bind("<Button-1>", _zoom_preview)
+
+        # Right Middle: Inline Card Editor
+        ed_frm = ttk.LabelFrame(right, text="Edit Selected Card (customize wording, category or hold time)", padding=(6, 6))
+        ed_frm.pack(fill="both", expand=True, pady=(6, 0))
+        ed_frm.columnconfigure(1, weight=1)
+        ed_frm.columnconfigure(3, weight=1)
+
+        cat_display_list = [f"{ic} {lbl}" for _k, ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES]
+        cat_disp_to_key = {f"{ic} {lbl}": k for k, ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES}
+        cat_key_to_disp = {k: f"{ic} {lbl}" for k, ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES}
+
+        v_cat = tk.StringVar(value=cat_display_list[0])
+        v_hold = tk.StringVar(value="6.0")
+        v_kicker = tk.StringVar()
+        v_title = tk.StringVar()
+        v_sub = tk.StringVar()
+        v_foot = tk.StringVar()
+
+        ttk.Label(ed_frm, text="Category:").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Combobox(ed_frm, textvariable=v_cat, values=cat_display_list, state="readonly", width=22).grid(row=0, column=1, sticky="ew", padx=(4, 8), pady=2)
+        ttk.Label(ed_frm, text="Hold (s):").grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Entry(ed_frm, textvariable=v_hold, width=7).grid(row=0, column=3, sticky="w", padx=(4, 0), pady=2)
+
+        ttk.Label(ed_frm, text="Kicker:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(ed_frm, textvariable=v_kicker).grid(row=1, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(ed_frm, text="Title:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Entry(ed_frm, textvariable=v_title).grid(row=2, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(ed_frm, text="Subtitle:").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(ed_frm, textvariable=v_sub).grid(row=3, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(ed_frm, text="Lines:").grid(row=4, column=0, sticky="nw", pady=2)
+        lines_txt = tk.Text(ed_frm, height=5, wrap="word", font=("Segoe UI", 9))
+        lines_txt.grid(row=4, column=1, columnspan=3, sticky="nsew", padx=(4, 0), pady=2)
+        ed_frm.rowconfigure(4, weight=1)
+
+        ed_bot = ttk.Frame(ed_frm)
+        ed_bot.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        ttk.Label(ed_bot, text="Footer:").pack(side="left")
+        ttk.Entry(ed_bot, textvariable=v_foot, width=28).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        ttk.Button(ed_bot, text="Apply Card Edits", command=lambda: apply_card_edits()).pack(side="right")
+
+        # Right Bottom: Style, Music & Output Path
+        opt_frm = ttk.LabelFrame(right, text="4. Style, Optional Music & Output MP4", padding=(6, 6))
+        opt_frm.pack(fill="x", pady=(6, 0))
+        opt_frm.columnconfigure(1, weight=1)
+
+        theme_labels = [lbl for _k, lbl in st_mod.CARD_THEMES]
+        theme_lbl_to_key = {lbl: k for k, lbl in st_mod.CARD_THEMES}
+        theme_key_to_lbl = {k: lbl for k, lbl in st_mod.CARD_THEMES}
+
+        v_theme = tk.StringVar(value=theme_key_to_lbl.get(str(deck.get("theme") or "cinema"), theme_labels[0]))
+        v_fps = tk.StringVar(value=str(int(deck.get("fps") or 30)))
+        v_fade = tk.StringVar(value=str(float(deck.get("fade_sec") or 0.75)))
+        v_gap = tk.StringVar(value=str(float(deck.get("gap_sec") or 0.25)))
+        v_music = tk.StringVar(value=str(deck.get("music_path") or ""))
+        v_norm = tk.BooleanVar(value=bool(deck.get("normalize_audio", True)))
+
+        def_out_dir = mo.project_clips_folder(self.mon_current) if getattr(self, "mon_current", None) else mo.default_videos_dir()
+        v_out = tk.StringVar(value=os.path.join(def_out_dir, f"Server Trivia - {wname}.mp4"))
+
+        r_st = ttk.Frame(opt_frm)
+        r_st.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
+        ttk.Label(r_st, text="Theme:").pack(side="left")
+        cb_theme = ttk.Combobox(r_st, textvariable=v_theme, values=theme_labels, state="readonly", width=28)
+        cb_theme.pack(side="left", padx=(4, 10))
+        ttk.Label(r_st, text="FPS:").pack(side="left")
+        ttk.Combobox(r_st, textvariable=v_fps, values=["30", "60"], state="readonly", width=5).pack(side="left", padx=(3, 8))
+        ttk.Label(r_st, text="Fade (s):").pack(side="left")
+        ttk.Entry(r_st, textvariable=v_fade, width=5).pack(side="left", padx=(3, 8))
+        ttk.Label(r_st, text="Gap (s):").pack(side="left")
+        ttk.Entry(r_st, textvariable=v_gap, width=5).pack(side="left", padx=(3, 0))
+
+        ttk.Label(opt_frm, text="Music (optional):").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(opt_frm, textvariable=v_music).grid(row=1, column=1, sticky="ew", padx=(4, 4), pady=2)
+        m_btns = ttk.Frame(opt_frm)
+        m_btns.grid(row=1, column=2, sticky="e", pady=2)
+        ttk.Button(m_btns, text="Browse…", command=lambda: pick_music()).pack(side="left", padx=(0, 3))
+        ttk.Button(m_btns, text="Clear", command=lambda: v_music.set("")).pack(side="left", padx=(0, 4))
+        ttk.Checkbutton(m_btns, text="-14 LUFS", variable=v_norm).pack(side="left")
+
+        ttk.Label(opt_frm, text="Output MP4:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Entry(opt_frm, textvariable=v_out).grid(row=2, column=1, sticky="ew", padx=(4, 4), pady=2)
+        ttk.Button(opt_frm, text="Save As…", command=lambda: pick_out_mp4()).grid(row=2, column=2, sticky="e", pady=2)
+
+        # Bottom Action Bar
+        bot = ttk.Frame(win, padding=(10, 4, 10, 10))
+        bot.pack(fill="x")
+        ttk.Button(bot, text="📄 Export Selected as Markdown (.md)", command=lambda: do_export_md()).pack(side="left")
+        ttk.Button(bot, text="+ Send Selected to End Credits", command=lambda: do_send_to_credits()).pack(side="right", padx=(6, 0))
+        ttk.Button(bot, text="+ Render & Add to Montage", command=lambda: do_render_mp4(add_to_montage=True)).pack(side="right", padx=(6, 0))
+        ttk.Button(bot, text="🎬 Render Selected Trivia MP4", command=lambda: do_render_mp4(add_to_montage=False)).pack(side="right")
+
+        # ── Helpers & Live Wiring ─────────────────────────────────────────
+        def current_theme_key() -> str:
+            return theme_lbl_to_key.get(v_theme.get(), "cinema")
+
+        def collect_deck() -> dict:
+            try:
+                fade_f = max(0.15, min(2.0, float(v_fade.get().strip() or 0.75)))
+            except ValueError:
+                fade_f = 0.75
+            try:
+                gap_f = max(0.0, min(2.0, float(v_gap.get().strip() or 0.25)))
+            except ValueError:
+                gap_f = 0.25
+            try:
+                fps_i = int(v_fps.get().strip() or 30)
+            except ValueError:
+                fps_i = 30
+            return {
+                "version": 1,
+                "world_name": wname,
+                "theme": current_theme_key(),
+                "fps": fps_i,
+                "fade_sec": fade_f,
+                "gap_sec": gap_f,
+                "music_path": v_music.get().strip(),
+                "music_start_sec": 0.0,
+                "normalize_audio": bool(v_norm.get()),
+                "categories_enabled": {k: bool(var.get()) for k, var in cat_vars.items()},
+                "cards": cards,
+            }
+
+        def save_deck(notify: bool = False) -> None:
+            try:
+                st_mod.save_trivia_deck(wdir, collect_deck())
+                if notify:
+                    en_n = sum(1 for c in cards if c.get("enabled", True))
+                    messagebox.showinfo(APP_NAME, f"Saved {en_n} selected trivia card(s) out of {len(cards)} total!", parent=win)
+            except Exception as exc:
+                if notify:
+                    messagebox.showerror(APP_NAME, str(exc), parent=win)
+
+        def selected_idx() -> int:
+            sel = tree.selection()
+            if not sel:
+                return -1
+            try:
+                return int(sel[0])
+            except ValueError:
+                return -1
+
+        def refresh_summary_and_counts() -> None:
+            counts_all: dict[str, int] = {k: 0 for k, *_ in st_mod.TRIVIA_CATEGORIES}
+            counts_en: dict[str, int] = {k: 0 for k, *_ in st_mod.TRIVIA_CATEGORIES}
+            try:
+                fade_f = max(0.15, float(v_fade.get().strip() or 0.75))
+                gap_f = max(0.0, float(v_gap.get().strip() or 0.25))
+            except ValueError:
+                fade_f, gap_f = 0.75, 0.25
+            tot_sec = 0.0
+            en_cards = 0
+            for c in cards:
+                ck = str(c.get("category") or "milestones")
+                counts_all[ck] = counts_all.get(ck, 0) + 1
+                if c.get("enabled", True):
+                    counts_en[ck] = counts_en.get(ck, 0) + 1
+                    en_cards += 1
+                    tot_sec += fade_f * 2.0 + float(c.get("hold_sec") or 5.5) + gap_f
+
+            for ck, ic, lbl, _col, _desc in st_mod.TRIVIA_CATEGORIES:
+                n_all = counts_all.get(ck, 0)
+                n_en = counts_en.get(ck, 0)
+                cat_chk_widgets[ck].configure(text=f"{ic} {lbl} ({n_en}/{n_all})")
+                # Sync checkbox visual state with whether any card in category is enabled
+                if n_all > 0:
+                    cat_vars[ck].set(n_en > 0)
+
+            mm, ss = divmod(int(round(tot_sec)), 60)
+            active_cats = [lbl for k, _ic, lbl, _c, _d in st_mod.TRIVIA_CATEGORIES if counts_en.get(k, 0) > 0]
+            cat_str = ", ".join(active_cats) if active_cats else "None selected"
+            summary_var.set(
+                f"{en_cards} of {len(cards)} card(s) selected · ~{mm}:{ss:02d} video · Categories: {cat_str}"
+            )
+
+        def render_preview_for(idx: int) -> None:
+            if not (0 <= idx < len(cards)):
+                prev_lbl.configure(image="", text="Select a trivia card on the left to preview")
+                prev_state["tk_img"] = None
+                prev_state["pil_img"] = None
+                prev_state["card_idx"] = -1
+                return
+            c = cards[idx]
+            try:
+                im_full = st_mod.render_trivia_card_image(c, width=1280, height=720, theme=current_theme_key())
+                im_sm = im_full.resize((520, 292), im_full.Resampling.LANCZOS if hasattr(im_full, "Resampling") else 1)
+                tk_im = ImageTk.PhotoImage(im_sm)
+                prev_lbl.configure(image=tk_im, text="")
+                prev_state["tk_img"] = tk_im
+                prev_state["pil_img"] = im_full
+                prev_state["card_idx"] = idx
+            except Exception as exc:
+                prev_lbl.configure(image="", text=f"Preview error: {exc}")
+
+        def load_editor_for(idx: int) -> None:
+            if not (0 <= idx < len(cards)):
+                return
+            c = cards[idx]
+            v_cat.set(cat_key_to_disp.get(str(c.get("category") or "milestones"), cat_display_list[0]))
+            v_hold.set(f"{float(c.get('hold_sec') or 5.5):.1f}")
+            v_kicker.set(str(c.get("kicker") or ""))
+            v_title.set(str(c.get("title") or ""))
+            v_sub.set(str(c.get("subtitle") or ""))
+            v_foot.set(str(c.get("footer") or ""))
+            lines_txt.delete("1.0", "end")
+            lines_txt.insert("1.0", "\n".join(str(x) for x in (c.get("lines") or [])))
+            render_preview_for(idx)
+
+        def rebuild_tree(select_idx: int | None = None) -> None:
+            tree.delete(*tree.get_children())
+            for i, c in enumerate(cards):
+                ck = str(c.get("category") or "milestones")
+                ic, lbl, _col, _desc = st_mod.CATEGORY_META.get(ck, ("•", ck, "#7289da", ""))
+                chk = "☑" if c.get("enabled", True) else "☐"
+                tree.insert("", "end", iid=str(i), values=(
+                    chk,
+                    f"{ic} {lbl}",
+                    str(c.get("title") or "Untitled"),
+                    f"{float(c.get('hold_sec') or 5.5):.1f}s",
+                ))
+            refresh_summary_and_counts()
+            if cards:
+                tgt = 0 if select_idx is None else max(0, min(len(cards) - 1, select_idx))
+                tree.selection_set(str(tgt))
+                tree.see(str(tgt))
+                load_editor_for(tgt)
+            else:
+                render_preview_for(-1)
+
+        def on_toggle_category(cat_key: str) -> None:
+            want = bool(cat_vars[cat_key].get())
+            for c in cards:
+                if str(c.get("category") or "") == cat_key:
+                    c["enabled"] = want
+            cur_i = selected_idx()
+            save_deck()
+            rebuild_tree(cur_i if cur_i >= 0 else 0)
+
+        def apply_category_preset(wanted_cats: set[str]) -> None:
+            for ck, var in cat_vars.items():
+                var.set(ck in wanted_cats)
+            for c in cards:
+                c["enabled"] = str(c.get("category") or "") in wanted_cats
+            cur_i = selected_idx()
+            # Jump to first enabled card so preview shows what's selected!
+            first_en = next((i for i, c in enumerate(cards) if c.get("enabled", True)), cur_i if cur_i >= 0 else 0)
+            save_deck()
+            rebuild_tree(first_en)
+
+        def toggle_selected_card(idx_override: int | None = None) -> None:
+            idx = selected_idx() if idx_override is None else idx_override
+            if not (0 <= idx < len(cards)):
+                return
+            cards[idx]["enabled"] = not bool(cards[idx].get("enabled", True))
+            save_deck()
+            rebuild_tree(idx)
+
+        def on_tree_click(ev) -> None:
+            col = tree.identify_column(ev.x)
+            row = tree.identify_row(ev.y)
+            if col == "#1" and row:
+                try:
+                    toggle_selected_card(int(row))
+                    return "break"
+                except ValueError:
+                    pass
+
+        def move_selected(delta: int) -> None:
+            idx = selected_idx()
+            nxt = idx + delta
+            if not (0 <= idx < len(cards) and 0 <= nxt < len(cards)):
+                return
+            cards[idx], cards[nxt] = cards[nxt], cards[idx]
+            save_deck()
+            rebuild_tree(nxt)
+
+        def add_custom_card() -> None:
+            new_c = {
+                "id": f"custom_{int(time.time())}",
+                "category": "milestones",
+                "enabled": True,
+                "custom": True,
+                "edited": True,
+                "kicker": "CUSTOM SERVER TRIVIA",
+                "title": "Custom Trivia Card",
+                "subtitle": f"Fun facts from {wname}",
+                "lines": ["Highlight: Edit these lines on the right and click Apply Card Edits!"],
+                "footer": f"{wname}  ·  Server Trivia",
+                "hold_sec": 5.5,
+            }
+            cards.append(new_c)
+            save_deck()
+            rebuild_tree(len(cards) - 1)
+
+        def delete_selected_card() -> None:
+            idx = selected_idx()
+            if not (0 <= idx < len(cards)):
+                return
+            cards.pop(idx)
+            save_deck()
+            rebuild_tree(min(idx, max(0, len(cards) - 1)))
+
+        def apply_card_edits() -> None:
+            idx = selected_idx()
+            if not (0 <= idx < len(cards)):
+                return
+            c = cards[idx]
+            c["category"] = cat_disp_to_key.get(v_cat.get(), str(c.get("category") or "milestones"))
+            try:
+                c["hold_sec"] = max(2.0, min(20.0, float(v_hold.get().strip() or 5.5)))
+            except ValueError:
+                pass
+            c["kicker"] = v_kicker.get().strip()
+            c["title"] = v_title.get().strip() or "Server Trivia"
+            c["subtitle"] = v_sub.get().strip()
+            c["footer"] = v_foot.get().strip()
+            c["lines"] = [ln.strip() for ln in lines_txt.get("1.0", "end").splitlines() if ln.strip()]
+            c["edited"] = True
+            save_deck()
+            rebuild_tree(idx)
+
+        def pick_music() -> None:
+            p = filedialog.askopenfilename(
+                parent=win,
+                title="Choose Optional Background Music for Server Trivia MP4",
+                filetypes=[("Audio", "*.mp3 *.ogg *.wav *.m4a *.flac"), ("All files", "*.*")],
+            )
+            if p:
+                v_music.set(p)
+                save_deck()
+
+        def pick_out_mp4() -> None:
+            p = filedialog.asksaveasfilename(
+                parent=win,
+                title="Save Server Trivia Video As",
+                defaultextension=".mp4",
+                initialfile=os.path.basename(v_out.get() or f"Server Trivia - {wname}.mp4"),
+                initialdir=os.path.dirname(v_out.get()) if os.path.isdir(os.path.dirname(v_out.get())) else mo.default_videos_dir(),
+                filetypes=[("MP4 Video", "*.mp4")],
+            )
+            if p:
+                v_out.set(p)
+
+        def do_scan_world() -> None:
+            scan_btn.configure(state="disabled")
+            summary_var.set("Scanning world backups, pets, books, signs, named gear & stats…")
+            cur_deck = collect_deck()
+
+            def work():
+                return st_mod.scan_world_trivia(wdir, data=getattr(self, "data", None))
+
+            def after(res, err):
+                try:
+                    if not win.winfo_exists():
+                        return
+                except Exception:
+                    return
+                scan_btn.configure(state="normal")
+                if err:
+                    messagebox.showerror(APP_NAME, f"Server Trivia scan failed:\n{err}", parent=win)
+                    refresh_summary_and_counts()
+                    return
+                merged = st_mod.merge_scanned_cards(cur_deck, res.get("cards") or [])
+                cards[:] = merged.get("cards") or []
+                st_mod.save_trivia_deck(wdir, {**cur_deck, "cards": cards})
+                rebuild_tree(0 if cards else None)
+
+            self._run(f"Scanning Server Trivia ({wname})…", work, after)
+
+        def do_render_mp4(add_to_montage: bool = False) -> None:
+            save_deck()
+            cur = collect_deck()
+            en_cards = [c for c in cards if c.get("enabled", True)]
+            if not en_cards:
+                messagebox.showinfo(APP_NAME, "Check at least one trivia category or card first!", parent=win)
+                return
+            out_path = v_out.get().strip()
+            if not out_path:
+                pick_out_mp4()
+                out_path = v_out.get().strip()
+                if not out_path:
+                    return
+
+            def work():
+                return st_mod.render_trivia_video(
+                    cards,
+                    out_path,
+                    width=1920,
+                    height=1080,
+                    fps=cur["fps"],
+                    fade_sec=cur["fade_sec"],
+                    gap_sec=cur["gap_sec"],
+                    theme=cur["theme"],
+                    music_path=cur["music_path"],
+                    normalize_audio=cur["normalize_audio"],
+                )
+
+            def after(res, err):
+                if err:
+                    messagebox.showerror(APP_NAME, f"Trivia render failed:\n{err}", parent=win)
+                    return
+                extra_msg = ""
+                if add_to_montage and getattr(self, "mon_current", None):
+                    try:
+                        en_cats = sorted({
+                            st_mod.CATEGORY_META.get(str(c.get("category") or ""), ("", "Trivia", "", ""))[1]
+                            for c in en_cards
+                        })
+                        lbl_tag = en_cats[0] if len(en_cats) == 1 else f"{len(en_cats)} categories"
+                        self.mon_current["clips"].append(mo.new_clip(
+                            title=f"Server Trivia — {lbl_tag} ({res['cards']} cards)",
+                            video_path=res["out_path"],
+                            game_volume=1.0 if cur["music_path"] else 0.0,
+                            transition=self.mon_current.get("default_transition", "fade"),
+                        ))
+                        mo.save_project(self.mon_current)
+                        self._mon_render_tables()
+                        extra_msg = f"\n\nAdded directly to Montage project '{self.mon_current['name']}'!"
+                    except Exception as exc:
+                        extra_msg = f"\n\n(Could not auto-add to Montage: {exc})"
+                if messagebox.askyesno(
+                    APP_NAME,
+                    f"Server Trivia MP4 rendered!\n\n"
+                    f"File: {res['out_path']}\n"
+                    f"Cards: {res['cards']} · Length: {res['duration_sec']:.1f}s · Size: {res['size_mb']:.1f} MB"
+                    f"{extra_msg}\n\nOpen the video now?",
+                    parent=win,
+                ):
+                    try:
+                        os.startfile(res["out_path"])
+                    except Exception:
+                        pass
+
+            self._run(f"Rendering Server Trivia ({len(en_cards)} cards)…", work, after)
+
+        def do_send_to_credits() -> None:
+            save_deck()
+            en_cards = [c for c in cards if c.get("enabled", True)]
+            if not en_cards:
+                messagebox.showinfo(APP_NAME, "Check at least one trivia category or card first!", parent=win)
+                return
+
+            def work():
+                return st_mod.export_trivia_cards_to_credits(wdir, cards, theme=current_theme_key())
+
+            def after(res, err):
+                if err:
+                    messagebox.showerror(APP_NAME, f"Failed to send to End Credits:\n{err}", parent=win)
+                    return
+                if callable(on_credits_updated):
+                    try:
+                        on_credits_updated()
+                    except Exception:
+                        pass
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"Sent {res['total_exported']} selected Server Trivia card(s) to End Credits!\n"
+                    f"(+{res['added']} added, {res['updated']} updated — your existing Discord picks were kept untouched.)",
+                    parent=win,
+                )
+
+            self._run(f"Exporting {len(en_cards)} Trivia Cards to End Credits…", work, after)
+
+        def do_export_md() -> None:
+            en_cards = [c for c in cards if c.get("enabled", True)]
+            if not en_cards:
+                messagebox.showinfo(APP_NAME, "Check at least one trivia category or card first!", parent=win)
+                return
+            p = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export Selected Server Trivia as Markdown",
+                defaultextension=".md",
+                initialfile=f"Server_Trivia_{wname}.md",
+                initialdir=wdir,
+                filetypes=[("Markdown", "*.md")],
+            )
+            if not p:
+                return
+            try:
+                out_md = st_mod.export_trivia_markdown(wdir, cards, out_md=p, only_enabled=True)
+                messagebox.showinfo(APP_NAME, f"Exported {len(en_cards)} selected trivia card(s) to:\n{out_md}", parent=win)
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, str(exc), parent=win)
+
+        tree.bind("<<TreeviewSelect>>", lambda _e: load_editor_for(selected_idx()))
+        tree.bind("<Button-1>", on_tree_click)
+        tree.bind("<space>", lambda _e: (toggle_selected_card(), "break")[1])
+        tree.bind("<Double-1>", lambda _e: toggle_selected_card())
+        cb_theme.bind("<<ComboboxSelected>>", lambda _e: (save_deck(), render_preview_for(selected_idx())))
+        win.bind("<F11>", lambda _e: self._toggle_fullscreen(win))
+        win.protocol("WM_DELETE_WINDOW", lambda: (save_deck(), win.destroy()))
+
+        if cards:
+            rebuild_tree(0)
+        else:
+            # First time opening for this world — auto-scan immediately!
+            rebuild_tree(None)
+            win.after(120, do_scan_world)
 
     def _vid_join(self) -> None:
         """Join videos (a timelapse's parts, highlight clips) into one, with a transition at each cut and a song
@@ -17350,6 +17996,7 @@ class App(ttk.Frame):
         ttk.Button(act, text="+ From Moments…", command=self._mp_add_from_moments).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ From Discord…", command=self._mp_add_from_discord).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="🎬 Timeline Picker…", command=self._open_credits_montage_studio).pack(side="left", padx=(0, 3))
+        ttk.Button(act, text="🏆 Server Trivia…", command=self._open_server_trivia_studio).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="+ Custom Shot / Pan…", command=self._mp_add_custom_shot).pack(side="left", padx=(0, 6))
         ttk.Button(act, text="Edit Shot…", command=self._mp_edit_shot).pack(side="left", padx=(0, 3))
         ttk.Button(act, text="🎵 Pick / Suggest Song…", command=self._mp_pick_song).pack(side="left", padx=(0, 3))
@@ -20501,6 +21148,7 @@ class App(ttk.Frame):
         ttk.Button(cact, text="Import Kept Highlights…", command=self._mon_import_highlights).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Import Safe Copies", command=self._mon_import_copies).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="+ Add exported .mp4(s)…", command=self._mon_add_videos).pack(side="left", padx=(0, 4))
+        ttk.Button(cact, text="🏆 Server Trivia…", command=self._open_server_trivia_studio).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Import folder…", command=self._mon_import_folder).pack(side="left", padx=(0, 8))
         ttk.Button(cact, text="Link .mp4…", command=self._mon_link_video).pack(side="left", padx=(0, 4))
         ttk.Button(cact, text="Make Safe Copy", command=self._mon_make_copy).pack(side="left", padx=(0, 4))
