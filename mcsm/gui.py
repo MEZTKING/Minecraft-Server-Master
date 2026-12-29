@@ -5629,7 +5629,11 @@ class App(ttk.Frame):
             im_full = prev_state.get("pil_img")
             if im_full is None:
                 return
-            self._open_zoomable_image(im_full, title=f"Movie Preview — {prev_state.get('label') or 'Server Trivia'}")
+            self._open_zoomable_image(
+                f"Movie Preview — {prev_state.get('label') or 'Server Trivia'}",
+                im_full,
+                parent=win,
+            )
 
         prev_lbl.bind("<Button-1>", _zoom_preview)
 
@@ -9296,7 +9300,11 @@ class App(ttk.Frame):
                         _refresh_details_panel(_cur_build())
                         _draw_blueprint(_cur_build())
 
-                win.after(0, _apply)
+                try:
+                    if win.winfo_exists():
+                        win.after(0, _apply)
+                except Exception:
+                    pass
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -9512,7 +9520,11 @@ class App(ttk.Frame):
                     elif _cur_build()["id"] == bid and state["cv_view"] in ("3d", "side"):
                         _draw_blueprint(_cur_build())
 
-                win.after(0, _ap)
+                try:
+                    if win.winfo_exists():
+                        win.after(0, _ap)
+                except Exception:
+                    pass
 
             threading.Thread(target=_wk, daemon=True).start()
             return None
@@ -9930,7 +9942,11 @@ class App(ttk.Frame):
                             state["t3d_cache"][b_work["id"]] = res
                         _redraw_both()
 
-                    bw.after(0, _set)
+                    try:
+                        if bw.winfo_exists():
+                            bw.after(0, _set)
+                    except Exception:
+                        pass
 
                 threading.Thread(target=_load_t3d, daemon=True).start()
             bw.after(30, _redraw_both)
@@ -22621,7 +22637,7 @@ class App(ttk.Frame):
         if not mk:
             messagebox.showinfo(APP_NAME, "Select a marker first.")
             return
-        plan = getattr(self, "_mp_plan", None)
+        plan = getattr(self, "mp_current", None)
         if not isinstance(plan, dict):
             messagebox.showinfo(APP_NAME, "Open or create a Master Plan in the 'Master Plan' tab first.")
             return
@@ -22629,8 +22645,8 @@ class App(ttk.Frame):
             "Highlight": "Epic", "Funny": "Chaotic", "Build": "Peaceful",
             "Fight": "Hype", "Story": "Emotional", "Music": "Adventure",
         }
-        if hasattr(self, "_undo_push_mp"):
-            self._undo_push_mp("Add marker to Master Plan")
+        if hasattr(self, "_mp_sync_undo_snapshot"):
+            self._mp_sync_undo_snapshot("Add marker to Master Plan")
         shot = mp_mod.make_item(
             kind="existing",
             title=f"{mk.get('title')} ({mk.get('time_str')})",
@@ -22646,8 +22662,8 @@ class App(ttk.Frame):
         )
         plan.setdefault("items", []).append(shot)
         mp_mod.save_plan(plan)
-        if hasattr(self, "_mp_refresh_ui"):
-            self._mp_refresh_ui()
+        if hasattr(self, "_mp_render"):
+            self._mp_render()
         self.mk_detail_var.set(f"Added marker '{mk.get('title')}' to Master Plan '{plan.get('name', 'Active Plan')}'!")
 
     def _mk_export(self) -> None:
