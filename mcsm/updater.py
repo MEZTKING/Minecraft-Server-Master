@@ -75,14 +75,31 @@ def current() -> dict:
         number = int(BUILD.get("number") or 0)
     except ValueError:
         number = 0
-    return {"version": __version__, "number": number, "installed": bool(BUILD)}
+    return {
+        "version": __version__,
+        "number": number,
+        "installed": bool(BUILD),
+        "commit": str(BUILD.get("commit") or ""),
+        "date": str(BUILD.get("date") or ""),
+    }
 
 
 def is_newer(candidate: dict, cur: dict | None = None) -> bool:
     cur = cur or current()
-    a = (_vtuple(candidate.get("version", "")), int(candidate.get("number") or 0))
-    b = (_vtuple(cur["version"]), int(cur.get("number") or 0))
-    return a > b
+    cand_v, cur_v = _vtuple(candidate.get("version", "")), _vtuple(cur["version"])
+    if cand_v != cur_v:
+        return cand_v > cur_v
+    cand_commit = str(candidate.get("commit") or "").strip().lower()
+    cur_commit = str(cur.get("commit") or "").strip().lower()
+    if cand_commit and cur_commit and (cand_commit.startswith(cur_commit) or cur_commit.startswith(cand_commit)):
+        return False
+    cand_n, cur_n = int(candidate.get("number") or 0), int(cur.get("number") or 0)
+    if cur_n == 0:
+        cand_d = str(candidate.get("date") or "").strip()
+        cur_d = str(cur.get("date") or "").strip()
+        if cand_d and cur_d and cand_d < cur_d:
+            return False
+    return cand_n > cur_n
 
 
 def _get(url: str, timeout: float = 15) -> bytes:
@@ -103,7 +120,7 @@ def check(which: str | None = None, timeout: float = 15) -> dict | None:
         return {"channel": "test", "version": str(info.get("version", "")), "number": int(info.get("number") or 0),
                 "url": TEST_FILE_URL.format(file=info["file"]), "sha256": str(info.get("sha256", "")).lower(),
                 "size": int(info.get("size") or 0), "notes": str(info.get("notes", "")), "file": info["file"],
-                "commit": str(info.get("commit", ""))}
+                "commit": str(info.get("commit", "")), "date": str(info.get("date", ""))}
     rel = json.loads(_get(STABLE_API, timeout))
     asset = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).lower().endswith(".exe")), None)
     if not asset:

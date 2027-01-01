@@ -1347,7 +1347,10 @@ class TestPosesAndMobs(unittest.TestCase):
         js = open(os.path.join(os.path.dirname(cli.__file__), "assets", "web", "map3d.js"), encoding="utf-8").read()
         self.assertIn("Math.floor(buf.byteLength / 20)", js)
         gui = open(os.path.join(os.path.dirname(cli.__file__), "gui.py"), encoding="utf-8").read()
-        self.assertIn("finally:\n            self.after(100, self._poll)", gui)
+        poll_idx = gui.index("def _poll(self)")
+        poll_body = gui[poll_idx:gui.index("\n    def _run(", poll_idx)]
+        self.assertIn("finally:", poll_body)
+        self.assertGreater(poll_body.index("self.after(100, self._poll)"), poll_body.index("finally:"))
 
     def test_audit_round6_fixes(self):
         """Round 6: one safe writer, parts read one way, the newest readable game's jar, the Ledger reopened."""
@@ -3503,6 +3506,10 @@ class TestUpdater(unittest.TestCase):
         self.assertFalse(updater.is_newer({"version": "0.2.0", "number": 37}, cur))
         self.assertTrue(updater.is_newer({"version": "0.3.0", "number": 0}, cur))
         self.assertFalse(updater.is_newer({"version": "0.1.9", "number": 99}, cur))
+        local = {"version": "0.2.0", "number": 0, "commit": "d682b48", "date": "2026-12-29"}
+        self.assertFalse(updater.is_newer({"version": "0.2.0", "number": 291, "commit": "3e4a262", "date": "2026-12-16"}, local))
+        self.assertFalse(updater.is_newer({"version": "0.2.0", "number": 370, "commit": "d682b48", "date": "2027-01-01"}, local))
+        self.assertTrue(updater.is_newer({"version": "0.2.0", "number": 371, "commit": "abc1234", "date": "2027-01-01"}, local))
         self.assertTrue(updater.check_due({}))
         self.assertFalse(updater.check_due({"update_channel": "off"}))
         self.assertFalse(updater.check_due({"last_check": time.time()}))
@@ -8418,6 +8425,8 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_workspace_context_persistence(self):
+        if not _have_display():
+            self.skipTest("no display")
         import tkinter as tk
         from mcsm import gui, updater
 
@@ -8523,17 +8532,18 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertAlmostEqual(reloaded["next_offset_sec"], 105.1, places=2)
 
             # Verify the actual Song Parts Tk dialog opens cleanly in Light Mode (no missing palette keys!)
-            import tkinter as tk
-            from mcsm import gui
-            r_tk = tk.Tk()
-            r_tk.withdraw()
-            try:
-                app = gui.App(r_tk)
-                app.fb_panel_rows = rows
-                app._vid_song_parts_dialog()
-                r_tk.update_idletasks()
-            finally:
-                r_tk.destroy()
+            if _have_display():
+                import tkinter as tk
+                from mcsm import gui
+                r_tk = tk.Tk()
+                r_tk.withdraw()
+                try:
+                    app = gui.App(r_tk)
+                    app.fb_panel_rows = rows
+                    app._vid_song_parts_dialog()
+                    r_tk.update_idletasks()
+                finally:
+                    r_tk.destroy()
         finally:
             if old_local is None:
                 os.environ.pop("LOCALAPPDATA", None)
@@ -8845,7 +8855,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             import tkinter as tk
             from mcsm import gui
             mm.save_index(idx)
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -8943,6 +8953,8 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 cpy.set_status(w2, cpy.STATUS_BLOCKED)
 
             # 2. Test Flashback Studio sort system (ID/Seq, Type, Status, clickable column headers) + Copyright dialog UI
+            if not _have_display():
+                return
             r_tk = tk.Tk()
             r_tk.withdraw()
             try:
@@ -9128,7 +9140,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertIn("Peaceful Outro", open(html_p, encoding="utf-8").read())
 
             # 6. Light & Dark Mode UI smoke test for Master Plan tab + dialogs + Copyright Test Library Browser
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9241,7 +9253,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
                 self.assertGreater(os.path.getsize(r2["video"]), 2000)
 
             # 4. Light & Dark Mode Tk UI smoke test for Re-create Moment Studio dialog
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9304,7 +9316,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertGreater(by_id["safe0000001"]["good_score"], by_id["mix00000002"]["good_score"])
 
             # 3. Light & Dark Mode UI smoke test for Pull Playlist dialog
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9402,7 +9414,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertTrue(os.path.isfile(f_flac))
 
             # 4. Light & Dark Mode UI smoke test for Folders & Organize dialog
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9571,7 +9583,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual(cpy.get_status(paths[5])["status"], cpy.STATUS_CLAIMED)
 
             # 5. Light & Dark Mode UI smoke test for Import YT Claims dialog
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9659,7 +9671,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertTrue(mp_mod.list_acts(p1)[0].startswith("Act I: "))
 
             # 4. Light & Dark Mode UI smoke test (Act header banners + Rename / Manage / Auto-Build / Bulk Songs / Manage Acts)
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9809,7 +9821,7 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             self.assertEqual((d2, c2), (30.0, False))
 
             # Light & Dark Mode UI smoke test for Pick Drop dialog + updated Guide
-            for dark in (False, True):
+            for dark in ((False, True) if _have_display() else ()):
                 r_tk = tk.Tk()
                 r_tk.withdraw()
                 try:
@@ -9829,6 +9841,8 @@ class TestMontageAndMultiVersionMod(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_app_undo_and_redo(self):
+        if not _have_display():
+            self.skipTest("no display")
         import tkinter as tk
         from tkinter import ttk
         from mcsm import gui, masterplan as mp_mod, montage as mo

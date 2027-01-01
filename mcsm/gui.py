@@ -351,6 +351,23 @@ BUTTON_TIPS = {
     "📋 Paste & Preview": "Paste YouTube Studio claims from your clipboard and immediately match them against your batch tracklist.",
     "🔍 Parse & Preview": "Parse the pasted YouTube Studio text or JSON and preview every matched verdict before saving.",
     "✅ Apply All Verdicts": "Save every checked verdict in the preview table to MCSM's copyright database in 1 click.",
+    "⛶ Fullscreen (F11)": "Toggle full-screen focus mode (hides window chrome; press F11 or Esc to exit).",
+    "✕ Exit Fullscreen (F11)": "Leave full-screen focus mode and return to the normal window.",
+    "📋 Log": "Show or hide the live output log drawer at the bottom of the window.",
+    "📊 Analytics": "Open the interactive Server Analytics & Charts dashboard (activity, deaths, timelines, and graphs).",
+    "🌙 Theme": "Switch between Dark Mode and Light Mode.",
+    "📍 Check Proximity": "Check which players were physically near each other (within render distance) at this moment.",
+    "⊞ Split-Screen (Multi-POV)…": "Compose a side-by-side or quad split-screen video combining multiple players' viewpoints of the same moment.",
+    "🏰 Base Cameras…": "Open the Fixed-Camera Base & Big Build Timelapse Studio to set locked angles and build multi-month timelapses.",
+    "🎬 Timeline Picker…": "Open the Discord Timeline Picker & End Credits Studio to curate screenshots, 4-grids, comments, and chained music.",
+    "🎬 Discord Timeline Picker…": "Open the Discord Timeline Picker & End Credits Studio to curate screenshots, 4-grids, comments, and chained music.",
+    "🏆 Server Trivia…": "Open Server Trivia, Pet Census & Movie Intro/Credits Studio to design customizable movie title cards, trivia slides, and scrolling end credits.",
+    "🔍 Full Act Breakdown…": "Inspect a full Act-by-Act breakdown of your Master Plan with exact durations, song spans, and export readiness.",
+    "🎬 Assemble Final Movie & YT Chapters…": "Run Pre-Flight checks, assemble your final movie sequence, and generate ready-to-paste YouTube Chapters & Music Credits.",
+    "Create HTML report…": "Generate a standalone interactive HTML server report with stats, charts, and timelines.",
+    "Show backup changes": "Compare consecutive server backups to see newly built areas, changed chunks, and milestones.",
+    "↻ Refresh Graphs": "Re-render all live analytics charts and graphs with the latest loaded server data.",
+    "⛶ Pop Out Fullscreen Dashboard": "Open the Analytics Dashboard in its own large, full-screenable window.",
 }
 
 _DARK_ACTIVE = False
